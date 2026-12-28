@@ -54,7 +54,7 @@ class WorkspaceTransferService(
     // ── export ─────────────────────────────────────────────────────────
 
     @Transactional(readOnly = true)
-    fun export(workspaceIdRaw: String?): JsonNode {
+    fun export(workspaceIdRaw: String?, branch: UUID? = null): JsonNode {
         val wsId = workspace.resolveId(workspaceIdRaw)
         workspace.requireRead(workspace.currentUsername(), wsId)
         val wsName = if (wsId == null) "공용"
@@ -64,12 +64,33 @@ class WorkspaceTransferService(
         root.put("kind", "flowlink-workspace")
         root.put("version", 1)
         root.put("name", wsName)
-        root.put("exportedAt", Instant.now().toString())
+        if (branch == null) root.put("exportedAt", Instant.now().toString())
+        else {
+            root.put("origin", if (workspace.localRuntime) "local" else "server")
+            root.put("space", wsId?.toString() ?: "public")
+            root.put("rootRef", branch.toString())
+        }
 
         // 폴더 — ref 로 트리 관계 직렬화(새 인스턴스에서 id 가 달라져도 부모 관계 유지)
-        val folders = folderRepo.findByTenantIdOrderByNameAsc(tenant()).filter { it.workspaceId == wsId }
+        val all = folderRepo.findByTenantIdOrderByNameAsc(tenant()).filter { it.workspaceId == wsId }
+        val folders = if (branch == null) all else {
+            val parent = all.firstOrNull { it.id == branch } ?: throw BadRequestException("현재 공간에 폴더가 없습니다.")
+            val children = all.groupBy { it.parentId }
+            val tree = mutableListOf(parent)
+            val seen = mutableSetOf(branch)
+            var next = 0
+            while (next < tree.size) {
+                for (child in children[tree[next++].id].orEmpty().sortedBy { it.id }) {
+                    if (!seen.add(child.id)) throw BadRequestException("하위 폴더 연결이 순환합니다.")
+                    tree.add(child)
+                }
+            }
+            root.put("name", parent.name)
+            parent.parentId?.let { root.put("sourceParent", it.toString()) }
+            tree
+        }
         val refOf = HashMap<UUID, String>()
-        folders.forEachIndexed { i, f -> refOf[f.id] = "f${i + 1}" }
+        folders.forEachIndexed { i, f -> refOf[f.id] = if (branch == null) "f${i + 1}" else f.id.toString() }
         val folderArr = root.putArray("folders")
         for (f in folders) {
             val o = folderArr.addObject()
@@ -82,21 +103,27 @@ class WorkspaceTransferService(
         val flows = if (wsId == null) flowRepo.findByTenantIdAndArchivedFalseAndWorkspaceIdIsNullOrderByUpdatedAtDesc(tenant())
         else flowRepo.findByTenantIdAndArchivedFalseAndWorkspaceIdOrderByUpdatedAtDesc(tenant(), wsId)
         val flowArr = root.putArray("flows")
-        for (fl in flows) {
+        val selected = if (branch == null) flows else flows.filter { it.folderId in refOf }.sortedBy { it.id }
+        val versions = selected.chunked(500).flatMap { batch -> versionRepo.findCurrentByFlowIds(batch.map { it.id }) }.associateBy { it.flowId }
+        for (fl in selected) {
             val o = flowArr.addObject()
+            if (branch != null) { o.put("sourceId", fl.id.toString()); o.put("sourceVersion", fl.currentVersion) }
             o.put("name", fl.name)
             fl.description?.let { o.put("description", it) }
             fl.folderId?.let { fid -> refOf[fid]?.let { o.put("folderRef", it) } }
-            val graph = versionRepo.findByFlowIdAndVersionNo(fl.id, fl.currentVersion)
-                .map { json.readTree(it.graphJson) }.orElse(null)
+            val graph = versions[fl.id]?.let { json.readTree(it.graphJson) }
+            if (branch != null && graph == null) throw BadRequestException("워크플로의 최신 버전을 찾을 수 없습니다.")
             if (graph != null) o.set<JsonNode>("graph", graph)
         }
 
         // Mock 서버 — spec 포함
         val mocks = mockRepo.findByTenantIdOrderByUpdatedAtDesc(tenant()).filter { it.workspaceId == wsId }
         val mockArr = root.putArray("mocks")
-        for (m in mocks) {
+        for (m in mocks.sortedBy { it.id }) {
+            if (branch != null && m.folderId !in refOf) continue
             val o = mockArr.addObject()
+            if (branch != null) { o.put("sourceId", m.id.toString()); o.put("sourceVersion", m.currentVersionOrZero()) }
+            m.folderId?.let { fid -> refOf[fid]?.let { o.put("folderRef", it) } }
             o.put("name", m.name)
             o.put("slug", m.slug)
             o.put("kind", m.kind.name)
@@ -112,6 +139,7 @@ class WorkspaceTransferService(
     data class ImportResult(
         val folders: Int, val flows: Int, val mocks: Int,
         val warnings: List<String>,
+        val folderIds: Map<String, UUID> = emptyMap(),
     )
 
     @Transactional
@@ -130,7 +158,7 @@ class WorkspaceTransferService(
         val idByRef = HashMap<String, UUID>()
         var remaining = folderNodes.toMutableList()
         var guard = 0
-        while (remaining.isNotEmpty() && guard++ < 30) {
+        while (remaining.isNotEmpty() && guard++ <= folderNodes.size) {
             val next = ArrayList<JsonNode>()
             for (fn in remaining) {
                 val parentRef = fn.path("parentRef").asText(null)
@@ -194,7 +222,8 @@ class WorkspaceTransferService(
             var slug = wantSlug
             var n = 2
             while (mockRepo.existsByTenantIdAndWorkspaceKeyAndSlug(t, wsId?.toString() ?: "public", slug)) {
-                slug = "$wantSlug-$n".take(40)
+                val suffix = "-$n"
+                slug = wantSlug.take(40 - suffix.length) + suffix
                 n++
                 if (n > 50) break
             }
@@ -210,6 +239,7 @@ class WorkspaceTransferService(
             }
             val entity = MockServer.create(t, mn.path("name").asText(slug).take(255), slug, kind, specJson)
             entity.workspaceId = wsId
+            entity.folderId = mn.path("folderRef").asText(null)?.let { idByRef[it] }
             val isTcp = kind == MockServer.Kind.TCP || (specNode.isObject && specNode.has("tcp"))
             entity.isEnabled = if (isTcp) false else mn.path("enabled").asBoolean(true)
             if (isTcp) warnings.add("TCP mock '$slug' 은 꺼진 상태로 가져옴 — 목적지 공간의 전문·포트를 선택한 후 켜세요.")
@@ -219,6 +249,6 @@ class WorkspaceTransferService(
         }
 
         log.info("워크스페이스 가져오기 완료 — folders={}, flows={}, mocks={}, warnings={}", idByRef.size, flowCount, mockCount, warnings.size)
-        return ImportResult(idByRef.size, flowCount, mockCount, warnings)
+        return ImportResult(idByRef.size, flowCount, mockCount, warnings, idByRef)
     }
 }

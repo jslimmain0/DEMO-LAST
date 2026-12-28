@@ -1547,6 +1547,10 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
 
         {node.type === 'input' && (
           <>
+            <label style={label}>입력 제한 시간(초)
+              <input type="number" min={1} max={86400} style={field} readOnly={!canEdit} value={node.waitTimeoutSec ?? 300}
+                onChange={e=>update(id,{waitTimeoutSec: Math.max(1,Math.min(86400,Math.round(Number(e.target.value))||300))})}/>
+            </label>
             <label style={label}>안내 메시지 — 입력 창에 표시 ({'{ }'} 토큰 가능)</label>
             <textarea
               style={{ ...field, minHeight: 60, resize: 'vertical' }}

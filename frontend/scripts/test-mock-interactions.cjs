@@ -94,6 +94,7 @@ const scope = {
 }
 const location = { pathname: '/mocks', search: '?space=local%3Alocal', state: { catalog: 'keep-list-context' } }
 const modules = {
+  '../work/Delivery': { MockFolderPicker: 'mock-folder-picker' },
   react, 'react/jsx-runtime': { jsx, jsxs: jsx }, 'react-dom': { createPortal: node => node },
   'react-router-dom': {
     useNavigate: () => (...args) => navigations.push(args), useLocation: () => location,

@@ -21,15 +21,15 @@ for (const [pathname, search] of [
   ['/unknown', '?space=local%3Apc-id'], ['/flows/id/unknown', '?space=server%3Apublic'],
 ]) {
   const target = workspaceLocation(pathname, search, '#details')
-  assert.equal(target.pathname, '/flows')
+  assert.equal(target.pathname, '/overview')
   assert.equal(target.search, search)
   assert.equal(target.hash, '#details')
-  // Either effect may finish last; both the route redirect and query normalizer converge on /flows.
+  // Either effect may finish last; both the route redirect and query normalizer converge on /overview.
   const canonicalSearch = new URLSearchParams(search)
   if (!canonicalSearch.has('space')) canonicalSearch.set('space', 'local:pc-id')
   const parentTarget = workspaceLocation(pathname, canonicalSearch.toString())
   assert.equal(parentTarget.pathname, target.pathname)
-  assert.equal(workspaceLocation(parentTarget.pathname, parentTarget.search).pathname, '/flows')
+  assert.equal(workspaceLocation(parentTarget.pathname, parentTarget.search).pathname, '/overview')
 }
 for (const pattern of Object.values(routePaths)) {
   const pathname = pattern.replace(':id', 'resource-id')

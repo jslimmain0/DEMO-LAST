@@ -86,9 +86,9 @@ class DesktopController(private val session: DesktopSession, private val context
         res.setHeader("Cache-Control", "no-store")
         res.setHeader("Referrer-Policy", "no-referrer")
         val target = when (runtime) {
-            "local" -> "/flows?space=local%3Alocal"
-            "server" -> "/flows?space=server%3Apublic"
-            else -> "/flows"
+            "local" -> "/overview?space=local%3Alocal"
+            "server" -> "/overview?space=server%3Apublic"
+            else -> "/overview"
         }
         res.status = HttpServletResponse.SC_FOUND
         res.setHeader("Location", session.baseUrl + target)

@@ -161,6 +161,7 @@ CREATE INDEX idx_suspension_deadline ON flowlink_execution_suspension (wait_dead
 
 -- ---------- Mock 서버 · 프로토콜 ----------
 CREATE TABLE flowlink_mock_server (
+    folder_id varchar2(36 char),
     workspace_key varchar2(36 char) DEFAULT 'public' NOT NULL,
     id              varchar2(36)       PRIMARY KEY,
     tenant_id       varchar2(64 char)  NOT NULL,

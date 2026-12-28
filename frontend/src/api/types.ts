@@ -51,7 +51,11 @@ export interface NodeOutput {
   type?: string
 }
 
+export type WorkField = { key: string; label: string; kind: 'text' | 'number' | 'select' | 'date'; options?: string[]; required?: boolean }
+export type WorkScreen = { title: string; submit?: string; description?: string; fields: WorkField[]; results?: { node: string; key: string; label: string }[] }
+
 export interface GraphNode {
+  workScreen?: WorkScreen
   executionAgent?: 'local' | 'server'
   agentEnvironment?: string // '' = 명시적으로 공통만 사용
   tcpPortEnvKey?: string
@@ -225,6 +229,8 @@ export interface InstructionsUpdateRequest { instructions: string }
 
 // --- 정의 DTO ---
 export interface FlowSummary {
+  screenTitle?: string | null
+  inputCount?: number
   id: string
   name: string
   description?: string | null
@@ -394,7 +400,9 @@ export interface ResumeRequest {
   durationMs?: number
 }
 
+export type LastExecution = Pick<ExecutionSummary, 'id' | 'flowId' | 'status' | 'startedAt'>
 export interface ExecutionSummary {
+  triggeredBy?: string | null
   id: string
   flowId: string
   flowName?: string | null
@@ -433,6 +441,7 @@ export interface SingleNodeRunResult {
 }
 
 export interface ExecutionDetail {
+  waitDeadline?: string | null
   pendingAgent?: { taskId: string; nodeId: string; nodeName?: string; agent: 'local' | 'server'; status: 'PENDING' | 'CLAIMED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'UNKNOWN' | 'ACKED'; error?: string; deviceId?: string; diagnostics?: { responseFields: Record<string, unknown>; _tcpTransport: TcpTransportDiagnostics } | null } | null
   id: string
   flowId: string
@@ -572,6 +581,7 @@ export interface MockFlowRef { id: string; name: string }
 export type WorkspaceRole = 'OWNER' | 'EDITOR' | 'VIEWER'
 export interface MockFleetWorkspace { id: string; name: string; kind: 'PUBLIC' | 'PERSONAL' | 'TEAM'; myRole: WorkspaceRole | null; mine: boolean; ownerUsername?: string | null }
 export interface MockFleetServer {
+  folderId?:string|null
   basePath?: string
   listener?: MockListener
   id: string; name: string; slug: string; kind: MockKind; enabled: boolean

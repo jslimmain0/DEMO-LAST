@@ -1,5 +1,6 @@
 import { useApi, useWorkspace } from '../app/WorkspaceContext'
 import './editor.css'
+import { ScreenBuilder } from '../work/ScreenBuilder'
 import { AppIcon } from '../components/AppIcon'
 import { ReactFlowProvider, useReactFlow } from '@xyflow/react'
 import { useMutation, useQuery } from '@tanstack/react-query'
@@ -358,7 +359,7 @@ export function Editor() {
       else toast(`저장 실패: ${isAxiosError(e) ? ((e.response?.data as { message?: string })?.message ?? e.message) : e instanceof Error ? e.message : e}`, 'error')
     },
   })
-  useUnsavedNavigation({ dirty, saving: save.isPending, label: '워크플로' })
+  const {navigateSaved}=useUnsavedNavigation({ dirty, saving: save.isPending, label: '워크플로' })
   // Ctrl+S 가 최신 상태(dirty/isPending)를 보고 저장하게 매 렌더 갱신 — 저장 버튼과 동일 조건
   useEffect(() => {
     saveShortcutRef.current = () => {
@@ -407,7 +408,7 @@ export function Editor() {
       const envVars = activeEnvVars()
       const inputVars = activeInputVars()
       const envName = activeEnvName()
-      const body: RunRequest = { agentDependencies, agentEnvironments, versionNo, envSource: activeEnvSource() ?? scope.current.origin, resourceWorkspaceId: 'public', resourceIdentity: scope.resourceIdentity, env: envVars }
+      const body: RunRequest = { agentDependencies, agentEnvironments, versionNo, envSource: activeEnvSource() ?? scope.current.origin, resourceWorkspaceId: 'public', resourceIdentity: scope.resourceIdentity, ...(activeEnvSource() !== 'server' ? {env:envVars} : {}) }
       if (Object.keys(inputVars).length) body.input = inputVars
       if (envName) body.envName = envName // 시크릿 환경 스코프 선택(공통 위에 오버레이)
       errorPhase = 'tracking'
@@ -423,7 +424,9 @@ export function Editor() {
         if (stop.signal.aborted) resolve('__abort__')
         else stop.signal.addEventListener('abort', () => resolve('__abort__'), { once: true })
       })
-      while (guard++ < 5000) {
+      const until = Date.now() + 15 * 60_000
+      while (guard++ < 1800) {
+        if (Date.now() >= until || guard >= 1800) throw new Error("상태 조회를 멈췄습니다. 실행 기록을 확인하세요.")
         if (!canContinue()) break
         if (detail.status !== 'RUNNING' && detail.status !== 'WAITING') break // 종료(SUCCEEDED/FAILED/CANCELLED)
 
@@ -461,7 +464,19 @@ export function Editor() {
           // 사용자 입력 대기: 모달에 값 입력 → confirm 값이 노드 출력. 취소는 실행 중단.
           // ⏹/플로우 전환 abort 도 함께 대기 — 모달에 갇혀 중단 버튼이 먹통되지 않게(먼저 오는 것 채택)
           const pi = detail.pendingInput
-          const values = await Promise.race([askInput(pi), aborted])
+          const remaining = detail.waitDeadline ? Date.parse(detail.waitDeadline) - Date.now() : 300000
+          let timer: number | undefined
+          const values = await Promise.race([askInput(pi), aborted, new Promise<'__expired__'>(resolve => {
+            timer = window.setTimeout(() => resolve('__expired__'), Math.max(0, remaining + 150))
+          })]).finally(() => window.clearTimeout(timer))
+          if (values === '__expired__') {
+            resolveInput(null)
+            detail = await runsApi.get(detail.id)
+            if (!canContinue()) return
+            setExecution(detail)
+            if (detail.pendingInput?.nodeId === pi.nodeId) throw new Error('입력 대기 시간이 지났습니다. 실행 기록을 확인하세요.')
+            continue
+          }
           if (!canContinue()) return
           if (values === '__abort__') { resolveInput(null); continue } // 루프 상단 중단 처리로
           await runsApi.resume(detail.id, values === null
@@ -493,7 +508,7 @@ export function Editor() {
             nodeId: pw.nodeId,
             nodeName: pw.nodeName,
             receiveUrl: pw.receiveUrl ?? null,
-            deadline: Date.now() + pw.timeoutSec * 1000,
+            deadline: detail.waitDeadline ? Date.parse(detail.waitDeadline) : Date.now() + pw.timeoutSec * 1000,
           })
         } else if (!pw && waitBannerNode) {
           waitBannerNode = null
@@ -501,7 +516,7 @@ export function Editor() {
           setWaitingNode(null)
         }
 
-        await sleep(detail.pendingWait ? 1000 : 400, stop.signal)
+        await sleep(detail.pendingWait || detail.pendingAgent ? 1300 : Math.min(2000, 400 + guard * 35), stop.signal)
         if (stop.signal.aborted) continue // 루프 상단의 중단 처리로
         // 폴링 GET 은 일시 장애(백엔드 재시작 등)를 견딘다 — 실행은 DB 에 내구(P2)하므로 몇 번 실패해도
         // 마지막 스냅샷을 유지하고 계속 폴링, 연속 임계 초과 시에만 포기(재시작 중 추적 유실 방지).
@@ -553,6 +568,7 @@ export function Editor() {
       <header className="fl-editor-header">
         <div className="fl-editor-heading">
         <Link to={returnToList.to} state={returnToList.state} className="fl-editor-brand" aria-label="FlowLink 워크플로 목록"><AppIcon name="flow" size={26} /><b>FlowLink</b></Link>
+        <Link className="wk-btn fl-studio-home" to={'/overview?space='+encodeURIComponent(scope.current.origin+':'+scope.current.id)}>업무 홈</Link>
         {/* 출발 목록으로 복귀하며, 직접 진입한 경우 소속 폴더를 사용한다. */}
         <Link
           to={returnToList.to}
@@ -587,7 +603,8 @@ export function Editor() {
           const next = !paletteVisible; setFloatingPaletteOpen(next); setPaletteCollapsed(!next); persistUI('fl:editor:palColl', next ? '0' : '1')
           if (next) requestAnimationFrame(() => document.querySelector<HTMLInputElement>('#editor-palette input')?.focus())
         }} style={ghostBtn}><AppIcon name="plus" size={16} /> 노드 추가</button>
-        <EnvSwitcher disabled={running} />
+        <EnvSwitcher disabled={running || planOpen} compact />
+        {canEdit && <ScreenBuilder navigateSaved={navigateSaved} key={flowId} disabled={save.isPending || running || planOpen} save={()=>save.mutateAsync()}/>}
         <div className="fl-editor-tools" style={{ display: 'flex', gap: 6, position: 'relative', alignItems: 'center', flex: 1 }}>
           <button onClick={() => setAssistantOpen((v) => {
             const next = !v
@@ -635,10 +652,10 @@ export function Editor() {
         <div className="fl-editor-primary-actions">
           {running && <button onClick={onStop} style={stopBtn} title="실행 중단 — 대기 중이면 즉시 해제됩니다"><AppIcon name="stop" size={14} /> 중단</button>}
           <button onClick={() => save.mutate()} disabled={save.isPending || !dirty || !canEdit} title={canEdit ? '현재 변경 저장 (Ctrl+S)' : 'viewer 역할은 저장할 수 없습니다'} style={saveBtn}>{save.isPending ? '저장 중…' : save.isError && dirty ? '다시 저장' : '저장'}</button>
-          <button onClick={() => onRun()} disabled={running || !canEdit} title={canEdit ? '노드별 PC·서버 실행 위치와 자원을 확인한 뒤 실행합니다' : 'viewer 역할은 실행할 수 없습니다'} style={runBtn}><AppIcon name={running ? 'pause' : 'play'} size={16} />{running ? execution ? '실행 중…' : '준비 중…' : dirty ? '저장 후 실행' : '실행'}</button>
+          <button onClick={() => onRun()} disabled={running || !canEdit} title={canEdit ? '선택한 환경에서 실행합니다' : 'viewer 역할은 실행할 수 없습니다'} style={runBtn}><AppIcon name={running ? 'pause' : 'play'} size={16} />{running ? execution ? '실행 중…' : '준비 중…' : dirty ? '저장 후 실행' : '실행'}</button>
         </div>
       </header>
-      {!hasTask && canEdit && <div role="note" className="fl-editor-start-hint">노드 추가에서 <b>API 호출</b>을 고른 뒤 시작 → API 호출 → 끝을 연결하세요. 주소와 요청을 편집하고 실행 계획에서 확인합니다. 기존 API는 작업 도구 → 가져오기로 추가할 수 있습니다.</div>}
+      {!hasTask && canEdit && <div role="note" className="fl-editor-start-hint">시작 → API 호출 → 끝 순서로 연결하세요.</div>}
 
       <ReactFlowProvider>
         <div className="fl-editor-stage" style={{ flex: 1, display: 'flex', minHeight: 0, overflow: 'hidden', position: 'relative' }}>
@@ -705,7 +722,7 @@ export function Editor() {
           />
         )}
         {runInputOpen && <RunInputDialog onClose={() => setRunInputOpen(false)} onRun={() => onRun()} />}
-        {planOpen && <ExecutionPlanDialog onClose={() => setPlanOpen(false)} onRun={(dependencies, environments) => void executeRun(undefined, dependencies, environments)} />}
+        {planOpen && <ExecutionPlanDialog quick onClose={() => setPlanOpen(false)} onRun={(dependencies, environments) => void executeRun(undefined, dependencies, environments)} />}
         {triggersOpen && <TriggersDialog flowId={flowId} onClose={() => setTriggersOpen(false)} />}
         {secretsOpen && <SecretsDialog onClose={() => setSecretsOpen(false)} />}
         {searchOpen && <NodeSearch onClose={() => setSearchOpen(false)} />}
@@ -784,11 +801,12 @@ function saveSize(key: string, v: number) {
 
 // client(클라이언트→서버) 모드: 브라우저에서 직접 API를 호출하고 결과를 resume 페이로드로 만든다.
 // (서버는 호출하지 않으므로 브라우저의 동일출처/CORS 정책이 그대로 적용된다.)
-async function callClientRequest(p: PendingClientRequest): Promise<ResumeRequest> {
+export async function callClientRequest(p: PendingClientRequest): Promise<ResumeRequest> {
   const t0 = performance.now()
   const hasBody = p.body != null && p.method !== 'GET' && p.method !== 'HEAD'
   try {
     const res = await fetch(p.url, {
+      signal: AbortSignal.timeout(60000),
       method: p.method,
       headers: p.headers,
       body: hasBody ? p.body ?? undefined : undefined,

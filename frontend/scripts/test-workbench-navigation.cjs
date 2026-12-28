@@ -21,7 +21,7 @@ const modules = {
   react: { useState: initial => { const index = cursor++; if (!(index in states)) states[index] = typeof initial === 'function' ? initial() : initial; return [states[index], value => { states[index] = typeof value === 'function' ? value(states[index]) : value }] }, useMemo: callback => callback(), useEffect: callback => callback() },
   'react/jsx-runtime': { jsx, jsxs: jsx },
   'react-router-dom': { Link: 'link', useLocation: () => location },
-  '@tanstack/react-query': { useQuery: () => ({ data: { admin: true, pendingCount: 1 } }) },
+  '@tanstack/react-query': { useQueryClient: () => ({ setQueryData(){} }), useQuery: () => ({ data: { admin: true, pendingCount: 1 } }) },
   './WorkspaceContext': { useWorkspace: () => scope },
   '../app/WorkspaceContext': { useWorkspace: () => scope },
   '../auth/AuthContext': { useAuth: () => ({ desktop, me: { username: 'alice' }, logout: () => {} }) },

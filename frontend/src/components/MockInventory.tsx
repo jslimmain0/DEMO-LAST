@@ -1,3 +1,4 @@
+import { MockFolderPicker } from '../work/Delivery'
 import { AppIcon, type AppIconName } from './AppIcon'
 import { useWorkspace } from '../app/WorkspaceContext'
 import type { CSSProperties } from 'react'
@@ -221,6 +222,7 @@ function InventoryRow({ s, tenant, selected, selectMode, fav, editable, wsOption
         <span style={{ fontWeight: 650, fontSize: 14, color: 'var(--fl-text)', overflowWrap: 'anywhere', lineHeight: 1.45 }} title={s.currentVersion > 0 ? `v${s.currentVersion}${s.updatedAt ? ` · 수정 ${new Date(s.updatedAt).toLocaleString()}` : ''}` : undefined}>
           {fav && <span aria-label="즐겨찾기" style={{ color: 'var(--fl-put, #f5a623)', marginRight: 5 }}>★</span>}{s.name}
         </span>
+        {editable && !readOnly && !selectMode && <MockFolderPicker server={s}/>}
         <span style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
           <span style={{ ...mono, fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={isTcp ? `${tail}${tail.endsWith(port) ? '' : port}` : baseUrl}>{isTcp ? `${tail}${tail.endsWith(port) ? '' : port}` : baseUrl}</span>
           {!isTcp && s.readable && <button className="fl-hover-reveal" style={{ ...ui.icon, width: 22, height: 22, flexShrink: 0 }} aria-label={`${s.name} 주소 복사`} title="주소 복사" onClick={e => { e.stopPropagation(); onAction(s, 'copyUrl') }}><AppIcon name="copy" size={13} /></button>}

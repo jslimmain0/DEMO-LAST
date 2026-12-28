@@ -40,10 +40,11 @@ export function Executions() {
   const workspaces = { data: scope.workspaces }
   const setWsId = scope.select
   const qc = useQueryClient()
+  const deepId = typeof window === 'undefined' ? '' : new URLSearchParams(window.location.search).get('executionId') || ''
   const [limit, setLimit] = useState(50)
   const [filter, setFilter] = useState<'all' | ExecutionStatus>('all')
   const [range, setRange] = useState<string>('all')
-  const [q, setQ] = useState('')
+  const [q, setQ] = useState(deepId)
   const [openExec, setOpenExec] = useState<string | null>(null)
   const [rerunError, setRerunError] = useState<string | null>(null)
   const activeScope = useRef<string | null>(scope.scopeKey)
@@ -51,18 +52,28 @@ export function Executions() {
   useEffect(() => { setOpenExec(null); setRerunError(null) }, [scope.scopeKey])
   useEffect(() => { activeScope.current = scope.scopeKey; return () => { activeScope.current = null } }, [scope.scopeKey])
 
+  const exact = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(q.trim()) ? q.trim() : undefined
   const rangeMs = RANGES.find(([k]) => k === range)?.[2] ?? null
   // 서버측 status/기간/워크스페이스 필터 + limit. from 은 쿼리 실행 시점 기준(키에는 range 코드만 넣어 매 렌더 재요청 방지).
   const { data, isLoading, isError, error, refetch } = useQuery({
-    queryKey: ['executions', 'list', limit, filter, range, wsId, scope.scopeKey],
-    queryFn: () => runsApi.list({
-      limit,
-      status: filter === 'all' ? undefined : filter,
-      from: rangeMs != null ? Date.now() - rangeMs : undefined,
-      workspaceId: wsId,
-    }),
+    queryKey: ['executions', 'list', limit, filter, range, wsId, exact, scope.scopeKey],
+    queryFn: async () => {
+      const from = rangeMs != null ? Date.now()-rangeMs : undefined
+      const list:ExecutionSummary[] = []
+      while(list.length<limit){
+        const page=await runsApi.list({limit:Math.min(200,limit-list.length), offset:list.length, executionId:exact,
+          status:filter==='all'?undefined:filter, from,workspaceId:wsId})
+        list.push(...page)
+        if(page.length<200)break
+      }
+      return list
+    },
   })
   const all = data ?? []
+  const opened=useRef(false)
+  useEffect(()=>{
+    if(!opened.current && deepId && data?.[0]?.id===deepId){opened.current=true;setOpenExec(deepId)}
+  },[deepId,data])
   const reRun = useMutation({
     mutationFn: ({ id }: { id: string; scopeKey: string }) => runsApi.rerun(id),
     onMutate: ({ scopeKey }) => { if (activeScope.current === scopeKey) setRerunError(null) },
@@ -80,7 +91,7 @@ export function Executions() {
   })
   const query = q.trim().toLowerCase()
   // status/기간은 서버가 필터 → 여기선 이름 검색만(서버는 flowId 로만 필터하므로 이름은 클라 측)
-  const rows = all.filter((e) => !query || (e.flowName ?? '').toLowerCase().includes(query))
+  const rows = all.filter((e) => !query || [e.flowName,e.triggeredBy,e.id].join(' ').toLowerCase().includes(query))
   const okCount = rows.filter((e) => e.status === 'SUCCEEDED').length
   const failCount = rows.filter((e) => e.status === 'FAILED').length
   const hasFilters = filter !== 'all' || range !== 'all' || !!query
@@ -183,9 +194,9 @@ export function Executions() {
               )
             })}
           </div>
-          {data && all.length >= limit && limit < 200 && (
+          {data && all.length >= limit && (
             <div style={{ textAlign: 'center', marginTop: 16 }}>
-              <button onClick={() => setLimit((l) => Math.min(l + 50, 200))} style={ghostBtn}>더 보기 ({all.length}건)</button>
+              <button onClick={() => setLimit((l) => l + 50)} style={ghostBtn}>더 보기 ({all.length}건)</button>
             </div>
           )}
         </div>
@@ -205,7 +216,8 @@ function ExecutionDetailModal({ execId, onClose }: { execId: string; onClose: ()
   const { runsApi } = useApi()
   const scope = useWorkspace()
 
-  const { data, isLoading, isError, error, refetch } = useQuery({ queryKey: ['execution', execId, scope.scopeKey], queryFn: () => runsApi.get(execId), refetchInterval: q => ['RUNNING', 'WAITING'].includes(q.state.data?.status ?? '') ? 1000 : false })
+  const [until] = useState(()=>Date.now()+900000)
+  const { data, isLoading, isError, error, refetch } = useQuery({ queryKey: ['execution', execId, scope.scopeKey], queryFn: () => runsApi.get(execId), refetchInterval: q => q.state.status!=='error' && Date.now()<until && (!q.state.data?.waitDeadline || Date.now()<Date.parse(q.state.data.waitDeadline)+4000) && ['RUNNING','WAITING'].includes(q.state.data?.status ?? '') ? 1500 : false })
   const active = useRef(true)
   const [cancelError, setCancelError] = useState<string | null>(null)
   useEffect(() => { active.current = true; return () => { active.current = false } }, [])

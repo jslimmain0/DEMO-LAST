@@ -45,6 +45,7 @@ class WorkspaceRbacTest {
     @Autowired lateinit var triggerService: com.flowlink.trigger.TriggerService
     @Autowired lateinit var mockService: com.flowlink.mock.MockServerService
     @Autowired lateinit var transfer: WorkspaceTransferService
+    @Autowired lateinit var delivery: FolderDelivery
     @Autowired lateinit var folderService: com.flowlink.folder.FolderService
     @Autowired lateinit var wsRepo: com.flowlink.core.repository.WorkspaceRepository
 
@@ -351,6 +352,75 @@ class WorkspaceRbacTest {
         // 비멤버는 내보내기부터 403
         asUser("mallory")
         assertThrows(ForbiddenException::class.java) { transfer.export(dst.id) }
+    }
+
+    @Test
+    fun `하위 폴더와 Mock을 복사하고 원본이 바뀌면 정리를 거부한다`() {
+        asUser("alice")
+        approveUser("alice")
+        val src = ws.createTeam("출발지").id
+        val dst = ws.createTeam("도착지").id
+        val root = folderService.create("발송", null, src)
+        val child = folderService.create("배송", root.id, src)
+        val dest = folderService.create("대상", null, dst)
+        folderService.create("제외", null, src)
+        val mock = mockService.create(com.flowlink.mock.MockDtos.CreateMockServerRequest("조회", "parcel-query", "HTTP", src))
+        folderService.assignMock(mock.id, src, child.id)
+        val snapshot = delivery.prepare(src, root.id)
+        val receipt = delivery.receive(dst, FolderDelivery.Import(snapshot.data, dest.id))
+        assertEquals(2, receipt.folders)
+        assertEquals(1, receipt.mocks)
+        assertEquals(dest.id, folderService.list(dst).single { it.id == receipt.id }.parentId)
+        val copy = delivery.prepare(dst, receipt.id).data
+        assertEquals(copy.path("folders")[1].path("ref"), copy.path("mocks")[0].path("folderRef"))
+        val duplicate = delivery.receive(dst, FolderDelivery.Import(snapshot.data))
+        assertTrue(duplicate.warnings.any { "parcel-query-2" in it })
+        folderService.rename(child.id, "배송 추적")
+        assertThrows(BadRequestException::class.java) {
+            delivery.finish(src, root.id, FolderDelivery.Approval(snapshot.revision, true))
+        }
+        assertEquals(3, folderService.list(src).size)
+        assertEquals(mock.id, mockService.list(src).single().id)
+    }
+
+    @Test
+    fun `뷰어의 폴더 정리와 쓰기 및 다른 공간의 Mock 배치를 거부한다`() {
+        asUser("alice")
+        approveUser("alice")
+        val src = ws.createTeam("작업용 공간").id
+        val other = ws.createTeam("별도 공간").id
+        val root = folderService.create("작업", null, src)
+        val mock = mockService.create(com.flowlink.mock.MockDtos.CreateMockServerRequest("외부", "outside-mock", "HTTP", other))
+        assertThrows(BadRequestException::class.java) { folderService.assignMock(mock.id, src, root.id) }
+        ws.putMember(UUID.fromString(src), "bob", WorkspaceMember.ROLE_VIEWER)
+        asUser("bob")
+        val pack = delivery.prepare(src, root.id)
+        assertThrows(ForbiddenException::class.java) { delivery.receive(src, FolderDelivery.Import(pack.data)) }
+        assertThrows(ForbiddenException::class.java) {
+            delivery.finish(src, root.id, FolderDelivery.Approval(pack.revision, true))
+        }
+        asUser("mallory")
+        assertThrows(ForbiddenException::class.java) { delivery.prepare(src, root.id) }
+    }
+
+    @Test
+    fun `정의 하나라도 저장할 수 없으면 대상의 새 폴더도 롤백한다`() {
+        asUser("alice")
+        approveUser("alice")
+        val src = ws.createTeam("출발").id
+        val dst = ws.createTeam("비어 있는 도착지").id
+        val root = folderService.create("자료", null, src)
+        val pack = delivery.prepare(src, root.id)
+        val flows = pack.data.path("flows") as com.fasterxml.jackson.databind.node.ArrayNode
+        val flow = flows.addObject().put("name", "깨진 정의").put("folderRef", root.id.toString())
+        val nodes = flow.putObject("graph").putArray("nodes")
+        val invalid = nodes.addObject().put("id", "a").put("type", "unknown")
+        assertThrows(BadRequestException::class.java) { delivery.receive(dst, FolderDelivery.Import(pack.data)) }
+        invalid.put("type", "start")
+        nodes.addObject().put("id", "a").put("type", "end")
+        assertThrows(BadRequestException::class.java) { delivery.receive(dst, FolderDelivery.Import(pack.data)) }
+        assertTrue(folderService.list(dst).isEmpty())
+        assertTrue(flowService.list(dst).isEmpty())
     }
 
     @Test

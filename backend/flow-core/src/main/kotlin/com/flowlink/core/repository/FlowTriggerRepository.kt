@@ -9,6 +9,8 @@ import java.util.UUID
 
 interface FlowTriggerRepository : JpaRepository<FlowTrigger, UUID> {
 
+    fun existsByFlowIdAndEnabledTrue(flowId: UUID): Boolean
+
     fun findByFlowIdAndTenantId(flowId: UUID, tenantId: String): List<FlowTrigger>
 
     fun findByIdAndTenantId(id: UUID, tenantId: String): Optional<FlowTrigger>

@@ -12,7 +12,7 @@ import { useAuth } from '../auth/AuthContext'
  * 에디터 상단 환경 스위처 — 활성 환경을 바꾸고 관리 다이얼로그를 연다.
  * 활성 환경의 변수는 실행 시 `{{ 키@env }}` 로 주입된다([environments.ts], onRun).
  */
-export function EnvSwitcher({ disabled = false }: { disabled?: boolean } = {}) {
+export function EnvSwitcher({ disabled = false, compact = false }: { disabled?: boolean; compact?: boolean } = {}) {
   const location = useLocation()
   const resourceParams = new URLSearchParams(location.search)
   resourceParams.set('tab', 'environments')
@@ -53,7 +53,7 @@ export function EnvSwitcher({ disabled = false }: { disabled?: boolean } = {}) {
   return (
     <div className="fl-env-switcher">
         <button ref={trigger} disabled={disabled} aria-expanded={open && !disabled} aria-controls="execution-environment-menu" onClick={() => { if (disabled) return; setOpen((v) => !v); setFilter('') }} title={disabled ? '실행 준비·실행 중에는 환경을 바꿀 수 없습니다.' : `실행 환경 · ${source.origin === 'local' ? '내 PC' : '서버'} · ${store.active ?? '선택 안 함'}`} className={`fl-action-button fl-env-trigger${store.active ? ' fl-env-trigger--active' : ''}`}>
-          <AppIcon name={source.origin === 'local' ? 'monitor' : 'server'} size={16} /><span>{store.active ? `${source.origin === 'local' ? '내 PC' : '서버'} · ${store.active}` : '환경 선택'}</span><AppIcon name="chevronDown" size={14} />
+          <AppIcon name={source.origin === 'local' ? 'monitor' : 'server'} size={16} /><span>{store.active ? `${source.origin === 'local' ? '내 PC' : '서버'} · ${store.active}` : '실행 환경 선택'}</span><AppIcon name="chevronDown" size={14} />
         </button>
       {open && !disabled && createPortal(
         <>
@@ -101,7 +101,7 @@ export function EnvSwitcher({ disabled = false }: { disabled?: boolean } = {}) {
           </div>
         </>, document.body
       )}
-      {disabled ? <button type="button" disabled title="실행을 마친 후 환경을 관리하세요." className="fl-action-button">관리<AppIcon name="arrowRight" size={14} /></button> : <Link to={`/resources?${resourceParams}`} title="환경·시크릿 전체 관리" className="fl-action-button" style={{ textDecoration: 'none' }}>관리<AppIcon name="arrowRight" size={14} /></Link>}
+      {!compact && (disabled ? <button type="button" disabled title="실행을 마친 후 환경을 관리하세요." className="fl-action-button">관리<AppIcon name="arrowRight" size={14} /></button> : <Link to={`/resources?${resourceParams}`} title="환경·시크릿 전체 관리" className="fl-action-button" style={{ textDecoration: 'none' }}>관리<AppIcon name="arrowRight" size={14} /></Link>)}
       {manage && !disabled && <EnvManagerDialog onClose={() => setManage(false)} />}
     </div>
   )

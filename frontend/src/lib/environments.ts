@@ -205,8 +205,13 @@ export function useEnvironment(origin?: WorkspaceOrigin) {
   if (!store) { store = createEnvironment(api, key, target); stores.set(key, store) }
   return store
 }
-export function useEnvStore(origin?: WorkspaceOrigin): EnvStore { const store = useEnvironment(origin); return useSyncExternalStore(store.subscribe, store.getEnvStore) }
+const detached = () => () => {}
+function useSourceSubscription(store:ReturnType<typeof createEnvironment>) {
+  const scope=useWorkspace()
+  return store.origin==='server' && !scope.connected ? detached : store.subscribe
+}
+export function useEnvStore(origin?: WorkspaceOrigin): EnvStore { const store = useEnvironment(origin); return useSyncExternalStore(useSourceSubscription(store), store.getEnvStore) }
 
-export function useEnvironmentSaveStatus(origin?: WorkspaceOrigin) { const store = useEnvironment(origin); return useSyncExternalStore(store.subscribe, store.getSaveStatus) }
+export function useEnvironmentSaveStatus(origin?: WorkspaceOrigin) { const store = useEnvironment(origin); return useSyncExternalStore(useSourceSubscription(store), store.getSaveStatus) }
 
-export function useEnvironmentLoadStatus(origin?: WorkspaceOrigin) { const store = useEnvironment(origin); return useSyncExternalStore(store.subscribe, store.getLoadStatus) }
+export function useEnvironmentLoadStatus(origin?: WorkspaceOrigin) { const store = useEnvironment(origin); return useSyncExternalStore(useSourceSubscription(store), store.getLoadStatus) }

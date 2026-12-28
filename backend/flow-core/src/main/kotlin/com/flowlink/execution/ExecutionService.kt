@@ -412,7 +412,8 @@ class ExecutionService(
         if (outcome.isPending()) {
             state.agentRequest?.let { request -> agentTasks.create(request, state.agentRun!!) }
             val snapshot = flowExecutor.snapshot(state)
-            val deadline = outcome.pendingWait?.let { Instant.now().plusSeconds(waitSecs(it.timeoutSec)) }
+            val timeout = pauseSeconds(outcome, state)
+            val deadline = timeout?.let { Instant.now().plusSeconds(it) }
             val row = suspensionRepo.findById(execution.id).orElse(null)
                 ?: ExecutionSuspension.of(execution.id, execution.tenantId, snapshot.pendingNodeId!!, "", null, null)
             row.pendingNodeId = snapshot.pendingNodeId!!
@@ -420,11 +421,9 @@ class ExecutionService(
             row.outcomeJson = mapper.writeValueAsString(outcome)
             row.waitDeadline = deadline
             suspensionRepo.save(row)
-            val pendingWait = outcome.pendingWait
-            val pendingNode = pendingWait?.nodeId
-            if (pendingNode != null) afterCommit {
-                scheduler.schedule({ onWaitTimeout(execution.id, pendingNode, waitSecs(pendingWait.timeoutSec)) },
-                    waitSecs(pendingWait.timeoutSec), TimeUnit.SECONDS)
+            val pendingNode = snapshot.pendingNodeId
+            if (pendingNode != null && timeout != null) afterCommit {
+                scheduler.schedule({ onWaitTimeout(execution.id, pendingNode, timeout) }, timeout, TimeUnit.SECONDS)
             }
             outcome.pendingAgent?.takeIf { execution.agentDeviceId == "server" }?.let { pending ->
                 afterCommit { worker.execute { withTenant(execution.tenantId) { agentTasks.startServerTask(pending.taskId) } } }
@@ -738,13 +737,20 @@ class ExecutionService(
 
     /** 실행 이력 필터 조회(status/flowId/기간 + offset 페이지네이션 + **워크스페이스 스코프**) — 과거 실패 추적용. */
     @Transactional(readOnly = true)
+    fun lastPerFlow(workspaceIdRaw: String?): List<com.flowlink.execution.dto.LastExecution> {
+        val id = workspace.resolveId(workspaceIdRaw)
+        workspace.requireRead(workspace.currentUsername(), id)
+        return executionRepo.lastPerFlow(TenantContext.getTenantId(), id)
+    }
+
+    @Transactional(readOnly = true)
     fun listFiltered(
         status: ExecutionStatus?, flowId: UUID?, fromMs: Long?, toMs: Long?, limit: Int, offset: Int,
-        workspaceIdRaw: String? = null,
+        workspaceIdRaw: String? = null, executionId: UUID? = null,
     ): List<ExecutionSummary> {
         // 워크스페이스별 분리 — 미지정('public'/null)=공용 스코프. 접근 권한 없는 워크스페이스는 403.
         // flowId 직접 필터면 **그 flow 의 워크스페이스**가 스코프(실행 상세 모달의 flow 이력 등 — 파라미터 불일치로 빈 결과 방지).
-        val wsId = if (flowId != null) {
+        val wsId = if (flowId != null && workspaceIdRaw == null) {
             val w = flowRepo.findById(flowId).orElse(null)?.workspaceId
             workspace.requireRead(workspace.currentUsername(), w)
             w
@@ -755,14 +761,14 @@ class ExecutionService(
         }
         val pageSize = clamp(limit)
         val off = offset.coerceAtLeast(0)
-        // 임의 offset(pageSize 배수 아님)도 정확히 건너뛰도록 off+pageSize 를 가져와 앞 off 개를 버린다
-        // (구: page=off/pageSize 정수나눗셈으로 페이지 경계 내림 → 잘못된 윈도 반환하던 버그 수정).
-        val fetched = executionRepo.findFiltered(
+        val page = object : org.springframework.data.domain.Pageable by PageRequest.of(0, pageSize) {
+            override fun getOffset() = off.toLong()
+        }
+        val execs = executionRepo.findFiltered(
             TenantContext.getTenantId(), status, flowId,
             fromMs?.let { Instant.ofEpochMilli(it) }, toMs?.let { Instant.ofEpochMilli(it) },
-            wsId, PageRequest.of(0, off + pageSize)
+            wsId, executionId, page
         )
-        val execs = if (off > 0) fetched.drop(off) else fetched
         return withFlowNames(execs)
     }
 
@@ -877,11 +883,11 @@ class ExecutionService(
         if (outcome.status == ExecutionStatus.WAITING && outcome.isPending()) {
             val suspended = Suspended(state, tenant, outcome)
             suspensions[execId] = suspended
-            val pw = outcome.pendingWait
-            val deadline = if (pw == null) null else Instant.now().plusSeconds(waitSecs(pw.timeoutSec))
+            val timeout = pauseSeconds(outcome, state)
+            val deadline = timeout?.let { Instant.now().plusSeconds(it) }
             persistSuspension(execId, tenant, state, outcome, deadline)
-            if (pw != null) pw.nodeId?.let { nodeId ->
-                scheduleWaitTimeout(execId, nodeId, waitSecs(pw.timeoutSec), suspended)
+            if (timeout != null) state.pendingNodeId?.let { nodeId ->
+                scheduleWaitTimeout(execId, nodeId, timeout, suspended)
             }
         } else {
             suspensions.remove(execId)
@@ -923,10 +929,17 @@ class ExecutionService(
      * wait 타임아웃 발화 — claim 성공 시 해당 wait 노드를 error 로 재개(실행 FAILED).
      * 이미 콜백/완료됐거나 다른 wait 로 교체된 경우 claim 이 실패해 멱등하게 무시된다.
      */
-    private fun onWaitTimeout(execId: UUID, nodeId: String, secs: Long) {
+    private fun pauseSeconds(outcome: FlowExecutor.Outcome, state: FlowExecutor.RunState): Long? {
+        outcome.pendingWait?.let { return waitSecs(it.timeoutSec) }
+        if (outcome.pendingInput == null && outcome.pendingForm == null && outcome.pendingClient == null) return null
+        val seconds = state.pendingNodeId?.let { state.node(it)?.waitTimeoutSec } ?: 300
+        return if (seconds > 0) seconds.toLong() else 300L
+    }
+
+    private fun onWaitTimeout(execId: UUID, nodeId: String, secs: Long, attempt: Int = 0) {
         val req = ResumeRequest(
             nodeId, null, null,
-            "콜백 대기 타임아웃 — ${secs}초 동안 콜백이 오지 않았습니다.",
+            if (secs > 0) "대기 타임아웃 · ${secs}초 동안 응답이 없었습니다." else "응답 대기 시간이 지났습니다.",
             null, null, null, null, null
         )
         val execution = executionRepo.findById(execId).orElse(null) ?: return
@@ -934,7 +947,7 @@ class ExecutionService(
             runCatching { resumeManaged(execId, execution.tenantId, req) }
                 .onFailure {
                     log.warn("관리 실행 타임아웃 적용 보류(exec={}): {}", execId, msg(it))
-                    scheduler.schedule({ onWaitTimeout(execId, nodeId, secs) }, 2, TimeUnit.SECONDS)
+                    if (attempt < 3) scheduler.schedule({ onWaitTimeout(execId, nodeId, secs, attempt + 1) }, 2, TimeUnit.SECONDS)
                 }
             return
         }
@@ -956,7 +969,7 @@ class ExecutionService(
                 if (options?.ownerAgent == "local")
                     events.publishEvent(AgentRunStarted(row.executionId, row.tenantId, options.serverUrl, options.login))
             }
-            val deadline = row.waitDeadline ?: continue // wait 외 pending 은 브라우저 resume 대기(타이머 없음)
+            val deadline = row.waitDeadline ?: continue
             val delay = maxOf(0L, deadline.epochSecond - Instant.now().epochSecond)
             try {
                 scheduler.schedule({ onWaitTimeout(row.executionId, row.pendingNodeId, delay) }, delay, TimeUnit.SECONDS)
@@ -1098,7 +1111,8 @@ class ExecutionService(
         return ExecutionDetail(
             e.id, e.flowId, e.flowVersionId, e.status,
             e.trigger, e.triggeredBy, e.startedAt, e.finishedAt, e.error,
-            nodes, pc, pf, pw, pi, agent
+            nodes, pc, pf, pw, pi, agent,
+            if (pc != null || pf != null || pw != null || pi != null) suspensionRepo.findById(e.id).orElse(null)?.waitDeadline else null
         )
     }
 

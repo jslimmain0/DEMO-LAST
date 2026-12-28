@@ -62,9 +62,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     ?? { ...fallback, id: requested.id, origin: requested.origin, name: requested.origin === 'local' ? '개인 공간' : requested.id === 'public' ? '공용' : '워크스페이스 확인 중', myRole: 'VIEWER', canManage: false }
   const scopeKey = `${current.origin}:${current.origin === 'server' ? `${serverUrl}:${login ?? auth.me?.username ?? ''}` : 'pc'}:${current.id}`
   useEffect(() => {
-    if (desktop && connection.data?.connected === false && selection.origin === 'server') {
+    if (desktop && connection.data?.connected === false && selection.origin === 'server' && requested.origin === 'server') {
       const next = { id: localSpaces.data?.[0]?.id ?? 'local', origin: 'local' as const }
-      navigate(`/flows?space=${encodeURIComponent(`local:${next.id}`)}`, { replace: true })
+      navigate(`/overview?space=${encodeURIComponent(`local:${next.id}`)}`, { replace: true })
       return
     }
     const params = new URLSearchParams(location.search)
@@ -107,7 +107,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     const target = workspaces.find(w => w.id === id && (!origin || w.origin === origin))
     const next = { id, origin: target?.origin ?? origin ?? current.origin }
     const section = location.pathname.split('/')[1]
-    const destination = ['flows', 'mocks', 'protocols', 'plugins', 'executions', 'resources'].includes(section) ? section : 'flows'
+    const destination = ['overview', 'task', 'result', 'activity'].includes(section) ? 'overview' : ['flows', 'mocks', 'protocols', 'plugins', 'executions', 'resources'].includes(section) ? section : 'flows'
     navigate(`/${destination}?space=${encodeURIComponent(`${next.origin}:${next.id}`)}`)
   }
   const agentApi = useCallback((origin: WorkspaceOrigin, workspaceId?: string) => createApi(desktop && origin === 'server' ? serverApi : localApi,

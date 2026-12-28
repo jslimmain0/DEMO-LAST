@@ -138,6 +138,7 @@ const pluginsApi = {
 }
 
 const foldersApi = {
+  assignMock: (id:string,folderId:string|null) => http.put('/folders/mock-servers/'+id,{folderId}).then(()=>undefined),
   list: (workspaceId?: string) =>
     http.get<FolderSummary[]>('/folders', { params: workspaceId && workspaceId !== 'public' ? { workspaceId } : undefined }).then((r) => r.data),
   create: (name: string, parentId: string | null = null, workspaceId?: string) =>
@@ -149,7 +150,17 @@ const foldersApi = {
   remove: (id: string) => http.delete(`/folders/${id}`).then(() => undefined),
 }
 
+const delivery = '/workspaces/' + encodeURIComponent(workspaceId) + '/folder-delivery'
+type Contents = {
+  folders: { ref:string; name:string; parentRef?:string }[]
+  flows: { name:string; folderRef:string }[]
+  mocks: { name:string; folderRef:string }[]
+}
 const workspacesApi = {
+  pack: (id:string) => http.get<{data:Contents;revision:string}>(delivery+'/'+id).then(r=>r.data),
+  receive: (data:Contents,parentId:string|null) =>
+    http.post<{id:string;folders:number;flows:number;mocks:number;warnings:string[]}>(delivery,{data,parentId}).then(r=>r.data),
+  finish: (id:string,revision:string) => http.post<{removed:boolean}>(delivery+'/'+id+'/finish',{revision,confirm:true}).then(r=>r.data),
   list: () => http.get<WorkspaceView[]>('/workspaces').then((r) => r.data),
   create: (name: string) => http.post<WorkspaceView>('/workspaces', { name }).then((r) => r.data),
   remove: (id: string, moveTo?: string) => http.delete(`/workspaces/${id}`, { params: moveTo ? { moveTo } : undefined }).then(() => undefined),
@@ -253,6 +264,7 @@ const settingsApi = {
 }
 
 const runsApi = {
+  latest: (signal?: AbortSignal) => http.get<import('./types').LastExecution[]>('/executions/latest', { signal }).then(r => r.data),
   run: (flowId: string, body?: RunRequest) =>
     http.post<ExecutionDetail>(`/flows/${flowId}/runs`, body ?? {}).then((r) => r.data),
   get: (executionId: string) =>
@@ -290,7 +302,7 @@ const runsApi = {
   recent: (limit = 50, workspaceId?: string) =>
     http.get<ExecutionSummary[]>('/executions', { params: { limit, ...(workspaceId && workspaceId !== 'public' ? { workspaceId } : {}) } }).then((r) => r.data),
   // 서버측 필터/페이지네이션 — status/flowId/기간(epoch ms)/offset
-  list: (params: { limit?: number; offset?: number; status?: string; flowId?: string; from?: number; to?: number; workspaceId?: string }) =>
+  list: (params: { executionId?: string; limit?: number; offset?: number; status?: string; flowId?: string; from?: number; to?: number; workspaceId?: string }) =>
     http.get<ExecutionSummary[]>('/executions', { params }).then((r) => r.data),
   // 같은 조건(원본 버전+입력)으로 재실행
   rerun: (executionId: string) =>

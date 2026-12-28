@@ -15,6 +15,7 @@ import java.util.UUID
 class FolderService(
     private val folderRepo: FolderRepository,
     private val flowRepo: FlowRepository,
+    private val mocks: com.flowlink.core.repository.MockServerRepository,
     private val workspace: com.flowlink.workspace.WorkspaceService,
 ) {
 
@@ -92,8 +93,19 @@ class FolderService(
         folderRepo.findByTenantIdOrderByNameAsc(tenant())
             .filter { it.parentId == id }
             .forEach { it.parentId = f.parentId }
+        mocks.findByTenantIdOrderByUpdatedAtDesc(tenant()).filter { it.workspaceId == f.workspaceId && it.folderId == id }.forEach { it.folderId = f.parentId }
         flowRepo.reassignFolder(id, f.parentId)
         folderRepo.delete(f)
+    }
+
+    @Transactional
+    fun assignMock(id: UUID, workspaceId: String, folderId: UUID?) {
+        val ws = workspace.resolveId(workspaceId)
+        workspace.requireWrite(workspace.currentUsername(), ws)
+        val mock = mocks.findByIdAndTenantId(id, tenant()).orElseThrow { NotFoundException.of("Mock", id) }
+        if (mock.workspaceId != ws || (folderId != null && load(folderId).workspaceId != ws))
+            throw BadRequestException("같은 공간 안의 폴더를 선택하세요.")
+        mock.folderId = folderId
     }
 
     private fun load(id: UUID): Folder {

@@ -9,6 +9,7 @@ import java.util.concurrent.TimeUnit
 
 /** 작업마다 새 가상 스레드. 실행·대기 상한은 스레드 풀이 아닌 permit으로 유지한다. */
 class BoundedVirtualExecutor(name: String, parallelism: Int, queueCapacity: Int) : AbstractExecutorService() {
+    @Volatile private var stopping = false
     private val running: Semaphore
     private val capacity: Semaphore
     private val executor = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name(name, 0).inheritInheritableThreadLocals(false).factory())
@@ -27,7 +28,9 @@ class BoundedVirtualExecutor(name: String, parallelism: Int, queueCapacity: Int)
                 try {
                     running.acquire()
                     acquired = true
-                    command.run()
+                    if (stopping) {
+                        if (command is Future<*>) command.cancel(false)
+                    } else command.run()
                 } catch (_: InterruptedException) {
                     if (command is Future<*>) command.cancel(false)
                     Thread.currentThread().interrupt()
@@ -43,7 +46,10 @@ class BoundedVirtualExecutor(name: String, parallelism: Int, queueCapacity: Int)
     }
 
     override fun shutdown() = executor.shutdown()
-    override fun shutdownNow(): List<Runnable> = executor.shutdownNow()
+    override fun shutdownNow(): List<Runnable> {
+        stopping = true
+        return executor.shutdownNow()
+    }
     override fun isShutdown(): Boolean = executor.isShutdown
     override fun isTerminated(): Boolean = executor.isTerminated
     override fun awaitTermination(timeout: Long, unit: TimeUnit): Boolean = executor.awaitTermination(timeout, unit)

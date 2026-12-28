@@ -4,7 +4,11 @@ import type { CSSProperties, ReactNode } from 'react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import type { ExecutionSummary, FlowSummary, FolderSummary } from '../api/types'
+import { at } from '../work/model'
+import { DeliveryButton } from '../work/Delivery'
+import { ImportButton } from '../work/ImportButton'
+import { EnvSwitcher } from '../components/EnvSwitcher'
+import type { LastExecution, FlowSummary, FolderSummary } from '../api/types'
 
 import type { SuiteRunItem } from '../api/client'
 import { WorkspaceDialog } from '../components/WorkspaceDialog'
@@ -62,7 +66,7 @@ export function Dashboard() {
   const flows = useQuery({ queryKey: ['flows', wsId], queryFn: () => flowsApi.list(wsId) })
   const folders = useQuery({ queryKey: ['folders', wsId], queryFn: () => foldersApi.list(wsId) })
   // 최근 실행도 현재 워크스페이스 스코프 — 무스코프 조회가 타 ws 실행을 유출/배지 창을 잠식하던 갭
-  const runs = useQuery({ queryKey: ['executions', 'recent', wsId], queryFn: () => runsApi.recent(50, wsId) })
+  const runs = useQuery({ queryKey: ['executions', 'latest', wsId], queryFn: ({signal}) => runsApi.latest(signal) })
 
   // 현재 위치(홈/폴더)는 URL(?folder=id)이 진실원 — 에디터에서 ←/브라우저 뒤로가기로 돌아와도
   // 보고 있던 폴더가 유지된다. 폴더 이동은 history 를 쌓아 탐색기처럼 뒤로가기로 상위 복귀 가능.
@@ -121,7 +125,7 @@ export function Dashboard() {
   const duplicateFlow = useMutation({
     mutationFn: async (f: FlowSummary) => {
       const detail = await flowsApi.get(f.id)
-      const created = await flowsApi.importFlow({ name: `${f.name} 복제본`, nodes: detail.graph.nodes, edges: detail.graph.edges, workspaceId: wsId === 'public' ? undefined : wsId })
+      const created = await flowsApi.importFlow({ ...detail.graph, name: `${f.name} 복제본`, workspaceId: wsId === 'public' ? undefined : wsId })
       // 폴더 안에서 복제하면 같은 폴더에 복제본이 생긴다(탐색기 규칙)
       if (f.folderId) await flowsApi.move(created.id, f.folderId)
       return created
@@ -293,7 +297,7 @@ export function Dashboard() {
 
   // recent() 한 번으로 모든 카드의 '최근 실행'을 확보(카드별 N+1 회피). flowId 별 최신 1건.
   const lastRunByFlow = useMemo(() => {
-    const m = new Map<string, ExecutionSummary>()
+    const m = new Map<string, LastExecution>()
     for (const e of runs.data ?? []) if (!m.has(e.flowId)) m.set(e.flowId, e) // recent() 는 최신순
     return m
   }, [runs.data])
@@ -401,13 +405,15 @@ export function Dashboard() {
     <AppShellTier1 sidebarExtra={folderNav}>
       <div className="fl-flow-workspace">
           <header className="fl-workbench-title">
-            <div><h1>워크플로</h1></div>
+            <div><h1>제작실</h1></div>
             <div className="fl-library-header-actions">
               <div className="fl-flow-search" style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
                 <AppIcon name="search" size={16} style={{ position: 'absolute', left: 11, color: 'var(--fl-text-muted)', pointerEvents: 'none' }} />
                 <input value={search} onChange={e => setSearch(e.target.value)} placeholder="워크플로 검색…" title="이름·설명·노드 내용으로 검색" aria-label={isFolderId(sel) ? '이 폴더의 워크플로 검색' : sel === 'none' ? '미분류 워크플로 검색' : '전체 워크플로 검색'} style={searchBox} onKeyDown={e => { if (e.key === 'Escape' && search) { e.stopPropagation(); setSearch('') } }} />
                 {search && <button onClick={() => setSearch('')} aria-label="검색 지우기" title="지우기 (Esc)" style={{ position: 'absolute', right: 6, border: 0, background: 'transparent', color: 'var(--fl-text-muted)', cursor: 'pointer' }}><AppIcon name="close" size={14} /></button>}
               </div>
+              <EnvSwitcher compact/>
+              {canEdit && scopeReady && <ImportButton folderId={isFolderId(sel)?sel:undefined}/>}
               {canEdit && <button onClick={newFlow} disabled={createFlow.isPending || !scopeReady} style={primaryBtn}><AppIcon name="plus" size={17} /> 새 워크플로</button>}
             </div>
           </header>
@@ -605,7 +611,7 @@ export function Dashboard() {
 function FlowCard({ flow, detailLink, lastRun, runState, folderOptions, folderLabel, selectMode, selected, pinned, onTogglePin, onToggleSelect, onRename, onDuplicate, onDelete, onMove, onDragStartSelf, onDragEndSelf, readOnly }: {
   flow: FlowSummary
   detailLink: CatalogLink
-  lastRun?: ExecutionSummary
+  lastRun?: LastExecution
   runState: 'loading' | 'error' | 'ready'
   folderOptions: Array<{ f: FolderSummary; depth: number }>
   folderLabel?: string
@@ -623,6 +629,7 @@ function FlowCard({ flow, detailLink, lastRun, runState, folderOptions, folderLa
   readOnly?: boolean
 }) {
   const navigate = useNavigate()
+  const {current}=useWorkspace()
   const [menu, setMenu] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const firstActionRef = useRef<HTMLButtonElement>(null)
@@ -688,8 +695,8 @@ function FlowCard({ flow, detailLink, lastRun, runState, folderOptions, folderLa
       </div>
       <div className="fl-flow-footer">
         <div className="fl-flow-result">
-          {lastRun ? <><StatusBadge status={lastRun.status} /><span title={lastRun.startedAt ? new Date(lastRun.startedAt).toLocaleString('ko-KR') : undefined}>{relTime(lastRun.startedAt)}</span></>
-            : <span title={runState === 'ready' ? '이 공간의 최근 실행 50건 기준입니다.' : undefined}>{runState === 'loading' ? '최근 실행 확인 중…' : runState === 'error' ? '최근 실행을 확인하지 못했습니다' : '최근 실행 기록 없음'}</span>}
+          {lastRun ? <Link className="wk-link" to={at('/result/'+lastRun.id,current)}><StatusBadge status={lastRun.status} /><span title={lastRun.startedAt ? new Date(lastRun.startedAt).toLocaleString('ko-KR') : undefined}>{relTime(lastRun.startedAt)}</span></Link>
+            : <span title={runState === 'ready' ? '이 워크플로의 실행 기록을 확인했습니다.' : undefined}>{runState === 'loading' ? '최근 실행 확인 중…' : runState === 'error' ? '최근 실행을 확인하지 못했습니다' : '최근 실행 기록 없음'}</span>}
         </div>
         <div className="fl-flow-version" title={`v${flow.currentVersion} · 마지막 저장 ${new Date(flow.updatedAt).toLocaleString('ko-KR')}`}><time dateTime={flow.updatedAt}>{relTime(flow.updatedAt)} 저장</time></div>
         <div className="fl-flow-card-actions">
@@ -741,7 +748,7 @@ function FolderTile({ folder, subCount, onOpen, drop, onDragStartSelf, onDragEnd
       className="fl-folder-tile"
       draggable={!readOnly}
       onDragStart={(e) => {
-        if (readOnly || !(e.target instanceof Element) || e.target.closest('.fl-folder-actions')) { e.preventDefault(); return }
+        if (readOnly || !(e.target instanceof Element) || e.target.closest('.fl-folder-actions, .wk-deliver')) { e.preventDefault(); return }
         e.dataTransfer.effectAllowed = 'move'
         e.dataTransfer.setData('text/plain', folder.name)
         onDragStartSelf()
@@ -774,6 +781,7 @@ function FolderTile({ folder, subCount, onOpen, drop, onDragStartSelf, onDragEnd
           <button onClick={onDelete} aria-label={`${folder.name} 삭제`} title="삭제" style={miniBtn}><AppIcon name="close" size={14} /></button>
         </div>
       )}
+      {!readOnly && <DeliveryButton folder={folder}/>}
     </article>
   )
 }

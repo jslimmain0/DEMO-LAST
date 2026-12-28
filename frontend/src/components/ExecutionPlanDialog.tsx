@@ -4,12 +4,12 @@ import { isAxiosError } from 'axios'
 import { useWorkspace } from '../app/WorkspaceContext'
 import { useAuth } from '../auth/AuthContext'
 import { useEditorStore } from '../store/editorStore'
-import { asGraphNode } from '../canvas/graphAdapter'
+import { asGraphNode, toRF } from '../canvas/graphAdapter'
 import { typeLabel } from '../canvas/nodeMeta'
 import { topoOrder } from '../lib/runProgress'
 import { computeReachInfo } from '../lib/reachable'
 import { useEnvStore, useEnvironment } from '../lib/environments'
-import type { RunRequest } from '../api/types'
+import type { FlowGraph, RunRequest } from '../api/types'
 import { usesWorkflowContext } from '../lib/executionAgentSelection'
 import { AgentBadge, nodeAgent, isBrowserRequest, usesOwnerResources } from './AgentSettings'
 import { agentEnvironmentSource, destinationKey, resolveAgentEnvironment } from '../lib/agentEnvironments'
@@ -20,7 +20,7 @@ import { ui } from '../design/ui'
 import { AppIcon } from './AppIcon'
 import { FRONTEND_MOCK } from '../lib/frontendMock'
 
-export function ExecutionPlanDialog({ onClose, onRun }: { onClose: () => void; onRun: (dependencies: RunRequest['agentDependencies'], environments: Record<string, string>) => void }) {
+export function ExecutionPlanDialog({ onClose, onRun, graph, quick = false }: { graph?: FlowGraph; quick?: boolean; onClose: () => void; onRun: (dependencies: RunRequest['agentDependencies'], environments: Record<string, string>) => void }) {
   const scope = useWorkspace()
   const { desktop } = useAuth()
   const environment = useEnvStore()
@@ -33,8 +33,11 @@ export function ExecutionPlanDialog({ onClose, onRun }: { onClose: () => void; o
   const mounted = useRef(true)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   const preparation = useQuery({ queryKey: ['execution-environment-ready', scope.scopeKey, environmentSource, environment.active], queryFn: async () => { await environmentStore.prepareForRun(); return true }, staleTime: 0, gcTime: 0, retry: false })
-  const nodes = useEditorStore(s => s.nodes)
-  const edges = useEditorStore(s => s.edges)
+  const editorNodes = useEditorStore(s => s.nodes)
+  const editorEdges = useEditorStore(s => s.edges)
+  const snapshot = useMemo(() => graph ? toRF(graph) : undefined, [graph])
+  const nodes = snapshot?.nodes ?? editorNodes
+  const edges = snapshot?.edges ?? editorEdges
   const plan = useMemo(() => {
     const reach = computeReachInfo(nodes, edges)
     return topoOrder(nodes, edges).map(id => asGraphNode(nodes.find(n => n.id === id)!.data))
@@ -52,23 +55,61 @@ export function ExecutionPlanDialog({ onClose, onRun }: { onClose: () => void; o
   const environmentSelection = (n: typeof plan[number]) => n.type === 'transform' || ownerResources(n) ? { name: environment.active ?? '', source: n.type === 'transform' ? '중앙 플러그인 · 워크플로 환경' : usesWorkflowContext(n) ? '워크플로 환경에서 계산' : '워크플로 공간에서 값 조립' } : resolveAgentEnvironment(n, nodeAgent(n, scope.current.origin), resourceSpace(n), scope.current, environment.active, bindings.bindings)
   const environmentName = (n: typeof plan[number]) => environmentSelection(n).name
   const destinations = [...new Map(plan.filter(n => !isBrowserRequest(n) && ['http', 'tcp'].includes(n.type)).map(n => [destinationKey(nodeAgent(n, scope.current.origin), resourceSpace(n)), { agent: nodeAgent(n, scope.current.origin), workspaceId: resourceSpace(n) }])).entries()]
+  const transfersPC = environmentSource === 'local' && !!environment.active &&
+    (scope.current.origin === 'server' || plan.some(n => nodeAgent(n, scope.current.origin) === 'server'
+        && agentEnvironmentSource(n, 'server', resourceSpace(n), environmentSource, bindings.bindings) === 'local'))
+  const consentKey = planIdentity + JSON.stringify(environment.active && localEnvironments.envs[environment.active])
+  const [consent, setConsent] = useState('')
+  const needsConsent = transfersPC && consent !== consentKey
   const inspections = useQueries({ queries: plan.map(n => {
     const agent = ownerResources(n) ? scope.current.origin : nodeAgent(n, scope.current.origin)
     const workspaceId = ownerResources(n) ? scope.current.id : resourceSpace(n)
     const envName = environmentName(n)
     const envSource = agentEnvironmentSource(n, agent, workspaceId, environmentSource, bindings.bindings)
     const env = envSource === 'local' ? envName ? localEnvironments.envs[envName] : {} : undefined
-    const enabled = bindings.ready && envName !== undefined && preparation.isSuccess && !preparation.isFetching && isAvailable(n) && ['http', 'tcp', 'set', 'if', 'assert', 'transform', 'form', 'input'].includes(n.type)
+    const enabled = !needsConsent && bindings.ready && envName !== undefined && preparation.isSuccess && !preparation.isFetching && isAvailable(n) && ['http', 'tcp', 'set', 'if', 'assert', 'transform', 'form', 'input'].includes(n.type)
     return { queryKey: ['agent-inspection', agent, agent === 'server' ? scope.remoteKey : 'pc', workspaceId, envName, envSource, env, scope.resourceIdentity, n], queryFn: () => scope.agentApi(agent, workspaceId).runsApi.inspectAgent(ownerResources(n) ? n : { ...n, executionAgent: agent }, envName, envSource, env, scope.resourceIdentity), enabled, retry: false, staleTime: 0 }
   }) })
   const checking = preparation.isPending || preparation.isFetching || inspections.some(r => r.isFetching)
   const invalid = preparation.isError || inspections.some(r => r.isError || r.data?.ready === false)
   const missing = plan.some(n => !isBrowserRequest(n) && ['http', 'tcp', 'set', 'if', 'assert', 'transform'].includes(n.type) && environmentName(n) === undefined)
-  const blocked = !bindings.ready || missing || saving || plan.some(n => !isAvailable(n)) || checking || invalid
+  const blocked = needsConsent || !bindings.ready || missing || saving || plan.some(n => !isAvailable(n)) || checking || invalid
   const locations = [...new Set(plan.filter(n => !usesWorkflowContext(n)).map(n => isBrowserRequest(n) ? '브라우저' : nodeAgent(n, scope.current.origin) === 'local' ? '내 PC' : '서버'))]
+  const sent = useRef(false)
+  const [manual, setManual] = useState(!quick)
+  const [expired, setExpired] = useState(false)
+  const [deadline] = useState(() => Date.now() + 15_000)
+  const [identity] = useState(() => [scope.scopeKey, scope.remoteKey, environmentSource, environment.active, JSON.stringify(plan)].join('|'))
+  const changed = identity !== [scope.scopeKey, scope.remoteKey, environmentSource, environment.active, JSON.stringify(plan)].join('|')
+  const actionNeeded = manual || expired || changed || needsConsent || invalid || !!bindings.error || bindings.dirty ||
+    plan.some(n => !isAvailable(n)) || (bindings.ready && missing)
+  useEffect(() => {
+    if (actionNeeded) { setManual(true); return }
+    const cancel = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose() }
+    window.addEventListener('keydown', cancel)
+    const timer = setTimeout(() => setExpired(true), Math.max(0, deadline - Date.now()))
+    return () => { window.removeEventListener('keydown', cancel); clearTimeout(timer) }
+  }, [actionNeeded, deadline, onClose])
+  useEffect(() => {
+    if (actionNeeded || blocked || sent.current) return
+    if (Date.now() >= deadline) { setExpired(true); return }
+    const hashes: NonNullable<RunRequest['agentDependencies']> = {}
+    plan.forEach((n, i) => { const deps = inspections[i].data?.dependencyHashes; if (deps && Object.keys(deps).length) hashes[n.id] = deps })
+    sent.current = true
+    onClose()
+    onRun(hashes, bindings.bindings)
+  }, [actionNeeded, blocked, deadline, plan, inspections, bindings.bindings, onClose, onRun])
+  if (!actionNeeded) return <div role="status" className="wk-check">실행 준비 중… <button type="button" onClick={onClose}>취소</button></div>
+  if (needsConsent) return <Modal onClose={onClose} ariaLabel="환경 전송 확인" card={{ padding:24 }}>
+    <h2>내 PC 환경을 서버에 보낼까요?</h2>
+    <p>이번 실행의 설정 확인과 처리에 {environment.active} 환경의 변수를 사용합니다.</p>
+    <p style={{overflowWrap:'anywhere'}}>{scope.resourceIdentity?.serverUrl}</p>
+    <div className="wk-actions"><button className="wk-btn" onClick={onClose}>취소</button>
+    <button className="wk-btn primary" onClick={() => { setConsent(consentKey); setManual(false) }}>이번만 허용하고 실행</button></div>
+  </Modal>
   return <Modal onClose={onClose} ariaLabel="실행 계획" width={880} card={{ padding: 22, overflowY: 'auto' }}>
     <header style={{ display: 'flex', gap: 12, alignItems: 'center' }}><strong style={{ fontSize: 18 }}>실행 계획</strong><button aria-label="실행 계획 닫기" title="닫기" onClick={onClose} style={{ ...ui.close, marginLeft: 'auto' }}><AppIcon name="close" size={16} /></button></header>
-    <p style={{ fontSize: 13, lineHeight: 1.65, color: 'var(--fl-text-muted)' }}>실행할 위치와 사용할 환경을 확인하세요. {plan.length}개 노드를 순서대로 실행합니다.</p>
+    {expired && <p role="alert">확인이 오래 걸려 자동 실행을 멈췄습니다. 준비가 끝나면 직접 실행하세요.</p>}
     <dl className="fl-execution-plan-summary" aria-label="실행 요약">
       <div><dt>워크플로 저장 위치</dt><dd>{scope.current.origin === 'local' ? '내 PC' : `서버 · ${scope.current.name}`}</dd></div>
       <div><dt>실행 위치</dt><dd>{locations.join(' · ') || '워크플로 내부 계산'}</dd></div>
@@ -109,7 +150,7 @@ export function ExecutionPlanDialog({ onClose, onRun }: { onClose: () => void; o
     <p style={{ fontSize: 12, color: 'var(--fl-text-muted)', lineHeight: 1.65 }}>{FRONTEND_MOCK ? '프론트 개발 모드입니다. 선택한 환경 출처와 서버 공통 자원을 확인하며, 실행 결과는 샘플입니다.' : '구성 확인은 실제 네트워크 접속 확인이 아닙니다. 시크릿·프로토콜·플러그인은 서버 공통 자원이며, 워크플로에는 선택한 출처의 환경만 적용합니다.'}</p>
     {preparation.isError && <p role="alert" style={{ color: 'var(--fl-fail)', fontSize: 12 }}>환경을 준비하지 못해 실행하지 않습니다. {preparation.error.message}</p>}
     {invalid && <button style={button} onClick={async () => { const ready = await preparation.refetch(); if (ready.isSuccess) await Promise.all(inspections.filter((r, i) => isAvailable(plan[i]) && (r.isError || r.data?.ready === false)).map(r => r.refetch())) }}>환경·자원 다시 확인</button>}
-    <footer className="fl-execution-plan-actions"><ActionButton disabled={saving} onClick={onClose}>계속 편집</ActionButton><ActionButton variant="primary" disabled={blocked} onClick={async () => {
+    <footer className="fl-execution-plan-actions"><ActionButton disabled={saving} onClick={onClose}>취소</ActionButton><ActionButton variant="primary" disabled={blocked} onClick={async () => {
       const dependencies: NonNullable<RunRequest['agentDependencies']> = {}
       plan.forEach((n, i) => { const hashes = inspections[i].data?.dependencyHashes; if (hashes && Object.keys(hashes).length) dependencies[n.id] = hashes })
       const inspectedPlan = latestPlan.current
@@ -117,7 +158,7 @@ export function ExecutionPlanDialog({ onClose, onRun }: { onClose: () => void; o
       try { const environments = await bindings.save(); if (!mounted.current) return; if (latestPlan.current !== inspectedPlan) throw new Error('실행 준비 중 공간·환경·노드 설정이 바뀌었습니다. 현재 계획을 다시 확인하세요.'); onClose(); onRun(dependencies, environments) }
       catch (error) { setSaveError(isAxiosError(error) ? error.response?.data?.message ?? error.message : error instanceof Error ? error.message : '연결 설정을 저장하지 못했습니다. 다시 실행 버튼을 눌러 재시도하세요.') }
       finally { setSaving(false) }
-    }}>이 계획으로 실행</ActionButton></footer>
+    }}>실행</ActionButton></footer>
   </Modal>
 }
 function DestinationEnvironment({ destination, target, bindings }: { destination: string; target: { agent: 'local' | 'server'; workspaceId: string }; bindings: ReturnType<typeof useAgentEnvironmentBindings> }) {

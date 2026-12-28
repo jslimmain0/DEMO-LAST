@@ -15,6 +15,8 @@ interface ExecutionRepository : JpaRepository<Execution, UUID> {
     @Query("select count(e) from Execution e where e.status in :statuses and exists (select f from Flow f where f.id = e.flowId and f.workspaceId = :workspaceId)")
     fun countActiveInWorkspace(@Param("workspaceId") workspaceId: UUID, @Param("statuses") statuses: Collection<ExecutionStatus>): Long
 
+    fun existsByFlowIdAndStatusIn(flowId: UUID, statuses: Collection<ExecutionStatus>): Boolean
+
     fun findByTenantIdOrderByStartedAtDesc(tenantId: String, pageable: Pageable): List<Execution>
 
     fun findByFlowIdOrderByStartedAtDesc(flowId: UUID, pageable: Pageable): List<Execution>
@@ -24,6 +26,18 @@ interface ExecutionRepository : JpaRepository<Execution, UUID> {
      * GET /flows/{id}/runs 는 호출자 자신의 실행만 보여줘야 한다(타 팀 실행 유출 방지).
      */
     fun findByFlowIdAndTenantIdOrderByStartedAtDesc(flowId: UUID, tenantId: String, pageable: Pageable): List<Execution>
+
+    @Query("""
+        select new com.flowlink.execution.dto.LastExecution(x.id,x.flowId,x.status,x.startedAt)
+        from (
+          select e.id as id, e.flowId as flowId, e.status as status, e.startedAt as startedAt,
+                 row_number() over(partition by e.flowId order by e.startedAt desc, e.id desc) as positionInFlow
+          from Execution e join Flow f on f.id = e.flowId
+          where e.tenantId = :tenant and f.archived = false
+            and ((:ws is null and f.workspaceId is null) or f.workspaceId = :ws)
+        ) x where x.positionInFlow = 1
+    """)
+    fun lastPerFlow(@Param("tenant") tenant: String, @Param("ws") ws: UUID?): List<com.flowlink.execution.dto.LastExecution>
 
     fun findByIdAndTenantId(id: UUID, tenantId: String): Optional<Execution>
 
@@ -39,12 +53,13 @@ interface ExecutionRepository : JpaRepository<Execution, UUID> {
     @Query(
         "SELECT e FROM Execution e WHERE e.tenantId = :tenant " +
             "AND (:status IS NULL OR e.status = :status) " +
+            "AND (:executionId IS NULL OR e.id = :executionId) " +
             "AND (:flowId IS NULL OR e.flowId = :flowId) " +
             "AND (:from IS NULL OR e.startedAt >= :from) " +
             "AND (:to IS NULL OR e.startedAt <= :to) " +
             "AND EXISTS (SELECT 1 FROM Flow f WHERE f.id = e.flowId " +
             "  AND ((:ws IS NULL AND f.workspaceId IS NULL) OR f.workspaceId = :ws)) " +
-            "ORDER BY e.startedAt DESC"
+            "ORDER BY e.startedAt DESC, e.id DESC"
     )
     fun findFiltered(
         @Param("tenant") tenant: String,
@@ -53,6 +68,7 @@ interface ExecutionRepository : JpaRepository<Execution, UUID> {
         @Param("from") from: Instant?,
         @Param("to") to: Instant?,
         @Param("ws") ws: UUID?,
+        @Param("executionId") executionId: UUID?,
         pageable: Pageable,
     ): List<Execution>
 

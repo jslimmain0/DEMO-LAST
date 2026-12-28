@@ -25,4 +25,5 @@ data class ExecutionDetail(
     // input(사용자 입력) 노드에서 중단된 경우, 브라우저가 모달로 띄울 입력 명세. 아니면 null.
     val pendingInput: PendingInputRequest?,
     val pendingAgent: com.flowlink.agent.PendingAgent? = null,
+    val waitDeadline: Instant? = null,
 )

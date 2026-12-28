@@ -31,6 +31,9 @@ import java.util.UUID
     uniqueConstraints = [UniqueConstraint(name = "uq_mock_server_scope_slug", columnNames = ["tenant_id", "workspace_key", "slug"])]
 )
 class MockServer {
+    @Column(name = "folder_id")
+    var folderId: UUID? = null
+
     @Column(name = "workspace_key", nullable = false, length = 36, columnDefinition = "varchar(36) default 'public'")
     var workspaceKey: String = "public"
 

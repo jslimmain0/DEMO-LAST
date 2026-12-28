@@ -253,6 +253,6 @@ function environmentFreeze() {
   disabled = true; tree = render()
   assert.equal(walk(tree, node => node.type === 'env-manager').length, 0)
   const switcher = find(editor, node => ts.isJsxSelfClosingElement(node) && node.tagName.getText(editor) === 'EnvSwitcher')
-  assert.ok(switcher.attributes.properties.some(node => node.name?.getText(editor) === 'disabled' && node.initializer.expression.getText(editor) === 'running'), 'Editor freezes environment selection throughout preparation and execution')
+  assert.ok(switcher.attributes.properties.some(node => node.name?.getText(editor) === 'disabled' && node.initializer.expression.getText(editor) === 'running || planOpen'), 'Editor freezes environment selection throughout preparation and execution')
 }
 Promise.resolve().then(saveAndRun).then(failureAndRetry).then(resultsAndRecovery).then(historyOutputs).then(environmentFreeze).then(() => console.log('PASS: workflow save/run sequencing, deferred-edit protection, failure recovery, result-panel/history output and environment freeze')).catch(error => { console.error(error); process.exitCode = 1 })

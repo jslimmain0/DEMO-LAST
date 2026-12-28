@@ -34,5 +34,5 @@ export const desktopApi = {
 }
 export function switchRuntime(target: 'local' | 'server') {
   try { localStorage.removeItem('fl:workspace:selection') } catch { /* private mode */ }
-  window.location.assign(appUrl(`/flows?space=${target}:${target === 'local' ? 'local' : 'public'}`))
+  window.location.assign(appUrl(`/overview?space=${target}:${target === 'local' ? 'local' : 'public'}`))
 }

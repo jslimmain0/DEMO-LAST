@@ -67,6 +67,9 @@ class ExecutionController(private val service: ExecutionService, private val moc
         @RequestBody(required = false) req: ResumeRequest?
     ): ExecutionDetail = service.resume(id, req)
 
+    @GetMapping("/executions/latest")
+    fun latest(@RequestParam(required = false) workspaceId: String?) = service.lastPerFlow(workspaceId)
+
     @GetMapping("/executions/{id}")
     fun get(@PathVariable id: UUID): Any = mockTrials?.get(id) ?: service.get(id)
 
@@ -77,6 +80,7 @@ class ExecutionController(private val service: ExecutionService, private val moc
     @GetMapping("/executions")
     fun recent(
         @RequestParam(defaultValue = "50") limit: Int,
+        @RequestParam(required = false) executionId: UUID?,
         @RequestParam(required = false) status: ExecutionStatus?,
         @RequestParam(required = false) flowId: UUID?,
         @RequestParam(required = false) from: Long?,
@@ -87,7 +91,7 @@ class ExecutionController(private val service: ExecutionService, private val moc
         // 타 워크스페이스 실행 이력(flow 이름 포함)을 게스트에게 유출하던 구멍(적대 리뷰 [M]) 봉인.
         @RequestParam(required = false) workspaceId: String?,
     ): List<ExecutionSummary> =
-        service.listFiltered(status, flowId, from, to, limit, offset, workspaceId)
+        service.listFiltered(status, flowId, from, to, limit, offset, workspaceId, executionId)
 
     /** 같은 조건(원본 flowVersion+input)으로 재실행. */
     @PostMapping("/executions/{id}/rerun")

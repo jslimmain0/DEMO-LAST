@@ -8,6 +8,7 @@ import { routePaths, workspaceLocation } from './app/routePaths'
 import { Toasts } from './components/toast'
 import { applyTheme, getTheme } from './design/theme'
 import { Admin } from './routes/Admin'
+import { Work } from './work/Work'
 import { Dashboard } from './routes/Dashboard'
 import { Editor } from './routes/Editor'
 import { Executions } from './routes/Executions'
@@ -35,6 +36,7 @@ const router = createBrowserRouter([{ element: <WorkspaceLayout />, children: [
   { path: '/', element: <WorkspaceRedirect /> },
   { path: routePaths.workspaces, element: <Workspaces /> },
   { path: routePaths.resources, element: <Resources /> },
+  ...[routePaths.overview,routePaths.work,routePaths.activity,routePaths.result].map(path=>({path,element:<Work/>})),
   { path: routePaths.dashboard, element: <Dashboard /> },
   { path: routePaths.flow, element: <Editor /> },
   { path: routePaths.executions, element: <Executions /> },

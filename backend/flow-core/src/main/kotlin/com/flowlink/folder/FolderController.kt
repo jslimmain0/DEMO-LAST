@@ -38,6 +38,12 @@ class FolderController(private val service: FolderService) {
     fun move(@PathVariable id: UUID, @RequestBody req: MoveFolderRequest): FolderSummary =
         service.move(id, req.parentId)
 
+    data class PickLocation(val folderId: UUID?)
+    @PutMapping("/mock-servers/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    fun assignMock(@PathVariable id: UUID, @org.springframework.web.bind.annotation.RequestParam workspaceId: String, @RequestBody req: PickLocation) =
+        service.assignMock(id, workspaceId, req.folderId)
+
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     fun delete(@PathVariable id: UUID) {

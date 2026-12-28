@@ -267,7 +267,7 @@ class MockServerService(
                 s.routeCount, if (readable) s.routeLabels else emptyList(), s.tcpRuleCount,
                 if (readable) s.protocolName else null, if (readable) s.upstream else null, s.hasCodec, if (readable) s.environment else null,
                 s.lastRequestAt, s.recentRequests, s.requestCount, s.unmatchedRequests, s.currentVersion, m.updatedAt,
-                basePath(m), listener(m), if (readable) usedBy(m, index, canRead) else emptyList(),
+                basePath(m), listener(m), if (readable) m.folderId else null, if (readable) usedBy(m, index, canRead) else emptyList(),
             )
         }
         val httpPort = env.getProperty("local.server.port")?.toIntOrNull()?.takeIf { it > 0 } ?: env.getProperty("server.port")?.toIntOrNull()?.takeIf { it > 0 } ?: 18080
@@ -307,6 +307,34 @@ class MockServerService(
             if (refs.isNotEmpty()) out[m.id] = refs
         }
         return out
+    }
+
+    /** 원본 정리는 캐시와 표시 권한에 관계없이 현재 버전을 다시 검사한다. 참조한 다른 팀의 정보는 노출하지 않는다. */
+    fun usedOutsideTransfer(mockIds: Set<UUID>, moving: Set<UUID>): Boolean {
+        if (mockIds.isEmpty()) return false
+        val servers = repository.findAllById(mockIds)
+        if (servers.size != mockIds.size) return true
+        val external = flowRepo.findByTenantIdAndArchivedFalseOrderByUpdatedAtDesc(tenant())
+            .filter { it.id !in moving }.associateBy { it.id }
+        val index = external.keys.chunked(500).flatMap { ids ->
+            flowVersionRepo.findCurrentByFlowIds(ids).map { version ->
+                external.getValue(version.flowId) to version.graphJson
+            }
+        }
+        if (servers.any { usedBy(it, index) { true }.isNotEmpty() }) return true
+        val slugs = servers.map { it.slug }.toSet()
+        val origin = if (workspace.localRuntime) "local" else "server"
+        val source = servers.first().workspaceId?.toString() ?: "public"
+        for ((flow, graph) in index) {
+            if (!graph.contains("agentMock")) continue
+            for (node in json.readTree(graph).path("nodes")) {
+                if (node.path("agentMock").asText("") !in slugs) continue
+                if (node.path("executionAgent").asText(origin) != origin) continue
+                if (workspace.localRuntime || node.path("agentWorkspaceId").asText(flow.workspaceId?.toString() ?: "public") == source)
+                    return true
+            }
+        }
+        return false
     }
 
     /** 사용처 인덱스(플로우 → 현재 그래프 JSON) — 테넌트별 30초 캐시. */
@@ -379,6 +407,7 @@ class MockServerService(
                 workspace.requireWrite(workspace.currentUsername(), target)
                 if (repository.existsByTenantIdAndWorkspaceKeyAndSlug(tenant(), resourceWorkspace.key(target), m.slug)) throw BadRequestException("대상 워크스페이스에 같은 slug가 있습니다: ${m.slug}")
                 m.workspaceId = target
+                m.folderId = null
                 validateTcp(parseSpec(m.specJson), target)
                 usageCache.clear()
             }

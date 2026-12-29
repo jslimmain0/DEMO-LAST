@@ -2,6 +2,8 @@
 
 **제작실**에서 워크플로를 만들고 실행합니다. **사용자 입력** 노드를 연결하면 노드마다 페이지가 생깁니다. **페이지** 탭에서 순서를 확인하고 바로 실행할 수 있습니다.
 
+[결제 승인 번호 조회하기 · 47초 영상](docs/changes/FlowLink-Studio.mp4) · [한국어 자막](docs/changes/FlowLink-Studio.ko.srt) · [화면 안내서 · PDF 8쪽](docs/changes/FlowLink-Studio.ko.pdf) · [달라진 점과 사용성 점검](docs/changes/FlowLink-Studio.ko.md)
+
 ## 내 PC에서 시작하기
 
 저장소를 내려받아 압축을 **모두** 풉니다. 아래 파일은 저장소 최상위 폴더에 있습니다.

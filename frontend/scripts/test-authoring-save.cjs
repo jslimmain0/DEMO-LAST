@@ -107,33 +107,65 @@ async function protocolPreview() {
   const spec = { header: [{ name: 'code', len: 4, type: 'ascii' }], messages: [{ key: 'REQ1', fields: [{ name: 'value', len: 10, type: 'ascii' }] }, { key: 'RES1:response', fields: [{ name: 'value', len: 4, type: 'ascii' }] }, { key: 'custom-reply', fields: [{ name: 'value', len: 4, type: 'ascii' }] }], framing: { mode: 'fixed', fixedLength: 14 }, responseFraming: { mode: 'fixed', fixedLength: 8 } }
   const previewTree = source('components/ProtocolEditor.tsx')
   const signatureNode = find(previewTree, node => ts.isVariableDeclaration(node) && node.name.getText(previewTree) === 'signature')
+  const envStore = { active: 'dev', envs: { dev: { token: 'private-marker' } } }
+  const fixture = { scopeKey: 'server:public', connected: true, remoteKey: 'alice', envStore, getEnvStore: () => envStore, useMemo: fn => fn() }
   function signature(key, frameDirection) {
     const exported = {}
-    vm.runInNewContext(`exports.value = ${signatureNode.initializer.getText(previewTree)}`, { exports: exported, scopeKey: 'server:public', spec, key, frameDirection, action: 'assemble', bytesB64: '', values: {}, envStore: { active: 'dev', envs: { dev: {} } } })
+    vm.runInNewContext(`exports.value = ${signatureNode.initializer.getText(previewTree)}`, { exports: exported, ...fixture, spec, key, frameDirection, action: 'assemble', bytesB64: '', values: {} })
     return exported.value
   }
-  assert.notEqual(signature('custom-reply', 'send'), signature('custom-reply', 'recv'), 'changing preview direction invalidates the prior result signature')
+  assert.notEqual(JSON.stringify(signature('custom-reply', 'send')), JSON.stringify(signature('custom-reply', 'recv')), 'changing preview direction invalidates the prior result signature')
   for (const [key, override, expected] of [['REQ1', undefined, 'send'], ['RES1:response', undefined, 'recv'], ['response', undefined, 'recv'], ['custom-reply', 'recv', 'recv']]) {
     const frameDirection = override ?? protocolHelpers.previewDirection(key)
     const token = signature(key, frameDirection), calls = [], events = []
     const preview = options('components/ProtocolEditor.tsx', {
       signature: token, mounted: { current: true }, target: { current: token }, spec, key, frameDirection, action: 'assemble', bytesB64: '',
       fields: [{ name: 'code', type: 'ascii' }, { name: 'value', type: 'ascii' }, { name: 'length', type: 'length' }], values: { code: 'REQ1', value: 'PING', length: 'ignored', stale: 'ignored' },
-      ensureEnvLoaded: async () => { events.push('load') }, activeEnvName: () => 'dev', protocolsApi: { preview: async body => { events.push('request'); calls.push(body); return { total: 8, errors: [] } } },
+      ...fixture, prepareForRun: async name => { assert.equal(name, 'dev'); events.push('flush') }, protocolsApi: { preview: async body => { events.push('request'); calls.push(body); return { total: 8, errors: [] } } },
     }, 'preview')
     const result = await preview.mutationFn()
     assert.equal(calls[0].frameDirection, expected)
     assert.equal(Object.hasOwn(calls[0], 'direction'), false, 'wire framing selection preserves the existing SEND codec contract')
     assert.deepEqual(JSON.parse(JSON.stringify(calls[0].values)), { code: 'REQ1', value: 'PING' }, 'only fields in the current message are sent')
-    assert.deepEqual(events, ['load', 'request'], 'preview reads saved environment without saving it')
+    assert.deepEqual(events, ['flush', 'request'], 'preview flushes pending environment changes before the request')
+    assert.equal(calls[0].environment, 'dev')
+    assert.doesNotMatch(JSON.stringify([token, calls[0]]), /private-marker/)
     assert.equal(result.signature, token)
   }
   const preparation = deferred(), staleCalls = [], target = { current: signature('REQ1', 'send') }
-  const stale = options('components/ProtocolEditor.tsx', { signature: target.current, mounted: { current: true }, target, spec, key: 'REQ1', frameDirection: 'send', action: 'assemble', bytesB64: '', fields: [], values: {}, ensureEnvLoaded: () => preparation.promise, activeEnvName: () => 'dev', protocolsApi: { preview: async body => { staleCalls.push(body) } } }, 'preview')
+  const stale = options('components/ProtocolEditor.tsx', { signature: target.current, mounted: { current: true }, target, spec, key: 'REQ1', frameDirection: 'send', action: 'assemble', bytesB64: '', fields: [], values: {}, ...fixture, prepareForRun: () => preparation.promise, protocolsApi: { preview: async body => { staleCalls.push(body) } } }, 'preview')
   const pending = stale.mutationFn()
   target.current = signature('REQ1', 'recv'); preparation.resolve()
   assert.equal(await pending, undefined)
   assert.equal(staleCalls.length, 0, 'switching direction during environment preparation does not send a stale request')
+}
+async function transactionPreview() {
+  const flush = deferred(), calls = []
+  const envStore = { active: 'QA', envs: { QA: { key: 'private-marker' } } }
+  let selected = envStore
+  const snapshot = { matches: () => selected === envStore }
+  const context = {
+    current: { current: snapshot }, mounted: { current: true }, connected: true, envStore,
+    spec: {}, transactionKey: 'PAY', phase: 'request', action: 'assemble', fields: [], values: {},
+    requestFields: '{}', responseFields: '{}', parseProtocolContext: protocolHelpers.parseProtocolContext,
+    prepareForRun: name => { assert.equal(name, 'QA'); return flush.promise },
+    protocolsApi: { preview: async request => { calls.push(request); return { total: 8 } } },
+  }
+  const preview = () => options('components/ProtocolPlanPreview.tsx', context, 'preview').mutationFn(snapshot)
+  const pending = preview()
+  assert.equal(calls.length, 0)
+  flush.resolve()
+  assert.equal((await pending).result.total, 8)
+  assert.equal(calls[0].environment, 'QA')
+  assert.doesNotMatch(JSON.stringify(calls), /private-marker/)
+  context.prepareForRun = async () => { throw new Error('환경 저장 실패') }
+  await assert.rejects(preview(), /저장 실패/)
+  context.prepareForRun = async () => { selected = { active: 'QA', envs: { QA: { key: 'updated' } } } }
+  assert.equal(await preview(), undefined)
+  selected = envStore
+  context.connected = false
+  assert.equal(await preview(), undefined)
+  assert.equal(calls.length, 1, 'failed writes, stale variables and disconnection prevent protocol previews')
 }
 async function versions() {
   for (const operation of ['commit', 'restore']) {
@@ -170,4 +202,4 @@ async function versions() {
   await exported.reload(graph)
   assert.equal(loaded, true, 'explicit reload replaces the unchanged draft after user choice')
 }
-Promise.resolve().then(mock).then(plugin).then(protocol).then(protocolPreview).then(versions).then(() => process.stdout.write('authoring save races and protocol preview directions: PASS\n')).catch(error => { console.error(error); process.exitCode = 1 })
+Promise.resolve().then(mock).then(plugin).then(protocol).then(protocolPreview).then(transactionPreview).then(versions).then(() => process.stdout.write('authoring save races and protocol preview directions: PASS\n')).catch(error => { console.error(error); process.exitCode = 1 })

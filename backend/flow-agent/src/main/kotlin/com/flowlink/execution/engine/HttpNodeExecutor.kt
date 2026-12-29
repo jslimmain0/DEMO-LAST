@@ -2,7 +2,6 @@ package com.flowlink.execution.engine
 
 import com.flowlink.common.json.JsonService
 import com.flowlink.core.graph.GraphNode
-import com.flowlink.core.graph.NodeField
 import com.flowlink.execution.config.ExecutionProperties
 import com.flowlink.execution.config.HttpClientConfig
 import org.springframework.beans.factory.annotation.Qualifier
@@ -49,12 +48,8 @@ class HttpNodeExecutor(
 
         // 1) 요청값 수집(req: 스코프로 다운스트림에 노출)
         val reqValues = LinkedHashMap<String, Any?>()
-        for (tab in listOf("params", "headers", "body")) {
-            for (f in fieldsOf(node, tab)) {
-                if (notBlank(f.key)) {
-                    reqValues[f.key!!] = tokens.fieldValue(f, ctx)
-                }
-            }
+        for (field in node.httpRequestFields()) {
+            if (!field.key.isNullOrBlank()) reqValues[field.key] = tokens.fieldValue(field, ctx)
         }
 
         // 2) URL
@@ -420,15 +415,6 @@ class HttpNodeExecutor(
             sb.append("body:\n").append(bodyDesc)
         }
         return sb.toString()
-    }
-
-    private fun fieldsOf(node: GraphNode, tab: String): List<NodeField> {
-        val f = node.fieldsOrEmpty()
-        return when (tab) {
-            "params" -> f.paramsOrEmpty()
-            "headers" -> f.headersOrEmpty()
-            else -> f.bodyOrEmpty()
-        }
     }
 
     /**

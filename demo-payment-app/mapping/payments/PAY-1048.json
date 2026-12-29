@@ -1,0 +1,10 @@
+{
+  "orderId": "PAY-1048",
+  "amount": 32000,
+  "status": "승인",
+  "approval": {
+    "code": "0000",
+    "approvalNo": "DEMO-1048"
+  },
+  "refundable": true
+}

@@ -12,6 +12,15 @@ function load(file, modules = {}) {
 }
 const resolver = load('../src/lib/catalogNavigation.ts')
 const scope = { scopeKey: 'server:https://example.test:alice:team', remoteKey: 'https://example.test:alice:true', current: { origin: 'server', id: 'team' } }
+for (const section of ['flows', 'mocks']) {
+  const identity = resolver.catalogIdentity(scope, section)
+  assert.equal(resolver.readCatalogView(undefined, section, identity).sort, 'name')
+  for (const [value, expected] of [['unsupported', 'name'], ['recent', 'recent'], ['name', 'name']]) {
+    const saved = resolver.catalogState({}, section, identity, {sort: value})
+    assert.equal(resolver.readCatalogView(saved, section, identity).sort, expected)
+    assert.equal(resolver.readCatalogView(saved, section, 'different-scope').sort, 'name')
+  }
+}
 const state = { search: '결제 실패', sort: 'name', page: 3, size: 50, filter: 'all', kind: 'all' }
 const link = resolver.catalogDetailLink('flows', 'flow-id', scope, '?space=server%3Ateam', state)
 assert.equal(link.to, '/flows/flow-id?space=server%3Ateam')
@@ -58,10 +67,10 @@ const hook = load('../src/lib/useCatalogNavigation.ts', {
 })
 let list = hook.useCatalogNavigation('flows')
 list.update({ search: 'settlement', page: 1 })
-list.update({ sort: 'name' }) // Same event before next render must merge, not lose search.
+list.update({ sort: 'recent' }) // Same event before next render must merge, not lose search.
 list = hook.useCatalogNavigation('flows')
 assert.equal(list.view.search, 'settlement')
-assert.equal(list.view.sort, 'name')
+assert.equal(list.view.sort, 'recent')
 assert.equal(history.length, 1, 'typing replaces current entry, not one history entry per character')
 list.update({ page: 2, size: 25 })
 list = hook.useCatalogNavigation('flows')

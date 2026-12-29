@@ -1,9 +1,9 @@
 import { useNodeResources } from '../components/AgentSettings'
 import type { CSSProperties } from 'react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
-import { useEnvironment, useEnvStore } from '../lib/environments'
-import type { GraphNode, TransformInfo } from '../api/types'
+import { useEnvironment, useEnvironmentLoadStatus, useEnvStore } from '../lib/environments'
+import type { GraphNode, TransformInfo, TransformPreviewResponse } from '../api/types'
 import { ui } from '../design/ui'
 
 /**
@@ -11,37 +11,43 @@ import { ui } from '../design/ui'
  * config 를 돌려보며 조정하는 루프를 속성 패널 안에서 닫는다.
  */
 export function TransformPreview({ transform, config, node }: { transform: TransformInfo; config: Record<string, string>; node: GraphNode }) {
-  const { activeEnvName, prepareForRun } = useEnvironment()
+  const { origin, getEnvStore, prepareForRun } = useEnvironment()
+  const loading = useEnvironmentLoadStatus() === 'loading'
   const envStore = useEnvStore()
   const resources = useNodeResources(node)
   const { api: { transformsApi } } = resources
 
   const [open, setOpen] = useState(false)
   const [inputs, setInputs] = useState<Record<string, string>>({})
-  const [result, setResult] = useState<{ ok: boolean; outputs: Record<string, unknown>; error?: string } | null>(null)
   const [busy, setBusy] = useState(false)
 
-  const signature = JSON.stringify([resources.key, node.id, transform.id, config, inputs, envStore.active, envStore.envs[envStore.active ?? '']])
+  const requestKey = JSON.stringify([resources.key, resources.available, node.id, transform.id, config, inputs, origin])
+  const signature = useMemo(() => ({ requestKey, matches: () => getEnvStore() === envStore }), [requestKey, getEnvStore, envStore])
+  const [preview, setResult] = useState<(TransformPreviewResponse & { snapshot: typeof signature }) | null>(null)
+  const result = preview?.snapshot === signature ? preview : null
   const target = useRef(signature)
   target.current = signature
   const mounted = useRef(false)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
-  useEffect(() => { setResult(null) }, [signature])
 
   const run = async () => {
     const snapshot = signature
-    const current = () => mounted.current && target.current === snapshot
+    const current = () => mounted.current && target.current === snapshot && snapshot.matches()
     setBusy(true)
     setResult(null)
     try {
       if (!resources.available) throw new Error('중앙 플러그인에 연결할 수 없습니다. 공용·팀 공간과 서버 로그인을 확인하세요.')
-      await prepareForRun()
-      const environment = activeEnvName()
+      // 서버 미리보기 API는 서버 환경 이름만 받는다. PC 환경에서는 공통 시크릿만 사용한다.
+      if (origin === 'local' && [...Object.values(inputs), ...Object.values(config)].some(value => /\{\{\s*(?:env\.[^{}]+|[^{}]+@(?:req:)?env)\s*}}/i.test(value))) {
+        throw new Error('내 PC 변수를 쓰려면 노드를 실행하세요. 미리보기에는 서버 환경이 필요합니다.')
+      }
+      await prepareForRun(envStore.active)
       if (!current()) return
+      const environment = origin === 'server' ? envStore.active : null
       const next = await transformsApi.preview(transform.id, { inputs, config, environment })
-      if (current()) setResult(next)
+      if (current()) setResult({ snapshot, ...next })
     } catch (e) {
-      if (current()) setResult({ ok: false, outputs: {}, error: e instanceof Error ? e.message : String(e) })
+      if (current()) setResult({ snapshot, ok: false, outputs: {}, error: e instanceof Error ? e.message : String(e) })
     } finally { if (mounted.current) setBusy(false) }
   }
   if (!open) {
@@ -60,7 +66,7 @@ export function TransformPreview({ transform, config, node }: { transform: Trans
             onChange={(e) => setInputs((s) => ({ ...s, [io.key]: e.target.value }))} />
         </div>
       ))}
-      <button style={runBtn} disabled={busy || !resources.available} onClick={run}>{busy ? '실행 중…' : '▶ 변환 실행'}</button>
+      <button style={runBtn} disabled={busy || loading || !resources.available} onClick={run}>{busy ? '실행 중…' : '▶ 변환 실행'}</button>
       {result && (
         <div style={{ marginTop: 8, fontSize: 12 }}>
           {result.ok ? (

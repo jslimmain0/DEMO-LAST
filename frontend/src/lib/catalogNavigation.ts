@@ -13,14 +13,19 @@ export interface CatalogLink { to: string; state: { catalog?: CatalogEntry; cata
 const object = (value: unknown): Record<string, unknown> => value != null && typeof value === 'object' ? value as Record<string, unknown> : {}
 export const catalogIdentity = (scope: CatalogScope, section: CatalogSection = 'flows') => JSON.stringify([section === 'mocks' ? 'mocks' : scope.scopeKey, scope.remoteKey.replace(/:(true|false)$/, '')])
 export const catalogSpace = (scope: CatalogScope) => `${scope.current.origin}:${scope.current.id}`
+// 첫 항목은 새 목록을 열거나 복원할 정렬값이 유효하지 않을 때 사용한다.
+const sortOptions: Record<CatalogSection, string[]> = {
+  flows: ['name', 'recent'],
+  mocks: ['name', 'recent', 'state', 'port'],
+}
 export function catalogDefaults(section: CatalogSection): CatalogView {
-  return { search: '', sort: section === 'flows' ? 'recent' : 'name', page: 1, size: 25, filter: 'all', kind: 'all' }
+  return { search: '', sort: sortOptions[section][0], page: 1, size: 25, filter: 'all', kind: 'all' }
 }
 function readEntry(value: unknown, section: CatalogSection, identity: string): CatalogEntry | null {
   const entry = object(value), view = object(entry.view)
   if (entry.identity !== identity || entry.section !== section) return null
   const defaults = catalogDefaults(section)
-  const sorts = section === 'flows' ? ['recent', 'name'] : ['name', 'recent', 'state', 'port']
+  const sorts = sortOptions[section]
   return { identity, section, view: {
     search: typeof view.search === 'string' ? view.search : '',
     sort: sorts.includes(String(view.sort)) ? String(view.sort) : defaults.sort,

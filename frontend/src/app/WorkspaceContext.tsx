@@ -9,6 +9,7 @@ import { initialWorkspace, workspaceLocation } from './routePaths'
 export type WorkspaceOrigin = 'local' | 'server'
 export interface WorkspaceRef extends WorkspaceView { origin: WorkspaceOrigin }
 interface Scope {
+  readonly desktop: boolean
   current: WorkspaceRef
   workspaces: WorkspaceRef[]
   api: WorkspaceApi
@@ -29,6 +30,10 @@ const hotState = import.meta.hot?.data as { workspaceContext?: Context<Scope | n
 const WorkspaceContext = hotState?.workspaceContext ?? createContext<Scope | null>(null)
 if (hotState) hotState.workspaceContext = WorkspaceContext
 const storageKey = 'fl:workspace:selection'
+const unavailable = async (): Promise<never> => { throw new Error('내 PC 환경은 Windows 앱에서 사용할 수 있습니다.') }
+const unavailableEnvironments: WorkspaceApi['environmentsApi'] = {
+  list: unavailable, put: unavailable, rename: unavailable, remove: unavailable,
+}
 
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const auth = useAuth()
@@ -36,10 +41,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const location = useLocation()
   const desktop = !!auth.desktop
   const connection = useQuery({ queryKey: ['desktop', 'connection'], queryFn: desktopApi.connection, enabled: desktop, refetchInterval: 3000 })
-  const connected = desktop ? (connection.data?.connected ?? auth.desktop?.connected ?? false) : true
-  const serverUrl = connection.data?.serverUrl ?? auth.desktop?.serverUrl ?? window.location.origin
-  const login = connection.data ? connection.data.login : auth.desktop?.login ?? null
-  const remoteKey = `${serverUrl}:${login ?? auth.me?.username ?? ''}:${connected}`
+  const session = desktop ? connection.data ?? auth.desktop : undefined
+  const connected = !desktop || (!connection.isError && !!session?.connected)
+  const serverUrl = session?.serverUrl ?? window.location.origin
+  const login = (desktop ? session?.login : auth.me?.username) ?? null
+  const account = `${serverUrl}:${login ?? ''}`
+  const remoteKey = `${account}:${connected}`
   const local = useMemo(() => createApi(localApi), [])
   const remote = useMemo(() => createApi(desktop ? serverApi : localApi, 'public', serverUrl, desktop ? login : null), [desktop, serverUrl, login])
   const localSpaces = useQuery({ queryKey: ['workspace-catalog', 'local'], queryFn: local.workspacesApi.list, enabled: desktop })
@@ -51,54 +58,48 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [selection, setSelection] = useState<{ id: string; origin: WorkspaceOrigin }>(() => {
     let saved: unknown = null
     try { saved = JSON.parse(localStorage.getItem(storageKey) ?? 'null') } catch { /* private mode */ }
-    return initialWorkspace(window.location.search, desktop, saved)
+    // 연결이 끊긴 채 홈을 열 때만 이전 서버 선택을 무시한다. 명시한 공간과 작업 링크는 유지한다.
+    const offlineHome = desktop && !connected && ['/', '/overview'].includes(location.pathname)
+    return initialWorkspace(location.search, desktop, offlineHome ? null : saved)
   })
   const fallback: WorkspaceRef = { id: desktop ? 'local' : 'public', name: desktop ? '개인 공간' : '공용', kind: desktop ? 'PERSONAL' : 'PUBLIC', myRole: 'OWNER', canManage: true, origin: desktop ? 'local' : 'server' }
   const urlSpace = new URLSearchParams(location.search).get('space')?.match(/^(local|server):(.+)$/)
-  const requested = urlSpace ? { origin: urlSpace[1] as WorkspaceOrigin, id: urlSpace[2] } : selection
+  const chosen = urlSpace ? { origin: urlSpace[1] as WorkspaceOrigin, id: urlSpace[2] } : selection
+  // 브라우저에서는 이전 PC 링크와 저장된 PC 선택 모두 첫 렌더부터 서버 공용 공간을 사용한다.
+  const requested = !desktop && chosen.origin === 'local' ? { origin: 'server' as const, id: 'public' } : chosen
   const localDefault = workspaces.find(w => w.origin === 'local' && w.kind === 'PERSONAL')
   const current = workspaces.find(w => w.id === requested.id && w.origin === requested.origin)
     ?? (requested.origin === 'local' && requested.id === 'local' ? localDefault : undefined)
     ?? { ...fallback, id: requested.id, origin: requested.origin, name: requested.origin === 'local' ? '개인 공간' : requested.id === 'public' ? '공용' : '워크스페이스 확인 중', myRole: 'VIEWER', canManage: false }
-  const scopeKey = `${current.origin}:${current.origin === 'server' ? `${serverUrl}:${login ?? auth.me?.username ?? ''}` : 'pc'}:${current.id}`
+  const scopeKey = `${current.origin}:${current.origin === 'server' ? account : 'pc'}:${current.id}`
   useEffect(() => {
-    if (desktop && connection.data?.connected === false && selection.origin === 'server' && requested.origin === 'server') {
-      const next = { id: localSpaces.data?.[0]?.id ?? 'local', origin: 'local' as const }
-      navigate(`/overview?space=${encodeURIComponent(`local:${next.id}`)}`, { replace: true })
-      return
-    }
     const params = new URLSearchParams(location.search)
     const legacyRuntime = params.has('runtime')
     params.delete('runtime')
-    const fromUrl = params.get('space')?.match(/^(local|server):(.+)$/)
-    if (requested.origin === 'local' && requested.id === 'local' && localDefault && localDefault.id !== requested.id) {
-      setSelection({ origin: 'local', id: localDefault.id })
-      params.set('space', `local:${localDefault.id}`)
-      navigate(workspaceLocation(location.pathname, params.toString(), location.hash), { replace: true, state: location.state })
-      return
-    }
-    if (fromUrl && (fromUrl[1] !== selection.origin || fromUrl[2] !== selection.id)) {
-      const committed = { origin: fromUrl[1] as WorkspaceOrigin, id: fromUrl[2] }
+    const space = `${current.origin}:${current.id}`
+    if (current.origin !== selection.origin || current.id !== selection.id) {
+      const committed = { origin: current.origin, id: current.id }
       setSelection(committed)
       try { localStorage.setItem(storageKey, JSON.stringify(committed)) } catch { /* private mode */ }
-      return
     }
-    if (!fromUrl) {
-      params.set('space', `${selection.origin}:${selection.id}`)
-    }
-    if (!fromUrl || legacyRuntime || workspaceLocation(location.pathname, '').pathname !== location.pathname) {
+    if (params.get('space') !== space || legacyRuntime || workspaceLocation(location.pathname, '').pathname !== location.pathname) {
+      params.set('space', space)
       navigate(workspaceLocation(location.pathname, params.toString(), location.hash), { replace: true, state: location.state })
     }
-  }, [desktop, connection.data?.connected, localSpaces.data, localDefault, requested.origin, requested.id, location.pathname, location.search, location.hash, location.state, navigate, selection.origin, selection.id])
+  }, [current.origin, current.id, location.pathname, location.search, location.hash, location.state, navigate, selection.origin, selection.id])
   // 로그인·서버 주소 변경은 내 PC 자원의 API 객체와 환경 초안을 바꾸지 않는다.
   const currentTransport = desktop && current.origin === 'server' ? serverApi : localApi
   const currentResourceBase = current.origin === 'server' ? serverUrl : undefined
   const currentLogin = desktop && current.origin === 'server' ? login : null
   const ownedApi = useMemo(() => createApi(currentTransport, current.id, currentResourceBase, currentLogin), [currentTransport, current.id, currentResourceBase, currentLogin])
-  const api = useMemo(() => {
-    const owned = ownedApi
-    return { ...owned, assistantApi: desktop ? local.assistantApi : owned.assistantApi, secretsApi: remote.secretsApi, protocolsApi: remote.protocolsApi, pluginsApi: remote.pluginsApi, transformsApi: remote.transformsApi, codecsApi: remote.codecsApi }
-  }, [ownedApi, remote, desktop, local])
+  const api = useMemo(() => ({
+    ...ownedApi,
+    secretsApi: remote.secretsApi,
+    protocolsApi: remote.protocolsApi,
+    pluginsApi: remote.pluginsApi,
+    transformsApi: remote.transformsApi,
+    codecsApi: remote.codecsApi,
+  }), [ownedApi, remote])
   // Each workspace owns a cache. Old async responses and invalidations cannot reach a newly selected workspace.
   const centralIdentity = useRef(remoteKey)
   centralIdentity.current = remoteKey
@@ -110,11 +111,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     const destination = ['overview', 'task', 'result', 'activity'].includes(section) ? 'overview' : ['flows', 'mocks', 'protocols', 'plugins', 'executions', 'resources'].includes(section) ? section : 'flows'
     navigate(`/${destination}?space=${encodeURIComponent(`${next.origin}:${next.id}`)}`)
   }
-  const agentApi = useCallback((origin: WorkspaceOrigin, workspaceId?: string) => createApi(desktop && origin === 'server' ? serverApi : localApi,
-      origin === 'local' ? (workspaces.find(w => w.origin === 'local')?.id ?? 'local') : (workspaceId ?? (current.origin === 'server' ? current.id : 'public')),
-      origin === 'server' ? serverUrl : undefined, desktop && origin === 'server' ? login : null), [desktop, workspaces, current.origin, current.id, serverUrl, login])
-  const resourceIdentity = desktop && !(connection.data?.serverUrl ?? auth.desktop?.serverUrl) ? undefined : { serverUrl, login: desktop ? login : auth.me?.username ?? null }
-  const value: Scope = { current, workspaces, api, scopeKey, remoteKey, resourceIdentity, connected, login, remoteError: remoteSpaces.isError, loading: current.origin === 'local' ? localSpaces.isLoading : remoteSpaces.isLoading, remoteLoading: remoteSpaces.isLoading,
+  const agentApi = useCallback((origin: WorkspaceOrigin, workspaceId?: string) => {
+    if (origin === 'local') {
+      const pc = createApi(localApi, workspaces.find(w => w.origin === 'local')?.id ?? 'local')
+      // 웹에서 PC 노드가 포함된 실행 계획을 열어도 서버에 PC 환경을 요청하지 않는다.
+      return desktop ? pc : { ...pc, environmentsApi: unavailableEnvironments }
+    }
+    return createApi(desktop ? serverApi : localApi, workspaceId ?? (current.origin === 'server' ? current.id : 'public'), serverUrl, desktop ? login : null)
+  }, [desktop, workspaces, current.origin, current.id, serverUrl, login])
+  const resourceIdentity = desktop && !session?.serverUrl ? undefined : { serverUrl, login }
+  const value: Scope = { desktop, current, workspaces, api, scopeKey, remoteKey, resourceIdentity, connected, login, remoteError: remoteSpaces.isError, loading: current.origin === 'local' ? localSpaces.isLoading : remoteSpaces.isLoading, remoteLoading: remoteSpaces.isLoading,
     select, refresh: () => { if (desktop) void localSpaces.refetch(); if (connected) void remoteSpaces.refetch() }, agentApi,
   }
   return <WorkspaceContext.Provider value={value}><QueryClientProvider key={scopeKey} client={queryClient}>{children}</QueryClientProvider></WorkspaceContext.Provider>

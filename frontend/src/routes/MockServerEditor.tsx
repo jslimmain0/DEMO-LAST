@@ -11,8 +11,6 @@ import { useAuth, usePermissions } from '../auth/AuthContext'
 import { METHOD_COLOR } from '../canvas/nodeMeta'
 import { AskDialog } from '../components/AskDialog'
 import type { AskSpec } from '../components/AskDialog'
-import { AssistantLoginGate } from '../components/AssistantLoginGate'
-import { MockAssistantPanel } from '../components/MockAssistantPanel'
 import { MockCodecEditor } from '../components/MockCodecEditor'
 import { RouteCard } from '../components/MockRouteEditor'
 import { TcpConnPanel, TcpLogPanel, TcpRuleDetail, TcpSendPanel, tcpRuleSummary } from '../components/TcpMockEditor'
@@ -57,11 +55,11 @@ type NavSel =
  * - HTTP: 좌 라우트 목록(메서드·경로·히트) · 본문·헤더 코덱 · 설정 · 개요. 우 = 라우트 상세(예상 요청·규칙·필드 ◈ 코덱).
  * - TCP: 좌 연결 설정 · 연결 세션 · 규칙 목록(조건 요약·히트) · 설정. 전문 규격은 프로토콜(/protocols)이 소유.
  * - CUSTOM(레거시, HTTP+TCP 혼합): HTTP 편집기로 열리고 상단 안내 + [TCP Mock 으로 분리].
- * 헤더: 이름 인라인·미저장 표시·자동 저장·Ctrl+S·버전·⋯ 도구·✨ AI.
+ * 헤더: 이름 인라인·미저장 표시·자동 저장·Ctrl+S·버전·⋯ 도구.
  */
 export function MockServerEditor() {
   const scope = useWorkspace()
-  const { adminApi, mocksApi, workspacesApi, secretsApi, mockBaseUrl } = useApi()
+  const { mocksApi, workspacesApi, secretsApi, environmentsApi, mockBaseUrl } = useApi()
 
   const { id = '' } = useParams()
   const qc = useQueryClient()
@@ -69,9 +67,7 @@ export function MockServerEditor() {
   const returnToList = useCatalogReturn('mocks')
   const catalog = useCatalogNavigation('mocks')
   const { canEdit: canEditGlobal } = usePermissions()
-  const { me, isGuest, desktop } = useAuth()
-  const aiMe = useQuery({ queryKey: ['admin', 'me'], queryFn: adminApi.me, enabled: !desktop, staleTime: 30_000 })
-  const aiPending = !desktop && aiMe.data?.myStatus === 'PENDING'
+  const { me } = useAuth()
   const badgeInk = useReadableInk('var(--fl-cat-generic)')
   const detail = useQuery({ queryKey: ['mock-server', id], queryFn: () => mocksApi.get(id), enabled: !!id, retry: false })
   const wss = useQuery({ queryKey: ['workspaces'], queryFn: workspacesApi.list })
@@ -85,7 +81,6 @@ export function MockServerEditor() {
   const activeRef = useRef(true)
   useEffect(() => { activeRef.current = true; return () => { activeRef.current = false } }, [])
   const [note, setNote] = useState<string | null>(null)
-  const [aiOpen, setAiOpen] = useState(false)
   const [transfer, setTransfer] = useState<'export' | 'import' | null>(null)
   const [versionsOpen, setVersionsOpen] = useState(false)
   const [jsonOpen, setJsonOpen] = useState(false)
@@ -99,13 +94,28 @@ export function MockServerEditor() {
   const [trafficTab, setTrafficTab] = useState<'log' | 'send'>('log')
   const envSource = spec.envSource ?? scope.current.origin
   const invalidLocalSource = scope.current.origin === 'server' && envSource === 'local'
-  const envWorkspace = envSource === 'server' || invalidLocalSource ? 'public' : scope.current.id
-  const environmentApi = useMemo(() => scope.agentApi(invalidLocalSource ? 'server' : envSource, envWorkspace).environmentsApi, [scope, envSource, envWorkspace, invalidLocalSource])
-  const secretsQ = useQuery({ queryKey: ['secrets'], queryFn: secretsApi.list, retry: false })
-  const envsQ = useQuery({ queryKey: ['mock-environments', envSource, envSource === 'server' ? scope.remoteKey : 'pc', envWorkspace], queryFn: environmentApi.list, retry: false, enabled: !invalidLocalSource && (envSource === 'local' || scope.connected) })
-  const secrets: SecretView[] = (secretsQ.data ?? []).filter(secret => envSource === 'server' || !secret.environment)
-  const secretEnvs = [...new Set(secrets.map((x) => x.environment).filter((x): x is string => !!x))].sort()
-  const environmentNames = [...new Set([...(envsQ.data ?? []).map(env => env.name), ...(envSource === 'server' ? secretEnvs : [])])].sort((a, b) => a.localeCompare(b, 'ko'))
+  const isLocal = scope.current.origin === 'local'
+  const { agentApi } = scope
+  const serverEnvs = useMemo(() => agentApi('server', 'public').environmentsApi, [agentApi])
+  const secretsQ = useQuery({ queryKey: ['secrets'], queryFn: secretsApi.list, retry: false, enabled: scope.connected })
+  const localQ = useQuery({
+    queryKey: ['mock-environments', 'local', 'pc', scope.current.id], queryFn: environmentsApi.list, retry: false,
+    enabled: isLocal && (envSource === 'local' || nav.kind === 'settings'),
+  })
+  const serverQ = useQuery({
+    queryKey: ['mock-environments', 'server', scope.remoteKey, 'public'], queryFn: serverEnvs.list, retry: false,
+    enabled: scope.connected && (envSource === 'server' || nav.kind === 'settings'),
+  })
+  const envGroups = ([
+    { source: 'local', label: '내 PC', query: localQ, available: isLocal },
+    { source: 'server', label: '서버', query: serverQ, available: scope.connected },
+  ] as const).filter(group => group.source === 'server' || isLocal)
+  const selectedGroup = envGroups.find(group => group.source === envSource)
+  const envs = selectedGroup?.available && selectedGroup.query.isSuccess ? selectedGroup.query.data : undefined
+  const envValue = `${envSource}:${spec.environment ?? ''}`
+  const envLabel = `${envSource === 'local' ? '내 PC' : '서버'} · ${spec.environment || '공통만'}`
+  const missingEnv = !!spec.environment && !envs?.some(env => env.name === spec.environment)
+  const secrets: SecretView[] = (scope.connected ? secretsQ.data ?? [] : []).filter(secret => envSource === 'server' || !secret.environment)
   const resourceSpec = (value: MockServerSpec): MockServerSpec => ({ ...value, resourceWorkspaceId: 'public', envSource: value.envSource ?? scope.current.origin })
 
   const invalidate = useCallback(() => {
@@ -226,16 +236,18 @@ export function MockServerEditor() {
 
   const proto = useProtocol(tcp.protocolId || undefined)
   const protoSpec: ProtocolSpec | undefined = proto.data?.spec
-  const secretNames = useMemo(() => applicableSecretNames(secretsQ.data, envSource === 'server' ? spec.environment : null), [secretsQ.data, spec.environment, envSource])
-  const envKeyList = useMemo(() => envKeys(envsQ.data, spec.environment), [envsQ.data, spec.environment])
+  const secretNames = useMemo(() => applicableSecretNames(scope.connected ? secretsQ.data : undefined, envSource === 'server' ? spec.environment : null), [scope.connected, secretsQ.data, spec.environment, envSource])
+  const envKeyList = useMemo(() => envKeys(envs, spec.environment), [envs, spec.environment])
   const tcpLints = useMemo(() => (isTcp && protoSpec ? lintTcpRules(tcp, protoSpec) : []), [isTcp, protoSpec, tcp])
 
   // 테스트/트래픽 액션은 저장된 mock 을 호출하므로 미저장 편집이 있으면 먼저 저장(권한 없으면 거절)
   const ensureSaved = async (): Promise<boolean> => {
+    if (save.isPending) { toast('저장이 끝나면 다시 시도하세요.', 'error'); return false }
     if (!draftRef.current.dirty) return true
-    if (!canEdit) { toast('미저장 편집이 있습니다 — 먼저 저장하세요(테스트는 저장된 mock 을 호출합니다).', 'error'); return false }
+    if (!canEdit) { toast('편집 권한이 없어 변경 사항을 저장할 수 없습니다.', 'error'); return false }
     try {
       await save.mutateAsync()
+      if (!activeRef.current || draftRef.current.id !== id) return false
       if (draftRef.current.dirty) { toast('저장 중 추가 편집이 있습니다. 먼저 저장을 완료하세요.', 'error'); return false }
       return true
     } catch { toast('저장 실패 — 미저장 편집을 반영하지 못했습니다.', 'error'); return false }
@@ -331,7 +343,7 @@ export function MockServerEditor() {
   const navRoutes = routes.filter((r) => !nq || `${r.method} ${r.path}`.toLowerCase().includes(nq))
   const codecCnt = stepCount(spec.codec)
   const codecActive = codecCnt.request + codecCnt.response > 0
-  const sourcesFor = (route?: MockRouteSpec | null) => mockSources({ spec, route, secrets, envs: envsQ.data, environment: spec.environment })
+  const sourcesFor = (route?: MockRouteSpec | null) => mockSources({ spec, route, secrets, envs, environment: spec.environment })
   const httpFieldHints = { request: [...new Set(routes.flatMap((r) => (r.expect?.body ?? []).map((f) => f.key)).filter(Boolean))], response: [] as string[] }
 
   return (
@@ -373,12 +385,11 @@ export function MockServerEditor() {
                     {canEdit && <button style={toolItem} onClick={() => { setTransfer('import'); setToolsOpen(false) }}>⬇ 가져오기(덮어쓰기)</button>}
                     {canEdit && <button style={toolItem} onClick={() => { reset.mutate(); setToolsOpen(false) }}>↺ 상태·요청 기록 초기화</button>}
                     {canEdit && <button style={toolItem} onClick={() => { setAutosave((v) => { try { localStorage.setItem('fl:mock:autosave', v ? '0' : '1') } catch { /* */ } return !v }); setToolsOpen(false) }}>{autosave ? '☑ 자동 저장 켜짐' : '☐ 자동 저장'}</button>}
-                    <button style={toolItem} onClick={() => { setNav({ kind: 'settings' }); setToolsOpen(false) }}>설정(slug · 시크릿 환경 · 삭제)</button>
+                    <button style={toolItem} onClick={() => { setNav({ kind: 'settings' }); setToolsOpen(false) }}>설정(주소 · 환경 · 삭제)</button>
                     <button style={toolItem} onClick={() => { setShortcutsOpen(true); setToolsOpen(false) }}>⌨ 단축키 도움말</button>
                   </div>
                 </>
               )}
-              {canEdit && isHttp && <button style={{ ...ghostBtn, border: '1px solid var(--fl-primary)', color: 'var(--fl-primary)' }} title="AI 로 mock 만들기/고치기 (TCP 전문 규격은 프로토콜 화면의 AI 로)" onClick={() => setAiOpen((v) => !v)}>✨ AI</button>}
               <button style={{ ...primaryBtn, opacity: dirty && canEdit ? 1 : 0.55 }} disabled={!dirty || save.isPending || toggle.isPending || !canEdit} title={!canEdit ? 'viewer 역할은 저장할 수 없습니다' : toggle.isPending ? 'Mock 상태 변경을 기다려 주세요.' : '저장 (Ctrl+S)'} onClick={() => save.mutate()}>저장</button>
             </div>
           </header>
@@ -450,7 +461,7 @@ export function MockServerEditor() {
               )}
               <button aria-label="검증 · 미리보기" aria-current={nav.kind === 'preview' ? 'page' : undefined} onClick={() => { setNav({ kind: 'preview' }); setTrafficOpen(false) }} style={{ ...navItem, ...(nav.kind === 'preview' ? navActive : null) }}><AppIcon name="search" size={14} /><span style={{ flex: 1 }}>검증 · 미리보기</span></button>
               <button onClick={() => setNav({ kind: 'settings' })} style={{ ...navItem, ...(nav.kind === 'settings' ? navActive : null) }}>
-                <AppIcon name="settings" size={14} /><span style={{ flex: 1 }}>설정</span>{spec.environment && <span style={metaMono}>{spec.environment}</span>}
+                <AppIcon name="settings" size={14} /><span style={{ flex: 1 }}>설정</span>{spec.environment && <span title={envLabel} style={{ ...metaMono, maxWidth: '65%', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{envLabel}</span>}
               </button>
               {isHttp && <button onClick={() => setNav({ kind: 'overview' })} style={{ ...navItem, ...(nav.kind === 'overview' ? navActive : null) }}><span aria-hidden>☰</span><span style={{ flex: 1 }}>개요 · 시작하기</span></button>}
             </nav>
@@ -465,7 +476,7 @@ export function MockServerEditor() {
                 </div>
               )}
               {nav.kind === 'route' && selRoute && (
-                <RouteCard key={selRoute.id} base={base} ensureSaved={ensureSaved} mockId={id} spec={spec} secrets={secrets} envs={envsQ.data} route={selRoute} readOnly={!canEdit}
+                <RouteCard key={selRoute.id} base={base} ensureSaved={ensureSaved} mockId={id} spec={spec} secrets={secrets} envs={envs} route={selRoute} readOnly={!canEdit}
                   onChange={(nr) => setRoute(selRoute.id, nr)} onRemove={() => removeRoute(selRoute.id)} onDup={() => dupRoute(selRoute.id)} onUp={() => moveRoute(selRoute.id, -1)} onDown={() => moveRoute(selRoute.id, 1)}
                   onServerCodec={(codec) => mutate((s) => ({ ...s, codec }))} onGoCodec={() => setNav({ kind: 'codec' })} />
               )}
@@ -508,6 +519,7 @@ export function MockServerEditor() {
                   </p>
                   <div style={{ marginTop: 12 }}>
                     <MockCodecEditor codec={spec.codec} readOnly={!canEdit} mockId={id} environment={spec.environment}
+                      envSource={envSource} ensureSaved={ensureSaved}
                       sources={sourcesFor(null)} fieldHints={httpFieldHints}
                       onChange={(codec) => mutate((s) => ({ ...s, codec }))} />
                   </div>
@@ -524,21 +536,38 @@ export function MockServerEditor() {
                       <div style={{ fontSize: 12, color: 'var(--fl-text-muted)', marginTop: 4 }}>slug <code style={code}>{d.slug}</code> 는 {isHttp ? '서빙 주소라' : '식별자라'} 바꿀 수 없습니다(전역 유일). 다른 {isHttp ? '주소' : 'slug'}가 필요하면 [⋯ 도구 → 복제]로 새 slug 를 만드세요. {isHttp ? '서빙은 무인증(외부 시스템이 호출하는 대상).' : '리스너는 무인증(사내망 전제).'}</div>
                     </div>
                     <div>
-                      <div style={lbl}>환경 출처·적용 환경</div>
+                      <div style={lbl}>적용 환경</div>
                       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                        <select aria-label="Mock 환경 출처" style={{ ...input, minWidth: 120 }} value={envSource} disabled={!canEdit} onChange={e => mutate(s => ({ ...s, envSource: e.target.value as 'local' | 'server', environment: null }))}>
-                          {scope.current.origin === 'local' && <option value="local">내 PC</option>}
-                          <option value="server" disabled={!scope.connected}>서버 공통</option>
-                          {invalidLocalSource && <option value="local" disabled>내 PC · 서버 Mock에서 사용 불가</option>}
+                        <select aria-label="Mock 적용 환경" style={{ ...input, minWidth: 160, maxWidth: '100%' }} value={envValue} disabled={!canEdit}
+                          onChange={e => {
+                            const value = e.target.value
+                            const group = envGroups.find(g => g.available && value.startsWith(`${g.source}:`))
+                            if (!group) return
+                            const environment = value.slice(group.source.length + 1) || null
+                            if (environment && (!group.query.isSuccess || !group.query.data.some(env => env.name === environment))) return
+                            mutate(s => ({ ...s, envSource: group.source, environment }))
+                          }}>
+                          {(missingEnv || !selectedGroup?.available) && <option disabled value={envValue}>{envLabel} · 확인 필요</option>}
+                          {envGroups.filter(group => group.available).map(({ source, label, query }) => (
+                            <optgroup key={source} label={label}>
+                              <option value={`${source}:`}>{label} · 공통만</option>
+                              {query.isSuccess && query.data.map(env => env.name).sort((a, b) => a.localeCompare(b, 'ko')).map(name =>
+                                <option key={name} value={`${source}:${name}`}>{label} · {name}</option>)}
+                            </optgroup>
+                          ))}
                         </select>
-                        <select aria-label="Mock 적용 환경" style={{ ...input, minWidth: 160 }} value={spec.environment ?? ''} disabled={!canEdit || invalidLocalSource || !envsQ.isSuccess} onChange={(e) => mutate((s) => ({ ...s, environment: e.target.value || null }))} title="선택한 출처의 환경 변수와 서버 공통 시크릿을 사용합니다.">
-                          <option value="">공통만</option>
-                          {environmentNames.map((e) => <option key={e} value={e}>{e}</option>)}
-                          {spec.environment && !environmentNames.includes(spec.environment) && <option value={spec.environment}>{spec.environment} · 존재 확인 필요</option>}
-                        </select>
-                        <span style={{ fontSize: 12, color: 'var(--fl-text-muted)' }}>서버 공통 시크릿 {secretNames.length}개{envSource === 'local' ? ' · PC 환경에는 공통 시크릿만 적용' : ' · 선택 환경의 시크릿 포함'}</span>
+                        {scope.connected && secretsQ.data && <span style={{ fontSize: 12, color: 'var(--fl-text-muted)' }}>{envSource === 'local' || !spec.environment ? '공통 시크릿' : '적용 시크릿'} {secretNames.length}개</span>}
                       </div>
-                      {invalidLocalSource ? <p role="alert" style={hint}>서버 Mock은 PC 환경을 지속적으로 읽을 수 없습니다. 서버 공통 환경을 선택하세요.</p> : envsQ.isError ? <p role="alert" style={hint}>환경을 불러오지 못했습니다. {apiErrorMessage(envsQ.error, '환경 조회 실패')} <button style={miniBtn} onClick={() => void envsQ.refetch()}>다시 불러오기</button></p> : <p style={hint}>{envSource === 'server' && !scope.connected ? '서버 환경을 사용하려면 서버에 연결하세요.' : envsQ.isPending ? '환경을 불러오는 중…' : '프로토콜·플러그인·시크릿은 서버 공통 자원을 사용합니다.'}</p>}
+                      {invalidLocalSource && <p role="alert" style={hint}>서버 Mock에서는 서버 환경을 선택하세요.</p>}
+                      {envGroups.map(({ source, label, query, available }) => {
+                        if (!available) return <p key={source} style={hint}>서버 환경을 사용하려면 서버에 연결하세요.</p>
+                        if (query.isPending) return <p key={source} role="status" style={hint}>{label} 환경을 불러오는 중…</p>
+                        if (!query.isError && !(source === envSource && missingEnv)) return null
+                        return <p key={source} role="alert" style={hint}>
+                          {query.isError ? `${label} 환경을 불러오지 못했습니다. ${apiErrorMessage(query.error, '환경 조회 실패')}` : `${label}에 선택한 환경이 없습니다.`}{' '}
+                          <button style={miniBtn} onClick={() => void query.refetch()}>다시 불러오기</button>
+                        </p>
+                      })}
                     </div>
                     {isHttp && canEdit && (
                       <div>
@@ -573,7 +602,6 @@ export function MockServerEditor() {
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10, marginTop: 12 }}>
                     {canEdit && <button style={tile} onClick={addRoute}><b>+ 라우트 추가</b><span>메서드·경로·응답 규칙을 직접 정의</span></button>}
                     {canEdit && <button style={tile} onClick={() => setNav({ kind: 'settings' })}><b>OpenAPI 에서 생성</b><span>Swagger/OpenAPI JSON 을 붙여넣어 라우트 자동 생성</span></button>}
-                    {canEdit && <button style={tile} onClick={() => setAiOpen(true)}><b>✨ AI 로 만들기</b><span>"결제 승인 mock 만들어줘" 처럼 말로</span></button>}
                     <button style={tile} onClick={() => setTrafficOpen(true)}><b>요청 기록에서 만들기</b><span>워크플로가 먼저 호출하게 두고, 기록의 [규칙 초안]으로 라우트를 만든다{unmatched ? ` — 무매칭 ${unmatched}건 대기 중` : ''}</span></button>
                   </div>
                   {routes.length > 0 && (
@@ -599,9 +627,6 @@ export function MockServerEditor() {
             routeFilter={selRoute} ensureSaved={ensureSaved} isTcp={isTcp} protocolId={tcp.protocolId} protoSpec={protoSpec}
             onSelectRoute={(rid) => setNav({ kind: 'route', id: rid })} onMakeRule={makeRuleFromLog} unmatched={unmatched} />
 
-          {aiOpen && (isGuest || aiPending
-            ? <AssistantLoginGate reason={isGuest ? 'guest' : 'pending'} variant="overlay" onClose={() => setAiOpen(false)} />
-            : <MockAssistantPanel spec={spec} mockId={id} onApply={(newSpec) => mutate(() => newSpec)} onClose={() => setAiOpen(false)} />)}
           {transfer === 'export' && <MockExportDialog mock={d} spec={spec} onClose={() => setTransfer(null)} />}
           {transfer === 'import' && <MockReplaceSpecDialog onClose={() => setTransfer(null)} onReplace={(newSpec, warnings) => { mutate(() => newSpec); toast(`정의를 교체했습니다 — 저장하면 반영됩니다.${warnings.length ? ' ' + warnings.join(' ') : ''}`, warnings.length ? 'info' : 'ok') }} />}
           {versionsOpen && <MockVersionHistoryDialog mockId={id} currentSpec={spec} readOnly={!canEdit} onClose={() => setVersionsOpen(false)} onRestored={applyVersion} />}

@@ -205,6 +205,38 @@ async function run() {
   assert.equal(compactStates[2], '테스트', 'unapplied text blocks edit selection until confirmed')
   compactStates[1].onConfirm()
   assert.equal(compactStates[2], '개발')
+  // 서버 목록은 함께 보되 선택은 작업 공간의 실행 설정이다.
+  const pcKey = scope.scopeKey
+  server.setActiveEnv('개발')
+  const parent = scope.current
+  scope.current = { origin: 'server', id: 'team' }
+  scope.scopeKey = 'server:company:alice:team'
+  const team = environment.useEnvironment('server')
+  assert.notEqual(team, server)
+  assert.equal(team.activeEnvName(), null, 'no implicit execution environment on the first visit to a different workspace')
+  assert.equal(team.getEnvStore().envs, server.getEnvStore().envs, 'the catalogue is shared')
+  team.setActiveEnv('개발')
+  scope.current = parent
+  scope.scopeKey = pcKey
+  assert.equal(environment.useEnvironment('server'), server)
+  server.setActiveEnv(null)
+  assert.equal(team.activeEnvName(), '개발', 'clearing the local workflow selection must leave team settings alone')
+  const originalList = centralApi.environmentsApi.list
+  centralApi.environmentsApi.list = async () => [{ name: '운영', vars: { ADDRESS: 'updated-server' } }]
+  const initialWrites = writes.length
+  await team.refreshEnvStore()
+  assert.equal(server.getEnvStore().envs.운영.ADDRESS, 'updated-server')
+  await assert.rejects(team.prepareForRun(), /개발.*다시 선택/, 'remote deletion must never silently change to a shared default')
+  assert.equal(writes.length, initialWrites, 'choosing and refreshing environments cannot write to either catalogue')
+  await team.prepareForRun('운영')
+  await team.prepareForRun('')
+  assert.equal(team.activeEnvName(), '개발', 'testing an override must not replace the workflow choice')
+  team.setActiveEnv('운영')
+  await team.prepareForRun()
+  assert.equal(team.activeEnvVars().ADDRESS, 'updated-server')
+  assert.ok([...saved.values()].every(value => !String(value).includes('updated-server')), 'never persist variable values in the browser')
+  centralApi.environmentsApi.list = originalList
+  console.log('PASS: workspace selections stay independent, fresh server catalogue and missing environment checks')
   console.log('PASS: source-specific environments stay distinct and PC drafts survive account changes; Mock and production central catalogs are shared')
   console.log('PASS: actual picker keeps source identity, central editor drafts reset across accounts only, loading/error retain recovery instead of empty state')
   console.log('PASS: actual execution plan sends explicit source and PC snapshots to local/central inspections in Mock and production')

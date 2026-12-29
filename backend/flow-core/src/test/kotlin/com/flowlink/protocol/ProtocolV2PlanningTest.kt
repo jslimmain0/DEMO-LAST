@@ -1,6 +1,6 @@
 package com.flowlink.protocol
 
-import com.flowlink.assistant.TcpV2Guide
+import com.flowlink.schema.TcpV2Guide
 import com.flowlink.common.json.JsonService
 import com.flowlink.core.repository.MockServerRepository
 import com.flowlink.core.repository.ProtocolRepository

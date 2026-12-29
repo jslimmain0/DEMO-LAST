@@ -26,6 +26,7 @@ export function TokenInput({
   sources,
   placeholder,
   ariaLabel,
+  environmentLabel,
   autoFocus = false,
   variant = 'inline',
   readOnly = false,
@@ -35,6 +36,7 @@ export function TokenInput({
   sources: BindableSource[]
   placeholder?: string
   ariaLabel?: string
+  environmentLabel?: string
   autoFocus?: boolean
   variant?: 'inline' | 'large' // large = 자세히 보기 다이얼로그 안의 큰 편집(줄바꿈 표시 허용)
   readOnly?: boolean
@@ -50,6 +52,8 @@ export function TokenInput({
   const [overflow, setOverflow] = useState(false) // inline: 내용이 한 줄을 넘는가 → ⤢ 자세히 보기 노출
   const [expanded, setExpanded] = useState(false)
   const isLarge = variant === 'large'
+  const showVariables = environmentLabel && sources.some(s => s.type === 'env' && s.items.length)
+  const insertLabel = showVariables ? `환경 변수 넣기 · ${environmentLabel}` : '데이터 삽입'
 
   // 칩 × 삭제 콜백은 DOM 에 남아 오래 살므로, 항상 최신 onChange 를 보도록 ref 로 우회(stale closure 방지)
   const onChangeRef = useRef(onChange)
@@ -193,9 +197,12 @@ export function TokenInput({
     emit()
   }
 
-  // 데이터 삽입 피커에서 고른 바인딩을 저장해 둔 캐럿 위치(없으면 끝)에 칩으로 삽입
-  const insertBinding = (b: Binding) => {
-    if (readOnlyRef.current) return
+  // 모달의 포커스 복귀가 끝난 뒤 칩을 넣고 입력을 이어간다.
+  const pendingBinding = useRef<Binding | null>(null)
+  useEffect(() => {
+    const b = pendingBinding.current
+    pendingBinding.current = null
+    if (!b || readOnlyRef.current) return
     const root = rootRef.current
     if (!root) return
     root.focus() // 피커(모달)에서 돌아온 포커스를 입력으로 복귀 — 바로 이어서 타이핑 가능
@@ -205,23 +212,19 @@ export function TokenInput({
     // (Chromium 은 trailing non-editable 요소 뒤에 캐럿을 못 둔다). 직렬화 시 제거된다.
     const pad = document.createTextNode(ZWSP)
     const saved = savedRangeRef.current
-    if (saved && root.contains(saved.startContainer)) {
+    if (saved && root.contains(saved.commonAncestorContainer)) {
       saved.deleteContents()
       saved.insertNode(pad)
       saved.insertNode(chip)
-      saved.setStartAfter(pad)
-      saved.collapse(true)
-      const sel = window.getSelection()
-      if (sel) {
-        sel.removeAllRanges()
-        sel.addRange(saved)
-      }
     } else {
       root.appendChild(chip)
       root.appendChild(pad)
     }
+    window.getSelection()?.collapse(pad, 1)
+    saveRange()
     emit()
-  }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [picking])
 
   // 손으로 {{ … }} 를 타이핑한 경우 — 포커스를 벗어날 때 칩으로 정돈
   const onBlur = () => {
@@ -280,16 +283,19 @@ export function TokenInput({
       <button
         type="button"
         onClick={() => setPicking(true)}
-        title="데이터 삽입"
-        aria-label="데이터 삽입"
+        title={insertLabel}
+        aria-label={ariaLabel ? `${ariaLabel} · ${insertLabel}` : insertLabel}
+        aria-haspopup="dialog"
+        aria-expanded={picking}
         disabled={readOnly}
-        style={braceBtn}
-      ><DataInsertIcon /></button>
+        style={showVariables ? { ...braceBtn, width: 'auto', gap: 3, fontSize: 12, whiteSpace: 'nowrap' } : braceBtn}
+      ><DataInsertIcon />{showVariables && '변수'}</button>
       {picking && (
         <BindingPicker
           sources={sources}
+          environmentLabel={environmentLabel}
           onClose={() => setPicking(false)}
-          onPick={(b) => insertBinding(b)}
+          onPick={(b) => { pendingBinding.current = b }}
         />
       )}
       {expanded && (
@@ -301,6 +307,7 @@ export function TokenInput({
             sources={sources}
             placeholder={placeholder}
             ariaLabel={`${ariaLabel ?? '값'} 자세히 보기`}
+            environmentLabel={environmentLabel}
             autoFocus
             readOnly={readOnly}
           />

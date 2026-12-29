@@ -1,10 +1,12 @@
 package com.flowlink.mock
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.flowlink.common.error.BadRequestException
 import com.flowlink.definition.FlowService
 import com.flowlink.definition.dto.CreateFlowRequest
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.test.context.TestPropertySource
@@ -27,6 +29,16 @@ class MockServerVersionTest {
     private fun spec(vararg paths: String) = mapper.readTree(
         """{"routes":[${paths.joinToString(",") { """{"id":"r-$it","method":"POST","path":"$it","rules":[{"id":"u","body":"{}"}]}""" }}]}"""
     )
+
+    @Test
+    fun `공용 공간이 없는 서버 환경은 저장하지 않고 기존 버전을 유지한다`() {
+        val mock = service.create(MockDtos.CreateMockServerRequest("scope", "ver-scope", "HTTP", null))
+        val invalid = mapper.readTree("""{"routes":[],"environment":"dev","envSource":"server"}""")
+        assertThrows<BadRequestException> { service.updateSpec(mock.id, invalid) }
+        assertThat(service.get(mock.id).currentVersion).isEqualTo(mock.currentVersion)
+        val legacy = mapper.readTree("""{"routes":[],"envSource":" "}""")
+        assertThat(service.updateSpec(mock.id, legacy).spec).isEqualTo(legacy)
+    }
 
     @Test
     fun `저장마다_스냅샷_같은_내용은_스킵_복원은_새_버전_핀_보존`() {

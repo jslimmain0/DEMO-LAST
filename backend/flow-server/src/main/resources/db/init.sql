@@ -204,7 +204,7 @@ CREATE TABLE flowlink_protocol (
 );
 CREATE UNIQUE INDEX idx_protocol_scope_name ON flowlink_protocol (tenant_id, workspace_key, name);
 
--- ---------- 설정 · 시크릿 · 환경 · 어시스턴트 ----------
+-- ---------- 설정 · 시크릿 · 환경 ----------
 CREATE TABLE flowlink_app_setting (
     id            varchar2(36)       PRIMARY KEY,
     tenant_id     varchar2(64 char)  NOT NULL,
@@ -236,17 +236,6 @@ CREATE TABLE flowlink_environment (
     updated_at  timestamp with time zone
 );
 CREATE UNIQUE INDEX idx_environment_scope_name ON flowlink_environment (tenant_id, workspace_key, name);
-
-CREATE TABLE flowlink_assistant_session (
-    id          varchar2(36 char) PRIMARY KEY,
-    tenant_id   varchar2(64 char) NOT NULL,
-    username    varchar2(180 char) NOT NULL,
-    title       varchar2(300 char) NOT NULL,
-    messages    clob NOT NULL,
-    created_at  timestamp with time zone DEFAULT systimestamp NOT NULL,
-    updated_at  timestamp with time zone DEFAULT systimestamp NOT NULL
-);
-CREATE INDEX idx_assistant_session_owner ON flowlink_assistant_session (tenant_id, username, updated_at DESC);
 
 -- 스크립트 플러그인 — source=초안, live_source=승인본(서빙 중). status 는 초안 상태(DRAFT/PENDING/APPROVED/REJECTED).
 CREATE TABLE flowlink_plugin_script (

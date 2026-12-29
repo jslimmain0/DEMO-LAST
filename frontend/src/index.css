@@ -214,7 +214,7 @@ code, kbd, pre, samp { font-family: var(--fl-font-mono); letter-spacing: 0; }
 .fl-catalog-pagination .fl-action-button { padding: 7px 10px; }
 .fl-env-switcher { position: relative; display: inline-flex; align-items: stretch; gap: 0; min-width: 0; max-width: 100%; }
 .fl-env-switcher > .fl-action-button:last-of-type:not(.fl-env-trigger) { border-top-left-radius: 0; border-bottom-left-radius: 0; margin-left: -1px; color: var(--fl-text-muted); }
-.fl-env-switcher > .fl-env-trigger { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.fl-env-switcher > .fl-env-trigger:not(:only-child) { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .fl-env-trigger { width: auto; min-width: 0; max-width: 220px; justify-content: flex-start; }
 .fl-env-trigger > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .fl-env-trigger[aria-expanded='true'], .fl-env-trigger--active { border-color: var(--fl-primary); background: var(--fl-surface-2); }
@@ -223,10 +223,14 @@ code, kbd, pre, samp { font-family: var(--fl-font-mono); letter-spacing: 0; }
 .fl-env-menu__item:hover, .fl-env-menu__item[aria-pressed='true'] { background: var(--fl-surface-2); }
 .fl-env-menu__item[aria-pressed='true'] { font-weight: 600; }
 .fl-env-menu__name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.fl-env-menu__count { margin-left: auto; color: var(--fl-text-muted); font-size: var(--fl-fs-xs); font-variant-numeric: tabular-nums; }
-.fl-env-menu__status { padding: 2px 10px; color: var(--fl-text-muted); font-size: var(--fl-fs-xs); }
+.fl-env-menu--inline { border: 0; padding: 0; box-shadow: none; z-index: auto; }
+.fl-env-menu__item:focus-visible { outline: 2px solid var(--fl-focus); outline-offset: -2px; }
+.fl-env-menu__status { margin: 0; padding: 2px 10px; color: var(--fl-text-muted); font-size: var(--fl-fs-xs); }
 .fl-env-menu > .fl-control, .fl-env-menu__status, .fl-env-menu__footer { flex-shrink: 0; }
-.fl-env-menu__options { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; max-height: min(340px, 45vh); }
+.fl-env-menu__options { flex: 1 1 auto; min-height: 80px; overflow-y: auto; scroll-padding-top: 32px; max-height: min(340px, 45dvh); }
+@media (max-height: 360px) {
+  .fl-env-menu__options { flex: none; max-height: none; overflow: visible; }
+}
 .fl-env-menu__footer { border-top: 1px solid var(--fl-border); padding-top: 6px; }
 @media (max-width: 600px) {
   .fl-modal-overlay { --fl-modal-gutter: 12px; }

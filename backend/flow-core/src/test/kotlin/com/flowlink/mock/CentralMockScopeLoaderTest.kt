@@ -58,8 +58,7 @@ class CentralMockScopeLoaderTest {
     }
     private fun loader(local: Boolean = true): ManagedMockScopeLoader {
         `when`(workspace.localRuntime).thenReturn(local)
-        `when`(environments.exists("dev", owner)).thenReturn(true)
-        `when`(environments.vars("dev", owner)).thenReturn(mapOf("ORIGIN" to "pc"))
+        `when`(environments.requireVars("dev", owner)).thenReturn(mapOf("ORIGIN" to "pc"))
         return ManagedMockScopeLoader(secrets, environments, workspace, provider(server), provider(protocols), json, provider(connection))
     }
     private fun spec(text: String = """{"routes":[{"rules":[{"body":"{{ TOKEN@secret }} {{ secret.EXTRA }}"}]}]}""") =
@@ -82,6 +81,41 @@ class CentralMockScopeLoaderTest {
         assertThat(environmentCalls).containsExactly("dev")
         verifyNoInteractions(secrets)
         assertThat(TenantContext.getTenantId()).isEqualTo("previous")
+    }
+
+    @Test fun `missing public scope cannot reach the PC cache or store even for a matching name`() {
+        val provider = MockSecretProvider(loader())
+        val legacy = MockSpec(emptyList(), envSource = " ")
+        val pc = provider.scope("tenant", "dev", workspaceId = owner, spec = legacy)
+        assertThat(pc.env).containsEntry("ORIGIN", "pc")
+        assertThat(provider.scope("tenant", "dev", workspaceId = owner)).isSameAs(pc)
+        for (workspaceId in listOf(null, "", owner.toString())) {
+            val invalid = spec().copy(resourceWorkspaceId = workspaceId, envSource = "server")
+            assertThrows<BadRequestException> { provider.scope("tenant", "dev", workspaceId = owner, spec = invalid) }
+            assertThrows<BadRequestException> { provider.scope("tenant", "dev", cached = false, workspaceId = owner, spec = invalid) }
+        }
+        verify(environments, times(1)).requireVars("dev", owner)
+        assertThat(environmentCalls).isEmpty()
+        assertThat(secretCalls).isEmpty()
+    }
+
+    @Test fun `server source verifies the saved account before requesting variables and on every subsequent use`() {
+        val provider = MockSecretProvider(loader())
+        val remote = spec().copy(envSource = "server")
+        fun load() = provider.scope("tenant", "dev", workspaceId = owner, spec = remote)
+        val first = load()
+        assertThat(first.env).containsEntry("ORIGIN", "server")
+        val original = current
+        for (other in listOf(original.copy(connected = false), original.copy(login = "bob"), original.copy(serverUrl = "https://other.example"))) {
+            current = other
+            assertThrows<BadRequestException> { first.verifyAccess() }
+            assertThrows<BadRequestException> { load() }
+        }
+        assertThat(environmentCalls).containsExactly("dev")
+        current = original
+        assertThat(load()).isNotSameAs(first)
+        assertThat(environmentCalls).containsExactly("dev", "dev")
+        verifyNoInteractions(environments, secrets)
     }
 
     @Test fun `pure local HTTP Mock is usable offline without a saved server identity or central RPC`() {
@@ -129,13 +163,12 @@ class CentralMockScopeLoaderTest {
         val loader = loader(local = false)
         assertThrows<BadRequestException> { loader.load("tenant", "dev", owner, spec()) }
         verifyNoInteractions(secrets)
-        `when`(environments.exists("dev", null)).thenReturn(true)
-        `when`(environments.vars("dev", null)).thenReturn(mapOf("ORIGIN" to "server-public"))
+        `when`(environments.requireVars("dev", null)).thenReturn(mapOf("ORIGIN" to "server-public"))
         `when`(secrets.activeSecrets("dev", null)).thenReturn(mapOf("TOKEN" to "server-dev"))
         val scope = loader.load("tenant", "dev", owner, spec().copy(envSource = "server"))
         assertThat(scope.env).containsEntry("ORIGIN", "server-public")
         assertThat(scope.secrets).containsEntry("TOKEN", "server-dev")
-        verify(environments, never()).vars("dev", owner)
+        verify(environments, never()).requireVars("dev", owner)
         verify(secrets).activeSecrets("dev", null)
         assertThat(secretCalls).isEmpty()
     }

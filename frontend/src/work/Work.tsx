@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAuth, usePermissions } from '../auth/AuthContext'
@@ -8,7 +8,7 @@ import { EnvSwitcher } from '../components/EnvSwitcher'
 import { SettingsDialog } from '../components/SettingsDialog'
 import { toggleTheme, getTheme } from '../design/theme'
 import { relTime } from '../lib/format'
-import { at, favorites, foldersById, matches, spaceName, statusNames, titleOf } from './model'
+import { at, byTaskTitle, favorites, foldersById, matches, spaceName, statusNames, titleOf } from './model'
 import { useLaunch } from './Launch'
 import { ImportButton } from './ImportButton'
 import { Activity, Result, Task } from './Views'
@@ -74,14 +74,15 @@ function Queue() {
   const folders=useQuery({queryKey:['folders',current.id],queryFn:()=>api.foldersApi.list(current.id)})
   const last=useQuery({queryKey:['executions','latest',current.id],queryFn:({signal})=>api.runsApi.latest(signal)})
   const states=new Map((last.data||[]).map(x=>[x.flowId,x]))
-  const tree=foldersById(folders.data||[])
+  const tree=useMemo(()=>foldersById(folders.data||[]),[folders.data])
   const full=(tasks.data||[]).filter(f=>(f.nodeCount ?? 0)>1)
   const counts=new Map<string,number>()
   for (const f of full) for (const id of tree.get(f.folderId||'')?.ids||[]) counts.set(id,(counts.get(id)||0)+1)
+  const pinned=new Set(pins)
   const rows=full.filter(f=>(!folder || tree.get(f.folderId||'')?.ids.has(folder)) &&
-    (!saved || pins.includes(f.id)) && matches([f.name,titleOf(f),tree.get(f.folderId||'')?.label].join(' '),term))
-    .sort((a,b)=>Number(pins.includes(b.id))-Number(pins.includes(a.id)) ||
-      (states.get(b.id)?.startedAt || b.updatedAt).localeCompare(states.get(a.id)?.startedAt || a.updatedAt))
+    (!saved || pinned.has(f.id)) && matches([f.name,titleOf(f),tree.get(f.folderId||'')?.label].join(' '),term))
+    .sort((a,b)=>Number(pinned.has(b.id))-Number(pinned.has(a.id)) ||
+      byTaskTitle(a,b))
   const remember=()=>{
     const el=document.activeElement
     const focus=el?.matches(':focus-visible')?el.closest<HTMLElement>('[data-task]')?.dataset.task:undefined
@@ -111,7 +112,7 @@ function Queue() {
   },[key])
   const reset=()=>{setFolder('');setSaved(false);setTerm('');setLimit(12);q.current?.focus()}
   const star=(id:string)=>{
-    const next=pins.includes(id)?pins.filter(x=>x!==id):[id,...pins]
+    const next=pinned.has(id)?pins.filter(x=>x!==id):[id,...pins]
     setPins(next)
     try{localStorage.setItem('fl:favorites:'+scopeKey,JSON.stringify(next))}catch{/* private session */}
   }
@@ -125,7 +126,9 @@ function Queue() {
           if(e.key==='Escape') setTerm('')
           if(e.key==='Enter' && rows.length===1) {remember();navigate(at('/task/'+rows[0].id,current))}
           if(e.key==='ArrowDown'){e.preventDefault();document.querySelector<HTMLElement>('.wk-name')?.focus()}
-        }}/><kbd>Ctrl K</kbd></div>}</div>
+        }}/><kbd>Ctrl K</kbd></div>}
+      {!!full.length && can && <ImportButton/>}
+    </div>
     {tasks.isError ? <div className="wk-empty" role="alert">업무를 불러오지 못했습니다.<button className="wk-btn" onClick={()=>void tasks.refetch()}>다시 시도</button></div> :
       tasks.isPending ? <p role="status">업무를 불러오는 중…</p> : !full.length ? <div className="wk-empty">
       <span className="wk-symbol"><AppIcon name="flow" size={27}/></span>
@@ -134,9 +137,9 @@ function Queue() {
       </div> : <>
       <div className="wk-filters">
         <div className="wk-tabs"><button aria-pressed={!saved} onClick={()=>{setSaved(false);setLimit(12)}}>전체 업무 <span>{full.length}</span></button>
-          <button aria-pressed={saved} onClick={()=>{setSaved(true);setLimit(12)}}><AppIcon name="star" size={15}/>즐겨찾기 <span>{full.filter(f=>pins.includes(f.id)).length}</span></button></div>
+          <button aria-pressed={saved} onClick={()=>{setSaved(true);setLimit(12)}}><AppIcon name="star" size={15}/>즐겨찾기 <span>{full.filter(f=>pinned.has(f.id)).length}</span></button></div>
         {!!tree.size && <div className="wk-select"><AppIcon name="folder" size={16}/><select aria-label="업무 폴더" value={folder} onChange={e=>{setFolder(e.target.value);setLimit(12)}}>
-          <option value="">전체 폴더</option>{Array.from(tree).sort((a,b)=>a[1].label.localeCompare(b[1].label,'ko')).map(([id,f])=><option key={id} value={id}>{f.label} ({counts.get(id)||0})</option>)}
+          <option value="">전체 폴더</option>{Array.from(tree).map(([id,f])=><option key={id} value={id}>{f.label} ({counts.get(id)||0})</option>)}
         </select></div>}
       </div>
       {(last.isError || folders.isError) && <p role="alert">{last.isError?'지난 결과':'폴더'}를 불러오지 못했습니다. <button className="wk-link" onClick={()=>void (last.isError?last:folders).refetch()}>다시 시도</button></p>}
@@ -147,14 +150,15 @@ function Queue() {
           const name=titleOf(f)
           const needs=!!f.inputCount
           return <article className="wk-row" data-task={f.id} key={f.id}>
-            <button type="button" className="wk-icon wk-star" aria-label={name+' 즐겨찾기'} aria-pressed={pins.includes(f.id)} onClick={()=>star(f.id)}><AppIcon name="star" size={17}/></button>
+            <button type="button" className="wk-icon wk-star" aria-label={name+' 즐겨찾기'} aria-pressed={pinned.has(f.id)} onClick={()=>star(f.id)}><AppIcon name="star" size={17}/></button>
             <span className={'wk-glyph'+(needs?' form':'')}><AppIcon name={needs?'file':'flow'} size={21}/></span>
             <Link className="wk-name" to={at('/task/'+f.id,current)}><strong>{name}</strong>
             <small>{tree.get(f.folderId||'')?.label || '기본 폴더'}{f.inputCount?' · 입력 '+f.inputCount+'개':''}</small></Link>
             {prev?<Link className="wk-last" aria-label={name+' '+statusNames[prev.status]+' 결과'} to={at('/result/'+prev.id,current)}>
               <span className={'wk-status '+prev.status}>{statusNames[prev.status]}</span><small>{relTime(prev.startedAt)}</small></Link>
               : <span className="wk-last"><small>{last.isPending?'조회 중':last.isError?'확인 필요':'실행 전'}</small></span>}
-            {can && !needs?<button className="wk-btn primary" disabled={!!launch.pending} aria-label={name+' 실행'} onClick={()=>{remember();void launch.start(f)}}>
+            {can && !needs?<button className="wk-btn primary" disabled={!!launch.pending}
+              aria-busy={launch.pending===f.id} aria-label={name+' 실행'} onClick={()=>{remember();void launch.start(f)}}>
               <AppIcon name="play" size={15}/>{launch.pending===f.id?'준비 중':'실행'}</button> :
               <Link aria-label={name+' 열기'} className="wk-btn" to={at('/task/'+f.id,current)}>열기<AppIcon name="arrowRight" size={15}/></Link>}
           </article>

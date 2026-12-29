@@ -1,5 +1,12 @@
 import type { MockFleetServer } from '../api/types'
 
+/** PC와 서버 모두 한글 이름과 번호를 함께 비교한다. 같은 이름은 실행·수정 시각에 따라 움직이지 않는다. */
+export const compareNames = new Intl.Collator('ko', { numeric: true }).compare
+type NamedItem = { name: string; id: string }
+export function byName(a: NamedItem, b: NamedItem) {
+  return compareNames(a.name, b.name) || a.id.localeCompare(b.id)
+}
+
 /** 여러 검색어는 순서와 대소문자에 관계없이 모두 일치해야 한다. */
 export function matchesCatalog(query: string, values: Array<string | number | null | undefined>): boolean {
   const normalize = (value: string) => value.normalize('NFKC').toLocaleLowerCase()
@@ -23,6 +30,6 @@ export function compareMocks(sort: MockSort, state: (s: MockFleetServer) => stri
     if (sort === 'recent') primary = (Date.parse(b.updatedAt ?? '') || 0) - (Date.parse(a.updatedAt ?? '') || 0)
     if (sort === 'state') primary = rank[state(a)] - rank[state(b)]
     if (sort === 'port') primary = (a.tcpPort ?? 0) - (b.tcpPort ?? 0)
-    return primary || a.name.localeCompare(b.name, 'ko', { numeric: true }) || a.id.localeCompare(b.id)
+    return primary || byName(a, b)
   }
 }

@@ -1,6 +1,7 @@
 package com.flowlink.agent
 
 import com.fasterxml.jackson.annotation.JsonInclude
+import com.fasterxml.jackson.annotation.JsonIgnore
 import com.flowlink.core.graph.GraphNode
 import com.flowlink.execution.engine.NodeResult
 import java.util.UUID
@@ -30,7 +31,11 @@ data class AgentNodeRequest(
     @get:JsonInclude(JsonInclude.Include.NON_NULL) val envSource: String? = null,
 )
 
-data class AgentNodeResult(val result: NodeResult, val durationMs: Long)
+data class AgentNodeResult(
+    val result: NodeResult, val durationMs: Long,
+    // 실행기 내부에서만 사용한다. 위임·원격 결과와 함께 직렬화하지 않는다.
+    @get:JsonIgnore val responseHints: ResponseHints? = null,
+)
 data class PendingAgent(
     val taskId: UUID, val nodeId: String, val nodeName: String?, val agent: String,
     val status: String = "PENDING", val error: String? = null, val deviceId: String? = null,

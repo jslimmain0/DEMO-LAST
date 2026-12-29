@@ -88,7 +88,7 @@ export function bindableSources(nodes: Node[], edges: Edge[], targetId: string, 
       id: 'env',
       name: '환경 변수',
       type: 'env',
-      items: envKeys.map((k) => ({ key: k, type: '환경', scope: null, group: 'response' as const })),
+      items: envKeys.map((k) => ({ key: k, tag: '환경', scope: null, group: 'response' as const })),
     })
   }
   // 실행 입력(런타임 파라미터) — `{{ 키@input }}`. 저장된 입력값 키를 노출.

@@ -114,7 +114,7 @@ class MockServerService(
         val saved = req.slug?.let { repository.findByTenantIdAndWorkspaceKeyAndSlug(tenant(), resourceWorkspace.key(wsId), it).orElseThrow { NotFoundException("Mock이 없습니다.") } }
         if (saved != null && req.type != null && req.type != saved.kind.name) throw BadRequestException("저장된 Mock 종류와 type이 다릅니다.")
         val raw = req.spec ?: saved?.specJson?.let(json::readTree) ?: throw BadRequestException("미저장 미리보기에는 전체 spec이 필요합니다.")
-        val spec = parseSpec((if (req.spec == null) raw else normalizeResourceSpec(raw)).toString()).let { if (req.environment == null) it else it.copy(environment = req.environment) }
+        val spec = parseSpec((if (req.spec == null) raw else normalizeResourceSpec(raw, saved?.specJson)).toString()).let { if (req.environment == null) it else it.copy(environment = req.environment) }
         val scope = secretProvider.scope(tenant(), spec.environment, cached = false, workspaceId = wsId, spec = spec)
         val request = req.request ?: throw BadRequestException("합성 request가 필요합니다.")
         val snapshot = saved?.let { store.snapshot(it.id) } ?: MockRuntimeStore.Snapshot(emptyMap(), 1000, emptyMap(), 0)
@@ -424,7 +424,7 @@ class MockServerService(
         if (spec == null || spec.isNull) {
             throw BadRequestException("spec 이 없습니다.")
         }
-        val stored = normalizeResourceSpec(spec)
+        val stored = normalizeResourceSpec(spec, m.specJson)
         val raw = stored.toString()
         // 저장 전 파싱 + TCP 규칙 검증 — 깨진 spec 이 게이트웨이에서 500 을 만들거나, 절대 응답 못 하는 규칙이 저장되지 않게 한다
         validateTcp(parseSpec(raw), m.workspaceId)
@@ -669,21 +669,26 @@ class MockServerService(
         }
     }
 
-    private fun normalizeResourceSpec(source: JsonNode): JsonNode {
+    private fun normalizeResourceSpec(source: JsonNode, savedSpecJson: String? = null): JsonNode {
         val spec = parseSpec(source.toString())
+        val envSource = spec.checkedEnvironmentSource(workspace.localRuntime)
         if (spec.resourceWorkspaceId == null) return source
-        if (spec.resourceWorkspaceId != "public") throw BadRequestException("공통 자원 공간은 public만 선택할 수 있습니다.")
-        if (spec.envSource != null && spec.envSource !in setOf("local", "server")) throw BadRequestException("알 수 없는 환경 출처입니다.")
-        if (!workspace.localRuntime && spec.envSource == "local") throw BadRequestException("서버 Mock에서는 내 PC 환경을 사용할 수 없습니다.")
         val copy = source.deepCopy<com.fasterxml.jackson.databind.node.ObjectNode>()
         if (workspace.localRuntime) {
             val active = connection?.getObject()?.connectionIdentity() ?: throw BadRequestException("PC 서버 연결 정보가 준비되지 않았습니다.")
-            copy.set<JsonNode>("resourceIdentity", json.mapper().valueToTree(com.flowlink.agent.CentralResourceIdentity(active.serverUrl, active.login)))
-            if (spec.envSource == null) copy.put("envSource", "local")
+            val identity = com.flowlink.agent.CentralResourceIdentity(active.serverUrl, active.login)
+            if (envSource == "server") {
+                if (!active.connected || active.serverUrl.isBlank() || active.login.isNullOrBlank()) throw BadRequestException("서버 환경을 사용하려면 로그인하세요.")
+                // 기존 서버 선택은 저장된 계정에 묶는다. PC 환경에서 전환할 때는 현재 계정을 사용한다.
+                val saved = savedSpecJson?.let(::parseSpec) ?: spec
+                val expected = saved.resourceIdentity?.takeIf { saved.envSource == "server" && !it.login.isNullOrBlank() }
+                if (expected != null && expected != identity) throw BadRequestException("Mock을 저장한 서버 계정에 다시 연결하세요.")
+            }
+            copy.set<JsonNode>("resourceIdentity", json.mapper().valueToTree(identity))
         } else {
             copy.remove("resourceIdentity")
-            if (spec.envSource == null) copy.put("envSource", "server")
         }
+        copy.put("envSource", envSource)
         return copy
     }
 
@@ -882,9 +887,7 @@ class MockServerService(
      * 프로토콜을 아직 안 고른 spec 은 규칙 검사를 건너뛴다(편집 중 저장 허용 — 리스너도 안 열린다).
      */
     private fun validateTcp(spec: MockSpec, workspaceId: UUID?) {
-        if (spec.resourceWorkspaceId != null && spec.resourceWorkspaceId != "public") throw BadRequestException("공통 자원 공간은 public만 선택할 수 있습니다.")
-        if (spec.envSource != null && spec.envSource !in setOf("local", "server")) throw BadRequestException("알 수 없는 환경 출처입니다.")
-        if (spec.resourceWorkspaceId == "public" && !workspace.localRuntime && spec.envSource == "local") throw BadRequestException("서버 Mock에서는 내 PC 환경을 사용할 수 없습니다.")
+        spec.checkedEnvironmentSource(workspace.localRuntime)
         if (workspace.localRuntime && spec.resourceWorkspaceId != "public" && (listOf(spec.codec) + spec.routesOrEmpty().map { it.codec }).any { !it?.request.isNullOrEmpty() || !it?.response.isNullOrEmpty() })
             throw BadRequestException("개인 Mock에서는 플러그인 코덱을 사용할 수 없습니다. 기존 코덱을 제거하세요.")
         spec.tcp?.port?.let { tcpRegistry.validatePort(it) }

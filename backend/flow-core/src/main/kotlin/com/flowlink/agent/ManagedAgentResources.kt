@@ -27,7 +27,7 @@ class ManagedAgentResources(
         return scope
     }
     override fun environmentExists(name: String?, scope: UUID?) = environments.exists(name, scope)
-    override fun environment(name: String?, scope: UUID?) = environments.vars(name, scope)
+    override fun environment(name: String?, scope: UUID?) = environments.requireVars(name, scope)
     override fun secrets(name: String?, scope: UUID?) = secretService.activeSecrets(name, scope)
     override fun mockTarget(reference: String, scope: UUID?) = mocks.resolveAgentTarget(reference, scope).let {
         AgentMockTarget(it.baseUrl, it.tcpHost, it.tcpPort)

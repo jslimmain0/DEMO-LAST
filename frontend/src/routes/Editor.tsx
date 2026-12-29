@@ -1,18 +1,21 @@
 import { useApi, useWorkspace } from '../app/WorkspaceContext'
 import './editor.css'
+import { usePageDesigner } from '../work/usePageDesigner'
+import { at, keysFor } from '../work/model'
+import { getReachInfoCached, reachableNodes } from '../lib/reachable'
 import { ScreenBuilder } from '../work/ScreenBuilder'
 import { AppIcon } from '../components/AppIcon'
 import { ReactFlowProvider, useReactFlow } from '@xyflow/react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import type { CSSProperties } from 'react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import type { ExecutionDetail, FlowGraph, FlowVersionSummary, PendingClientRequest, PendingInputRequest, ResumeRequest, RunRequest } from '../api/types'
 
 import { catColor, typeIcon, typeLabel } from '../canvas/nodeMeta'
 import { FlowCanvas } from '../canvas/FlowCanvas'
 import { Palette } from '../canvas/Palette'
-import { PropertyPanel } from '../panels/PropertyPanel'
+import { PropertyPanel, type NodeTest } from '../panels/PropertyPanel'
 import { RunPanel } from '../panels/RunPanel'
 import type { WaitStatus } from '../panels/RunPanel'
 import { WorkflowIODialog } from '../openapi/WorkflowIODialog'
@@ -27,10 +30,9 @@ import { VersionHistoryDialog } from '../components/VersionHistoryDialog'
 import { RunInputDialog } from '../components/RunInputDialog'
 import { TriggersDialog } from '../components/TriggersDialog'
 import { SecretsDialog } from '../components/SecretsDialog'
-import { AssistantPanel } from '../components/AssistantPanel'
-import { AssistantLoginGate } from '../components/AssistantLoginGate'
+import { editorLayout } from '../lib/editorLayout'
 import { useEnvironment } from '../lib/environments'
-import { useRunInputActions } from '../lib/runInput'
+import { useRunInput, useRunInputActions } from '../lib/runInput'
 import { toast } from '../components/toast'
 import { useAuth, usePermissions } from '../auth/AuthContext'
 import { getAccessToken } from '../auth/auth'
@@ -41,7 +43,7 @@ import { computeRunView } from '../lib/runProgress'
 import { useEditorStore } from '../store/editorStore'
 import { collectIssues } from '../lib/issues'
 import { isAxiosError } from 'axios'
-import { ExecutionPlanDialog } from '../components/ExecutionPlanDialog'
+import { EditorRunPlan } from '../components/EditorRunPlan'
 import { useCatalogReturn } from '../lib/useCatalogNavigation'
 import { useUnsavedNavigation } from '../components/UnsavedNavigation'
 import { ui } from '../design/ui'
@@ -49,11 +51,16 @@ import { ui } from '../design/ui'
 export function Editor() {
   const scope = useWorkspace()
   const [planOpen, setPlanOpen] = useState(false)
- const { loadRunInput, activeInputVars } = useRunInputActions()
+  const [pageInput, setPageInput] = useState<RunRequest['input']>()
+  const closePlan = useCallback(() => { setPlanOpen(false); setPageInput(undefined) }, [])
+  const { loadRunInput, activeInputVars } = useRunInputActions()
 
- const { ensureEnvLoaded, prepareForRun, activeEnvVars, activeEnvName, activeEnvSource } = useEnvironment()
+  const environment = useEnvironment()
+  const { ensureEnvLoaded, prepareForRun, activeEnvVars, activeEnvName, activeEnvSource } = environment
+  const runContext = useRef({ environment, remoteKey: scope.remoteKey })
+  runContext.current = { environment, remoteKey: scope.remoteKey }
 
-  const { flowsApi, adminApi, runsApi } = useApi()
+  const { flowsApi, runsApi } = useApi()
 
   const { id } = useParams()
   const [routeParams] = useSearchParams()
@@ -63,7 +70,13 @@ export function Editor() {
   const loadGraph = useEditorStore((s) => s.loadGraph)
   const flowName = useEditorStore((s) => s.flowName)
   const setName = useEditorStore((s) => s.setName)
-  const dirty = useEditorStore((s) => s.dirty)
+  const graphDirty = useEditorStore(s => s.dirty)
+  const page = usePageDesigner(flowId, routeParams.get('view') === 'page')
+  const dirty = graphDirty || page.dirty
+  const savedInputs = useRunInput()
+  const pageForm = useRef<HTMLFormElement>(null)
+  const missingValue = (key: string) => !Object.hasOwn(savedInputs, key) || savedInputs[key] === ''
+  const needsPageInput = page.required.some(missingValue)
   const selectedId = useEditorStore((s) => s.selectedId)
   const paletteToggleRef = useRef<HTMLButtonElement>(null)
   const getGraph = useEditorStore((s) => s.getGraph)
@@ -91,6 +104,9 @@ export function Editor() {
   }, [id, me?.username, authEnabled, isGuest, desktop, scope.current.origin])
 
   const [execution, setExecution] = useState<ExecutionDetail | null>(null)
+  // 같은 노드를 넓게 편집하거나 다시 도킹해도 테스트를 반복하지 않는다.
+  const [nodeTest, setNodeTest] = useState<NodeTest | null>(null)
+  useEffect(() => { setNodeTest(null) }, [flowId, scope.scopeKey, scope.remoteKey])
   const [running, setRunning] = useState(false)
   const [runError, setRunError] = useState<{ message: string; phase: 'preparing' | 'tracking' } | null>(null)
   const [showLog, setShowLog] = useState(false)
@@ -121,15 +137,13 @@ export function Editor() {
   }
 
   // 패널 크기(좌 팔레트 / 우 속성 / 하 로그) — 드래그로 조절하고 localStorage 에 유지
-  const [paletteW, setPaletteW] = useState(() => loadSize('paletteW', 200, 160, 600))
-  const [propertyW, setPropertyW] = useState(() => loadSize('propertyW', 400, 360, 460))
-  const [runH, setRunH] = useState(() => loadSize('runH', 260, 120, 600))
-  // AI 어시스턴트 패널(오른쪽 채팅) — 너비 + 열림 상태 지속
-  const [assistantW, setAssistantW] = useState(() => loadSize('assistantW', 360, 300, 560))
-  const [assistantOpen, setAssistantOpen] = useState(() => localStorage.getItem('fl:editor:assistant') === '1')
+  const [preferredPaletteW, setPaletteW] = useState(() => loadSize('paletteW', 200, 160, 600))
+  const [preferredPropertyW, setPropertyW] = useState(() => loadSize('propertyW', 400, 360))
+  const [pageWidth, setPageWidth] = useState(() => loadSize('pageW', 440, 360))
+  const [preferredRunH, setRunH] = useState(() => loadSize('runH', 260, 120, 600))
   // 사이드바 접기 + 속성 패널 넓게 편집(모달) (localStorage 지속)
   const [paletteCollapsed, setPaletteCollapsed] = useState(() => localStorage.getItem('fl:editor:palColl') === '1')
-  const [floatingPaletteOpen, setFloatingPaletteOpen] = useState(() => window.innerWidth >= 1100 && !paletteCollapsed)
+  const [floatingPaletteOpen, setFloatingPaletteOpen] = useState(false)
   const [propCollapsed, setPropCollapsed] = useState(() => localStorage.getItem('fl:editor:propColl') === '1')
   const [propModal, setPropModal] = useState(false) // 좁은 사이드 대신 넓은 모달로 편집
   const persistUI = (k: string, v: string) => { try { localStorage.setItem(k, v) } catch { /* 프라이빗 모드 무시 */ } }
@@ -153,7 +167,10 @@ export function Editor() {
   const autoLayout = useEditorStore((s) => s.autoLayout)
   const setAllCollapsed = useEditorStore((s) => s.setAllCollapsed)
   const nodeCount = useEditorStore((s) => s.nodes.length)
-  const hasTask = useEditorStore((s) => s.nodes.some(n => !['start', 'end', 'note', 'group'].includes(String(n.data.type))))
+  const hasTask = useEditorStore(s => {
+    const { reachable } = getReachInfoCached(s.nodes, s.edges)
+    return s.nodes.some(n => reachable.has(n.id) && !['start', 'end', 'note', 'group'].includes(String(n.data.type)))
+  })
   const zen = paletteCollapsed && propCollapsed
   const toggleZen = () => {
     const next = !zen
@@ -163,6 +180,7 @@ export function Editor() {
   const resetPanels = () => {
     setPaletteW(200); saveSize('paletteW', 200)
     setPropertyW(400); saveSize('propertyW', 400)
+    setPageWidth(440); saveSize('pageW', 440)
     setRunH(260); saveSize('runH', 260)
     setPaletteCollapsed(false); persistUI('fl:editor:palColl', '0')
     setPropCollapsed(false); persistUI('fl:editor:propColl', '0')
@@ -174,33 +192,44 @@ export function Editor() {
     return unsub
   }, [propModal])
 
-  // 뷰포트에 맞춘 동적 상한 — 패널이 화면을 넘어 캔버스를 0으로 만들지 않도록 창 크기 변화에 재클램프
-  const [vp, setVp] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }))
-  useEffect(() => {
-    const onResize = () => setVp({ w: window.innerWidth, h: window.innerHeight })
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
+  // 로딩 후 마운트되는 편집 영역을 관찰한다. 로그를 포함해 측정해야 드래그 중 상한이 바뀌지 않는다.
+  const [bodySize, setBodySize] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }))
+  const measureBody = useCallback((body: HTMLDivElement | null) => {
+    if (!body) return
+    const measure = () => {
+      const { width, height } = body.getBoundingClientRect()
+      setBodySize({ width, height })
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(body)
+    return () => observer.disconnect()
   }, [])
-  const maxPaletteW = Math.max(160, Math.min(600, Math.round(vp.w * 0.45)))
-  const maxPropertyW = Math.max(360, Math.min(400, Math.round(vp.w * 0.4)))
-  const narrowEditor = vp.w < 1100
+  const { narrowEditor, resizeProperty, paletteW, maxPaletteW, propertyW, maxPropertyW, runH, maxRunH } = editorLayout({
+    ...bodySize,
+    paletteVisible: !paletteCollapsed,
+    property: !selectedId ? 'absent' : propCollapsed ? 'collapsed' : 'open',
+    paletteW: preferredPaletteW,
+    propertyW: preferredPropertyW,
+    runH: preferredRunH,
+  })
   const paletteVisible = !paletteCollapsed && (!narrowEditor || floatingPaletteOpen)
-  useEffect(() => { if (selectedId && narrowEditor) setFloatingPaletteOpen(false) }, [selectedId, narrowEditor])
-  const maxAssistantW = Math.max(300, Math.min(560, Math.round(vp.w * 0.45)))
-  const maxRunH = Math.max(120, Math.min(600, vp.h - 160))
-  useEffect(() => { setPaletteW((w) => Math.min(w, maxPaletteW)) }, [maxPaletteW])
-  useEffect(() => { setPropertyW((w) => Math.max(360, Math.min(w, maxPropertyW))) }, [maxPropertyW])
-  useEffect(() => { setAssistantW((w) => Math.min(w, maxAssistantW)) }, [maxAssistantW])
-  useEffect(() => { setRunH((h) => Math.min(h, maxRunH)) }, [maxRunH])
+  useEffect(() => { if (selectedId || !narrowEditor) setFloatingPaletteOpen(false) }, [selectedId, narrowEditor])
 
   const flowQuery = useQuery({ queryKey: ['flow', flowId], queryFn: () => flowsApi.get(flowId), enabled: !!flowId })
   const returnToList = useCatalogReturn('flows', flowQuery.data?.folderId)
-  const aiMe = useQuery({ queryKey: ['admin', 'me'], queryFn: adminApi.me, enabled: !desktop, staleTime: 30_000 })
-  const aiPending = !desktop && aiMe.data?.myStatus === 'PENDING'
   // 워크스페이스 롤 합성 — 팀 flow 의 VIEWER 는 에디터도 읽기전용(전역 롤만 보던 갭: 백엔드 403 을 UI 로 선반영)
   const wsViewer = flowQuery.data?.myRole === 'VIEWER'
   const canEdit = canEditGlobal && !wsViewer
   const isViewer = isViewerGlobal || wsViewer
+  const showingPage = canEdit && page.open
+  const pageActive = useRef(showingPage)
+  pageActive.current = showingPage
+  const changeView = (open: boolean) => {
+    setToolsOpen(false)
+    setFloatingPaletteOpen(false)
+    page.select(open)
+  }
   // 속성 패널/캔버스 메뉴 등 usePermissions 를 직접 보는 하위 컴포넌트를 위한 전파
   const setReadOnly = useEditorStore((s) => s.setReadOnly)
   useEffect(() => { setReadOnly(!canEdit) }, [canEdit, setReadOnly])
@@ -240,6 +269,15 @@ export function Editor() {
       e.code === code || e.key === key || e.key === key.toUpperCase()
     const onKey = (e: KeyboardEvent) => {
       const tgt = e.target as HTMLElement | null
+      // 패널 폭 조절과 환경 선택에 쓴 키가 캔버스의 노드까지 움직이지 않게 한다.
+      if (e.defaultPrevented || e.isComposing || tgt?.closest('[role="separator"], .fl-env-menu, .fl-env-switcher')) return
+      if (pageActive.current) {
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && is(e, 'KeyS', 's')) {
+          e.preventDefault()
+          saveShortcutRef.current()
+        }
+        return
+      }
       const inField = !!(tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA' || tgt.tagName === 'SELECT' || tgt.isContentEditable))
       // Esc: 선택 해제 (입력 중 아닐 때)
       if (e.key === 'Escape' && !inField && !(e.ctrlKey || e.metaKey)) { useEditorStore.getState().selectNode(null); return }
@@ -360,31 +398,69 @@ export function Editor() {
     },
   })
   const {navigateSaved}=useUnsavedNavigation({ dirty, saving: save.isPending, label: '워크플로' })
+  const newPage = showingPage && !page.attached
+  const manualSave = () => {
+    if (!canEdit || save.isPending || planOpen || (showingPage && running) || (!dirty && !newPage)) return
+    if (page.apply() && useEditorStore.getState().dirty) save.mutate()
+  }
+  const openPage = async () => {
+    if (!canEdit || save.isPending || running || planOpen || !page.apply()) return
+    try {
+      if (useEditorStore.getState().dirty) await save.mutateAsync()
+      if (isCurrentEditor() && !useEditorStore.getState().dirty) navigateSaved(at('/task/'+flowId, scope.current))
+    } catch { /* 저장 오류는 공용 저장 처리기가 표시한다. */ }
+  }
   // Ctrl+S 가 최신 상태(dirty/isPending)를 보고 저장하게 매 렌더 갱신 — 저장 버튼과 동일 조건
   useEffect(() => {
-    saveShortcutRef.current = () => {
-      if (canEdit && !save.isPending && useEditorStore.getState().dirty) save.mutate()
-    }
+    saveShortcutRef.current = manualSave
   })
   // 자동 저장 — 켜져 있으면 dirty 후 1.5초 뒤 저장(연속 편집은 debounce). 편집 권한/저장중 아닐 때만.
   useEffect(() => {
-    if (!autosave || !canEdit || !dirty || save.isPending) return
+    if (!autosave || !canEdit || !graphDirty || page.dirty || save.isPending) return
     const t = setTimeout(() => { if (useEditorStore.getState().dirty) save.mutate() }, 1500)
     return () => clearTimeout(t)
-  }, [autosave, canEdit, dirty, save])
+  }, [autosave, canEdit, graphDirty, page.dirty, save])
 
-  const onRun = () => setPlanOpen(true)
-  const executeRun = async (existingExecutionId?: string, agentDependencies?: RunRequest['agentDependencies'], agentEnvironments?: RunRequest['agentEnvironments']) => {
+  const startPlan = (input?: RunRequest['input']) => {
+    if (planOpen || running || !hasTask || !canEdit || !page.apply('run')) return
+    setPageInput(input)
+    setPlanOpen(true)
+  }
+  const onRun = () => {
+    if (!hasTask || planOpen || running || !canEdit) return
+    const infer = !page.attached && !page.dirty
+    if (needsPageInput || (infer && keysFor(reachableNodes(getGraph()), 'input').some(missingValue))) {
+      changeView(true)
+      requestAnimationFrame(() => {
+        const form = pageForm.current
+        if (!form || form.closest('[inert]') || !isCurrentEditor()) return
+        // 이미 저장된 입력은 다시 묻지 않는다. 페이지에서 직접 바꾼 값은 덮어쓰지 않는다.
+        for (const field of form.querySelectorAll<HTMLInputElement | HTMLSelectElement>('input, select')) {
+          if (field.required && !field.value && field.name && !missingValue(field.name)) field.value = savedInputs[field.name]
+        }
+        if (form.checkValidity()) form.requestSubmit()
+        else form.querySelector<HTMLElement>(':invalid:is(input, select)')?.focus()
+      })
+      return
+    }
+    startPlan()
+  }
+  const executeRun = async (existingExecutionId?: string, agentDependencies?: RunRequest['agentDependencies'], agentEnvironments?: RunRequest['agentEnvironments'], submitted?: RunRequest['input']) => {
     if (!canEdit || !isCurrentEditor() || stopRef.current) return
-    setShowLog(true)
+    // 페이지에서 보낸 값과 결과는 폼에 남긴다. 상세 실행 로그는 하단에서 펼친다.
+    setShowLog(submitted === undefined)
     setRunning(true)
     setRunError(null)
     setExecution(null)
+    setNodeTest(null)
     setWaitStatus(null)
     const stop = new AbortController()
     stopRef.current = stop
     const setWaitingNode = useEditorStore.getState().setWaitingNode
     const canContinue = () => isCurrentEditor() && stopRef.current === stop
+    const inspected = runContext.current
+    const envName = activeEnvName()
+    const envSource = activeEnvSource() ?? scope.current.origin
     let errorPhase: 'preparing' | 'tracking' = existingExecutionId ? 'tracking' : 'preparing'
     try {
       if (!existingExecutionId) await prepareForRun()
@@ -405,10 +481,16 @@ export function Editor() {
       // 폴링 스냅샷이 실행 경과 애니메이션(runView)도 함께 구동한다(별도 baseline 폴러 불필요).
       // pending(브라우저 협업 지점)을 만나면 처리 후 resume(즉시 반환) → 다시 폴링으로 다음 상태를 감지.
       // 활성 환경(dev/staging/prod)의 변수 + 실행 입력을 주입 — 백엔드가 `{{ 키@env }}`/`{{ 키@input }}` 로 해석한다.
-      const envVars = activeEnvVars()
-      const inputVars = activeInputVars()
-      const envName = activeEnvName()
-      const body: RunRequest = { agentDependencies, agentEnvironments, versionNo, envSource: activeEnvSource() ?? scope.current.origin, resourceWorkspaceId: 'public', resourceIdentity: scope.resourceIdentity, ...(activeEnvSource() !== 'server' ? {env:envVars} : {}) }
+      if (!existingExecutionId && (inspected.environment !== runContext.current.environment ||
+          inspected.remoteKey !== runContext.current.remoteKey || envName !== activeEnvName())) {
+        throw new Error('저장 중 계정이나 실행 환경이 바뀌었습니다. 확인 후 다시 실행하세요.')
+      }
+      const inputVars = submitted ?? activeInputVars()
+      const body: RunRequest = {
+        agentDependencies, agentEnvironments, versionNo, envSource,
+        resourceWorkspaceId: 'public', resourceIdentity: scope.resourceIdentity,
+        ...(envSource === 'local' ? { env: activeEnvVars() } : {}),
+      }
       if (Object.keys(inputVars).length) body.input = inputVars
       if (envName) body.envName = envName // 시크릿 환경 스코프 선택(공통 위에 오버레이)
       errorPhase = 'tracking'
@@ -534,6 +616,7 @@ export function Editor() {
       if (!canContinue()) return
       const message = String(isAxiosError(e) ? (e.response?.data as { message?: string })?.message ?? e.message : e instanceof Error ? e.message : e)
       setRunError({ message, phase: errorPhase })
+      setShowLog(true)
       // 저장 409 는 save.onError 가 충돌 다이얼로그로 안내 — 여기선 중복 토스트만 피한다
       if (!(isAxiosError(e) && e.response?.status === 409)) {
         toast(errorPhase === 'preparing' ? `실행 준비 실패: ${message}` : `실행 요청·조회 오류: ${message} — 실행 이력에서 상태를 확인할 수 있습니다.`, 'error')
@@ -564,7 +647,7 @@ export function Editor() {
   if (flowQuery.isError) return <div role="alert" style={{ padding: 40, display: 'grid', gap: 12, justifyItems: 'start' }}><strong style={{ color: 'var(--fl-fail)' }}>워크플로를 불러오지 못했습니다.</strong><span>{flowQuery.error instanceof Error ? flowQuery.error.message : '연결 상태와 접근 권한을 확인하세요.'}</span><button style={ghostBtn} onClick={() => void flowQuery.refetch()} disabled={flowQuery.isFetching}>{flowQuery.isFetching ? '불러오는 중…' : '다시 불러오기'}</button><Link to={returnToList.to} state={returnToList.state}>워크플로 목록으로</Link></div>
 
   return (
-      <div className="fl-editor-workbench" style={{ height: '100dvh', display: 'flex', flexDirection: 'column', background: 'var(--fl-bg)', overflow: 'hidden' }}>
+      <div className="fl-editor-workbench" style={{ height: '100dvh', display: 'flex', flexDirection: 'column', background: 'var(--fl-bg)', overflowY: 'auto' }}>
       <header className="fl-editor-header">
         <div className="fl-editor-heading">
         <Link to={returnToList.to} state={returnToList.state} className="fl-editor-brand" aria-label="FlowLink 워크플로 목록"><AppIcon name="flow" size={26} /><b>FlowLink</b></Link>
@@ -576,6 +659,18 @@ export function Editor() {
           aria-label="워크플로 목록"
           style={{ textDecoration: 'none', color: 'var(--fl-text-muted)', fontSize: 18 }}
         ><AppIcon name="arrowLeft" size={17} /></Link>
+        {canEdit && <div className="fl-view-switch" role="group" aria-label="편집 화면" onKeyDown={event => {
+          if (['Delete', 'Backspace'].includes(event.key)) { event.stopPropagation(); return }
+          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key) || event.nativeEvent.isComposing) return
+          event.preventDefault()
+          event.stopPropagation()
+          const open = event.key === 'ArrowRight' || event.key === 'End'
+          changeView(open)
+          event.currentTarget.querySelectorAll('button')[open ? 1 : 0]?.focus()
+        }}>
+          <button type="button" aria-pressed={!showingPage} onClick={() => changeView(false)}><AppIcon name="flow" size={15}/>워크플로</button>
+          <button type="button" aria-pressed={showingPage} onClick={() => changeView(true)}><AppIcon name="file" size={15}/>페이지{page.dirty && !showingPage && <i aria-label="초안 있음"/>}</button>
+        </div>}
         <span title={`${scope.current.name} · ${scope.current.id}`} style={{ maxWidth: 230, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12, color: 'var(--fl-text-muted)' }}>{scope.current.name} <span style={{ color: 'var(--fl-primary)' }}> / </span></span>
         <input
           aria-label="워크플로 이름"
@@ -599,20 +694,12 @@ export function Editor() {
         <PresenceAvatars />
         </div>
         <div className="fl-editor-toolbar" role="toolbar" aria-label="워크플로 편집과 실행">
-        <button ref={paletteToggleRef} type="button" aria-expanded={paletteVisible} aria-controls="editor-palette" onClick={() => {
-          const next = !paletteVisible; setFloatingPaletteOpen(next); setPaletteCollapsed(!next); persistUI('fl:editor:palColl', next ? '0' : '1')
+        {!showingPage && <button ref={paletteToggleRef} type="button" aria-expanded={paletteVisible} aria-controls="editor-palette" onClick={() => {
+          const next = !paletteVisible; setFloatingPaletteOpen(narrowEditor && next); setPaletteCollapsed(!next); persistUI('fl:editor:palColl', next ? '0' : '1')
           if (next) requestAnimationFrame(() => document.querySelector<HTMLInputElement>('#editor-palette input')?.focus())
-        }} style={ghostBtn}><AppIcon name="plus" size={16} /> 노드 추가</button>
+        }} style={ghostBtn}><AppIcon name="plus" size={16} /> 노드 추가</button>}
         <EnvSwitcher disabled={running || planOpen} compact />
-        {canEdit && <ScreenBuilder navigateSaved={navigateSaved} key={flowId} disabled={save.isPending || running || planOpen} save={()=>save.mutateAsync()}/>}
-        <div className="fl-editor-tools" style={{ display: 'flex', gap: 6, position: 'relative', alignItems: 'center', flex: 1 }}>
-          <button onClick={() => setAssistantOpen((v) => {
-            const next = !v
-            persistUI('fl:editor:assistant', next ? '1' : '0')
-            // 좁은 화면에서 팔레트+속성+어시스턴트 3열이 캔버스를 0으로 짓누르지 않게, 열 때 속성 패널 자동 접기
-            if (next && !propCollapsed && vp.w < 1200) { setPropCollapsed(true); persistUI('fl:editor:propColl', '1') }
-            return next
-          })} title="AI 어시스턴트 — 자연어로 플로우 만들기" aria-label="AI 어시스턴트" style={{ ...ghostBtn, padding: '8px 11px', color: assistantOpen ? 'var(--fl-primary)' : undefined }}><AppIcon name="sparkles" size={16} /><span className="fl-editor-tool-label">어시스턴트</span></button>
+        {!showingPage && <div className="fl-editor-tools" style={{ display: 'flex', gap: 6, position: 'relative', alignItems: 'center', flex: 1 }}>
           <button onClick={undo} disabled={!canUndo} aria-label="되돌리기" title="되돌리기 (Ctrl+Z)" style={{ ...ghostBtn, padding: '8px 11px', opacity: canUndo ? 1 : 0.4 }}><AppIcon name="undo" size={16} /></button>
           <button onClick={redo} disabled={!canRedo} aria-label="다시 적용" title="되돌린 편집 다시 적용 (Ctrl+Shift+Z)" style={{ ...ghostBtn, padding: '8px 11px', opacity: canRedo ? 1 : 0.4 }}><AppIcon name="redo" size={16} /></button>
           <button onClick={() => setToolsOpen((v) => !v)} title="작업 도구" aria-label="도구 메뉴" style={{ ...ghostBtn, padding: '8px 11px' }}><AppIcon name="more" size={16} /><span className="fl-editor-tool-label">작업 도구</span></button>
@@ -647,58 +734,60 @@ export function Editor() {
           )}
           <span style={{ flex: 1 }} />
 
-        </div>
+        </div>}
         </div>
         <div className="fl-editor-primary-actions">
           {running && <button onClick={onStop} style={stopBtn} title="실행 중단 — 대기 중이면 즉시 해제됩니다"><AppIcon name="stop" size={14} /> 중단</button>}
-          <button onClick={() => save.mutate()} disabled={save.isPending || !dirty || !canEdit} title={canEdit ? '현재 변경 저장 (Ctrl+S)' : 'viewer 역할은 저장할 수 없습니다'} style={saveBtn}>{save.isPending ? '저장 중…' : save.isError && dirty ? '다시 저장' : '저장'}</button>
-          <button onClick={() => onRun()} disabled={running || !canEdit} title={canEdit ? '선택한 환경에서 실행합니다' : 'viewer 역할은 실행할 수 없습니다'} style={runBtn}><AppIcon name={running ? 'pause' : 'play'} size={16} />{running ? execution ? '실행 중…' : '준비 중…' : dirty ? '저장 후 실행' : '실행'}</button>
+          <button onClick={manualSave} disabled={save.isPending || planOpen || (showingPage && running) || (!dirty && !newPage) || !canEdit} title={canEdit ? '현재 변경 저장 (Ctrl+S)' : 'viewer 역할은 저장할 수 없습니다'} style={saveBtn}>{save.isPending ? '저장 중…' : save.isError && dirty ? '다시 저장' : newPage ? '페이지 만들기' : '저장'}</button>
+          {showingPage ? <button onClick={() => void openPage()} disabled={running || planOpen || save.isPending} style={runBtn}>
+            {dirty || newPage ? '저장 후 열기' : '페이지 열기'} <AppIcon name="arrowRight" size={16}/>
+          </button> : <button onClick={() => onRun()} disabled={running || planOpen || !canEdit || !hasTask} title={!hasTask ? '시작 노드에 실행할 노드를 연결하세요.' : !canEdit ? '읽기 전용입니다' : needsPageInput ? '페이지에서 필요한 값을 입력합니다' : '선택한 환경에서 실행합니다'} style={runBtn}><AppIcon name={running ? 'pause' : 'play'} size={16} />{running ? execution ? '실행 중…' : '준비 중…' : needsPageInput ? '입력 후 실행' : dirty ? '저장 후 실행' : '실행'}</button>}
         </div>
       </header>
-      {!hasTask && canEdit && <div role="note" className="fl-editor-start-hint">시작 → API 호출 → 끝 순서로 연결하세요.</div>}
+      {!hasTask && canEdit && !showingPage && <div role="note" className="fl-editor-start-hint">시작 → API 호출 → 끝 순서로 연결하세요.</div>}
 
       <ReactFlowProvider>
-        <div className="fl-editor-stage" style={{ flex: 1, display: 'flex', minHeight: 0, overflow: 'hidden', position: 'relative' }}>
-          {paletteVisible ? (
-            <div className={narrowEditor ? 'fl-editor-palette-drawer' : 'fl-editor-palette-docked'}>
-              <Palette width={narrowEditor ? 200 : paletteW} onCollapse={() => { setPaletteCollapsed(true); persistUI('fl:editor:palColl', '1'); paletteToggleRef.current?.focus() }} />
-              {!narrowEditor && <ResizeHandle axis="x" sign={1} size={paletteW} min={160} max={maxPaletteW} defaultSize={200} onResize={setPaletteW} onResizeEnd={(n) => saveSize('paletteW', n)} ariaLabel="팔레트 너비 조절" />}
+        <div ref={measureBody} className="fl-editor-body">
+          <div className="fl-editor-views" data-view={showingPage ? 'page' : 'flow'}>
+          <div className="fl-editor-stage" inert={showingPage} style={{ flex: 1, display: 'flex', minHeight: 0, overflow: 'hidden', position: 'relative' }}>
+            {paletteVisible ? (
+              <div className={narrowEditor ? 'fl-editor-palette-drawer' : 'fl-editor-palette-docked'}>
+                <Palette width={paletteW} onCollapse={() => { setPaletteCollapsed(true); persistUI('fl:editor:palColl', '1'); paletteToggleRef.current?.focus() }} />
+                {!narrowEditor && <ResizeHandle axis="x" sign={1} size={paletteW} min={160} max={maxPaletteW} defaultSize={200} onResize={setPaletteW} onResizeEnd={(n) => saveSize('paletteW', n)} ariaLabel="팔레트 너비 조절" />}
+              </div>
+            ) : (
+              <button onClick={() => { setPaletteCollapsed(false); setFloatingPaletteOpen(narrowEditor); persistUI('fl:editor:palColl', '0'); requestAnimationFrame(() => document.querySelector<HTMLInputElement>('#editor-palette input')?.focus()) }} title="노드 팔레트 펼치기" aria-label="노드 팔레트 펼치기" style={expandStrip}>»</button>
+            )}
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <FlowCanvas inactive={showingPage} onExpandProps={() => { setPropCollapsed(false); setPropModal(true) }} />
             </div>
-          ) : (
-            <button onClick={() => { setPaletteCollapsed(false); setFloatingPaletteOpen(true); persistUI('fl:editor:palColl', '0'); requestAnimationFrame(() => document.querySelector<HTMLInputElement>('#editor-palette input')?.focus()) }} title="노드 팔레트 펼치기" aria-label="노드 팔레트 펼치기" style={expandStrip}>»</button>
-          )}
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <FlowCanvas onExpandProps={() => { setPropCollapsed(false); setPropModal(true) }} />
+            {selectedId && (propCollapsed ? (
+              <button onClick={() => { setPropCollapsed(false); persistUI('fl:editor:propColl', '0') }} title="속성 패널 펼치기" aria-label="속성 패널 펼치기" style={expandStrip}>«</button>
+            ) : (
+              <div className={narrowEditor ? 'fl-editor-property-drawer' : 'fl-editor-property-docked'}>
+                {resizeProperty && <ResizeHandle axis="x" sign={-1} size={propertyW} min={360} max={maxPropertyW} defaultSize={400} onResize={setPropertyW} onResizeEnd={(n) => saveSize('propertyW', n)} ariaLabel="속성 패널 너비 조절" />}
+                <PropertyPanel execution={execution} nodeTest={nodeTest} setNodeTest={setNodeTest} width={propertyW}
+                  onExpand={() => setPropModal(true)}
+                  onCollapse={() => { setPropCollapsed(true); persistUI('fl:editor:propColl', '1') }} />
+              </div>
+            ))}
           </div>
-          {selectedId && (propCollapsed ? (
-            <button onClick={() => { setPropCollapsed(false); persistUI('fl:editor:propColl', '0') }} title="속성 패널 펼치기" aria-label="속성 패널 펼치기" style={expandStrip}>«</button>
-          ) : (
-            <div className={narrowEditor ? 'fl-editor-property-drawer' : 'fl-editor-property-docked'}>
-              {!narrowEditor && <ResizeHandle axis="x" sign={-1} size={propertyW} min={360} max={maxPropertyW} defaultSize={400} onResize={setPropertyW} onResizeEnd={(n) => saveSize('propertyW', n)} ariaLabel="속성 패널 너비 조절" />}
-              <PropertyPanel width={narrowEditor ? Math.min(propertyW, vp.w) : propertyW}
-                onExpand={() => setPropModal(true)}
-                onCollapse={() => { setPropCollapsed(true); persistUI('fl:editor:propColl', '1') }} />
-            </div>
-          ))}
-          {assistantOpen && (
+          {canEdit && page.visited && <ScreenBuilder key={flowId} formRef={pageForm} designer={page} width={bodySize.width}
+            preferredWidth={pageWidth} onWidth={setPageWidth} onWidthEnd={n => saveSize('pageW', n)}
+            disabled={save.isPending || running || planOpen} execution={execution?.flowId === flowId ? execution : null}
+            savingFirst={dirty} onRun={startPlan}/>}
+          </div>
+          {!showLog && (!showingPage || running || execution || runError) && <button className="fl-editor-run-summary" onClick={() => setShowLog(true)}><strong>{showingPage ? '실행 로그' : '실행 결과'}</strong><span>{running ? execution ? '실행 중…' : '실행 준비 중…' : runError ? runError.phase === 'preparing' ? '실행 준비 실패 · 상세 확인' : '실행 상태 확인 필요' : execution ? execution.status === 'SUCCEEDED' ? '성공' : execution.status === 'FAILED' ? '실패' : '실행 상태 확인' : '실행하면 결과가 여기에 표시됩니다.'}</span><span>펼치기 ↑</span></button>}
+          {showLog && (
             <>
-              <ResizeHandle axis="x" sign={-1} size={assistantW} min={300} max={maxAssistantW} defaultSize={360} onResize={setAssistantW} onResizeEnd={(n) => saveSize('assistantW', n)} ariaLabel="어시스턴트 패널 너비 조절" />
-              {isGuest || aiPending
-                ? <AssistantLoginGate reason={isGuest ? 'guest' : 'pending'} width={assistantW} onClose={() => { setAssistantOpen(false); persistUI('fl:editor:assistant', '0') }} />
-                : <AssistantPanel width={assistantW} onClose={() => { setAssistantOpen(false); persistUI('fl:editor:assistant', '0') }} />}
+              <ResizeHandle axis="y" sign={-1} size={runH} min={120} max={maxRunH} defaultSize={260} onResize={setRunH} onResizeEnd={(n) => saveSize('runH', n)} ariaLabel="실행 로그 높이 조절" />
+              <RunPanel execution={execution} running={running} waitStatus={waitStatus} requestError={runError?.message} errorPhase={runError?.phase} onStop={onStop} height={runH} onRetry={!showingPage && canEdit && !running && (runError?.phase === 'preparing' || !!execution && ['SUCCEEDED', 'FAILED', 'CANCELLED'].includes(execution.status)) ? onRun : undefined} onNodeSelect={(nodeId) => {
+                if (!useEditorStore.getState().nodes.some((node) => node.id === nodeId)) { toast('현재 워크플로에 이 노드가 없습니다. 실행 당시 버전의 결과입니다.', 'info'); return }
+                changeView(false); focusNode(nodeId); setPropCollapsed(false); persistUI('fl:editor:propColl', '0')
+              }} onClose={() => setShowLog(false)} />
             </>
           )}
         </div>
-        {!showLog && <button className="fl-editor-run-summary" onClick={() => setShowLog(true)}><strong>실행 결과</strong><span>{running ? execution ? '실행 중…' : '실행 준비 중…' : runError ? runError.phase === 'preparing' ? '실행 준비 실패 · 상세 확인' : '실행 상태 확인 필요' : execution ? execution.status === 'SUCCEEDED' ? '성공' : execution.status === 'FAILED' ? '실패' : '실행 상태 확인' : '실행하면 결과가 여기에 표시됩니다.'}</span><span>펼치기 ↑</span></button>}
-        {showLog && (
-          <>
-            <ResizeHandle axis="y" sign={-1} size={runH} min={120} max={maxRunH} defaultSize={260} onResize={setRunH} onResizeEnd={(n) => saveSize('runH', n)} ariaLabel="실행 로그 높이 조절" />
-            <RunPanel execution={execution} running={running} waitStatus={waitStatus} requestError={runError?.message} errorPhase={runError?.phase} onStop={onStop} height={runH} onRetry={canEdit && !running && (runError?.phase === 'preparing' || !!execution && ['SUCCEEDED', 'FAILED', 'CANCELLED'].includes(execution.status)) ? onRun : undefined} onNodeSelect={(nodeId) => {
-              if (!useEditorStore.getState().nodes.some((node) => node.id === nodeId)) { toast('현재 워크플로에 이 노드가 없습니다. 실행 당시 버전의 결과입니다.', 'info'); return }
-              focusNode(nodeId); setPropCollapsed(false); persistUI('fl:editor:propColl', '0')
-            }} onClose={() => setShowLog(false)} />
-          </>
-        )}
         {/* 넓은 모달 편집 — 좁은 사이드가 불편할 때. 배경/Esc 로 닫으면 도킹으로 복귀.
             워크벤치 타입(http/tcp)만 거의 전체화면 — 조건식 한 줄짜리 노드에 96vw 를 주면 빈 공간만 커진다. */}
         {propModal && (() => {
@@ -707,7 +796,7 @@ export function Editor() {
           const wb = selType === 'http' || selType === 'tcp'
           return (
             <Modal onClose={() => setPropModal(false)} ariaLabel="노드 편집" zIndex={250} maxHeight={wb ? '92vh' : '86vh'} card={wb ? modalCard : { ...modalCard, width: 'min(820px, 94vw)', height: 'auto', maxHeight: '86vh' }}>
-              <PropertyPanel width="100%" modal onCloseModal={() => setPropModal(false)} />
+              <PropertyPanel execution={execution} nodeTest={nodeTest} setNodeTest={setNodeTest} width="100%" modal onCloseModal={() => setPropModal(false)} />
             </Modal>
           )
         })()}
@@ -722,7 +811,7 @@ export function Editor() {
           />
         )}
         {runInputOpen && <RunInputDialog onClose={() => setRunInputOpen(false)} onRun={() => onRun()} />}
-        {planOpen && <ExecutionPlanDialog quick onClose={() => setPlanOpen(false)} onRun={(dependencies, environments) => void executeRun(undefined, dependencies, environments)} />}
+        {planOpen && <EditorRunPlan onClose={closePlan} onRun={(dependencies, environments) => void executeRun(undefined, dependencies, environments, pageInput)} />}
         {triggersOpen && <TriggersDialog flowId={flowId} onClose={() => setTriggersOpen(false)} />}
         {secretsOpen && <SecretsDialog onClose={() => setSecretsOpen(false)} />}
         {searchOpen && <NodeSearch onClose={() => setSearchOpen(false)} />}
@@ -782,7 +871,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 // 패널 크기 지속(localStorage). 잘못된 값/예외는 기본값, 범위 밖이면 min/max 로 클램프.
-function loadSize(key: string, dflt: number, min: number, max: number): number {
+function loadSize(key: string, dflt: number, min: number, max = Infinity): number {
   try {
     const v = Number(localStorage.getItem('fl:editor:' + key))
     if (!Number.isFinite(v) || v <= 0) return dflt

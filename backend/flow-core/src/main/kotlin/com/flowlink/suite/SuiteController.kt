@@ -1,9 +1,13 @@
 package com.flowlink.suite
 
+import com.fasterxml.jackson.databind.JsonNode
+import com.flowlink.agent.CentralResourceIdentity
 import com.flowlink.common.error.BadRequestException
+import com.flowlink.common.error.ForbiddenException
 import com.flowlink.common.tenant.TenantContext
 import com.flowlink.core.repository.FlowRepository
 import com.flowlink.execution.ExecutionService
+import com.flowlink.execution.dto.RunRequest
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
@@ -22,8 +26,19 @@ class SuiteController(
     private val workspace: com.flowlink.workspace.WorkspaceService,
 ) {
 
-    data class SuiteRunRequest(val flowIds: List<UUID>? = null, val folderId: UUID? = null,
-        val agentDeviceId: String? = null, val clientRunIds: Map<UUID, UUID> = emptyMap(), val envName: String? = null)
+    data class SuiteRunRequest(
+        val flowIds: List<UUID>? = null,
+        val folderId: UUID? = null,
+        val agentDeviceId: String? = null,
+        val clientRunIds: Map<UUID, UUID> = emptyMap(),
+        val envName: String? = null,
+        val envSource: String? = null,
+        val resourceIdentity: CentralResourceIdentity? = null,
+        val resourceWorkspaceId: String? = null,
+        val env: JsonNode? = null,
+        val agentEnvironments: Map<String, String> = emptyMap(),
+        val versionNos: Map<UUID, Int> = emptyMap(),
+    )
     data class SuiteRunItem(val flowId: UUID, val flowName: String, val executionId: UUID?, val status: String, val error: String?)
     data class SuiteFlow(val id: UUID, val name: String)
 
@@ -35,13 +50,32 @@ class SuiteController(
     fun run(@RequestBody req: SuiteRunRequest): List<SuiteRunItem> {
         if (req.clientRunIds.values.size != req.clientRunIds.values.toSet().size)
             throw BadRequestException("각 워크플로에는 서로 다른 실행 ID가 필요합니다.")
+        // PC 변수를 서버에 전달하는 경우에만 스냅샷을 사용한다. 나머지는 실행 위치에서 직접 조회한다.
+        val usePcSnapshot = req.envSource == "local" && !workspace.localRuntime
         return selected(req).map { flow ->
+            if (usePcSnapshot && (req.agentDeviceId.isNullOrBlank() || req.agentDeviceId == "server" || req.env?.isObject != true))
+                return@map SuiteRunItem(flow.id, flow.name, null, "REJECTED", "Windows 앱에서 PC 환경 변수를 확인하세요.")
             try {
-                val d = executionService.run(flow.id, com.flowlink.execution.dto.RunRequest(null, null, req.envName, null,
-                    agentDeviceId = req.agentDeviceId, clientExecutionId = req.clientRunIds[flow.id]))
+                val d = executionService.run(flow.id, RunRequest(
+                    input = null,
+                    env = if (usePcSnapshot) req.env else null,
+                    envName = req.envName,
+                    versionNo = req.versionNos[flow.id],
+                    agentEnvironments = req.agentEnvironments,
+                    agentDeviceId = req.agentDeviceId,
+                    clientExecutionId = req.clientRunIds[flow.id],
+                    envSource = req.envSource,
+                    resourceIdentity = req.resourceIdentity,
+                    resourceWorkspaceId = req.resourceWorkspaceId,
+                ))
                 SuiteRunItem(flow.id, flow.name, d.id, d.status.name, null)
             } catch (e: Exception) {
-                SuiteRunItem(flow.id, flow.name, null, "REJECTED", e.message)
+                val message = when (e) {
+                    is ForbiddenException -> "실행 권한이 없습니다."
+                    is BadRequestException -> "실행 환경과 연결 상태를 확인하세요."
+                    else -> "워크플로를 시작하지 못했습니다."
+                }
+                SuiteRunItem(flow.id, flow.name, null, "REJECTED", message)
             }
         }
     }

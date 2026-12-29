@@ -282,7 +282,7 @@ class AgentTaskServiceTest {
     }
 
     @Test fun `v2 구형 PC 미확인 또는 명시 미지원은 패킷 전송 없이 종료하고 반복 claim도 재시도하지 않는다`() {
-        val spec = mapper.readValue(com.flowlink.assistant.TcpV2Guide.PROTOCOL_EXAMPLE, com.flowlink.protocol.ProtocolSpec::class.java)
+        val spec = mapper.readValue(com.flowlink.schema.TcpV2Guide.PROTOCOL_EXAMPLE, com.flowlink.protocol.ProtocolSpec::class.java)
         Mockito.`when`(protocols.snapshot("v2", null, null)).thenReturn(com.flowlink.protocol.ResolvedProtocol(spec, com.flowlink.protocol.ProtocolCodec.NO_PLUGINS, "fixed"))
         val cases = listOf(null to "CAPABILITY_UNKNOWN", AgentRuntimeCapabilities(listOf(1), emptyMap()) to "UNSUPPORTED_CAPABILITY",
             AgentRuntimeCapabilities(listOf(1, 2), emptyMap()) to "CAPABILITY_UNKNOWN", AgentRuntimeCapabilities(listOf(1, 2), mapOf("transactionFraming" to "unsupported")) to "UNSUPPORTED_CAPABILITY")
@@ -303,7 +303,7 @@ class AgentTaskServiceTest {
     }
 
     @Test fun `v2 현재 PC 보고만 작업 패킷을 받고 v1은 보고 생략 계약을 유지한다`() {
-        val spec = mapper.readValue(com.flowlink.assistant.TcpV2Guide.PROTOCOL_EXAMPLE, com.flowlink.protocol.ProtocolSpec::class.java)
+        val spec = mapper.readValue(com.flowlink.schema.TcpV2Guide.PROTOCOL_EXAMPLE, com.flowlink.protocol.ProtocolSpec::class.java)
         Mockito.`when`(protocols.snapshot("v2", null, null)).thenReturn(com.flowlink.protocol.ResolvedProtocol(spec, com.flowlink.protocol.ProtocolCodec.NO_PLUGINS, "fixed"))
         val base = request("local")
         val v2 = base.copy(node = base.node.copy(type = "tcp", protocolId = "v2"), resourceWorkspaceId = "public")

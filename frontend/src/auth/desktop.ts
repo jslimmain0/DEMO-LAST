@@ -28,6 +28,7 @@ export const desktopApi = {
   configureMcp: () => local.post<DesktopMcpStatus>('/mcp/reconcile').then(r => r.data),
   configure: (serverUrl: string) => local.put<DesktopConnection>('/connection', { serverUrl }).then(r => r.data),
   login: () => local.post('/login/native'),
+  loginForEnvironment: () => local.post('/login/native', undefined, { params: { openWorkspace: false } }),
   logout: () => local.post('/logout'),
   environmentBindings: (scope: EnvironmentBindingsScope, connection: DesktopConnection) => local.get<EnvironmentBindings>('/environment-bindings', { params: scope, headers: bindingHeaders(connection) }).then(r => r.data),
   saveEnvironmentBindings: (scope: EnvironmentBindingsScope, value: EnvironmentBindings, connection: DesktopConnection) => local.put<EnvironmentBindings>('/environment-bindings', { ...scope, ...value }, { headers: bindingHeaders(connection) }).then(r => r.data),

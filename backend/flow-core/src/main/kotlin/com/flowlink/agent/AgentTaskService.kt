@@ -44,6 +44,11 @@ class AgentTaskService(
         propagationBehavior = TransactionDefinition.PROPAGATION_REQUIRES_NEW
     }
     private val workers = BoundedVirtualExecutor("agent-executor-", 4, 100)
+    private val hints = ResponseHintCache()
+
+    /** 실행 상세의 기존 테넌트·워크스페이스 인가에 더해 실행한 계정까지 일치할 때만 제공한다. */
+    internal fun responseHints(executionId: UUID, nodeId: String): ResponseHints? =
+        hints.get(TenantContext.getTenantId(), workspace.currentUsername(), executionId, nodeId)
 
     fun create(request: AgentNodeRequest, run: AgentRunOptions): AgentTaskView =
         updateGate.work { createAllowed(request, run) }
@@ -256,10 +261,11 @@ class AgentTaskService(
         if (!hasActiveCheckpoint(task)) return
         if (!workspace.supportsWorkspace(task.workspaceId)) throw ForbiddenException("작업 워크스페이스가 실행 위치와 다릅니다.")
         workspace.requireWrite(task.username, task.workspaceId)
-        if (!workspace.localRuntime) {
+        val sameWorkspace = if (workspace.localRuntime) true else {
             val target = workspace.resolveId(decodeRequest(task).workspaceId ?: "public")
             if (!workspace.supportsWorkspace(target)) throw ForbiddenException("실행 대상 워크스페이스를 사용할 수 없습니다.")
             workspace.requireWrite(task.username, target)
+            target == task.workspaceId
         }
         task.status = "RUNNING"; task.updatedAt = Instant.now()
         val id = task.id; val tenant = task.tenantId
@@ -273,6 +279,9 @@ class AgentTaskService(
                 }
                 tx.execute { load(id).let { current ->
                     if (current.status == "ACKED") executor.closeTcpExecution(current.executionId, listOf("task", current.username, current.deviceId))
+                    if (sameWorkspace && !current.delegation && current.status == "RUNNING") outcome.responseHints?.let { fields ->
+                        afterCommit { hints.put(tenant, current.username, current.executionId, current.nodeId, fields) }
+                    }
                     finish(current, outcome)
                 } }
             } catch (_: Exception) {

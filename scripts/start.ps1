@@ -54,7 +54,7 @@ $env:FLOWLINK_PORT = $Port
 # Preserve the old explicit disable switch without spawning a separate process.
 if ($env:FLOWLINK_MCP_PORT -eq '0' -and -not $env:FLOWLINK_MCP_ENABLED) { $env:FLOWLINK_MCP_ENABLED = 'false' }
 
-# JVM args. On Windows, trust the Windows certificate store so outbound TLS (AI/Copilot, etc.) works even
+# JVM args. On Windows, trust the Windows certificate store so outbound TLS (HTTP requests, etc.) works even
 # behind a corporate TLS-intercepting proxy/VPN (whose CA is in the Windows store but not Java cacerts).
 # Opt out with FLOWLINK_WINROOT=0. Extra opts via FLOWLINK_JAVA_OPTS (space-separated).
 $jvmArgs = @()

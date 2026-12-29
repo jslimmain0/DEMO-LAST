@@ -46,8 +46,9 @@ const api = { runsApi: { runNode: async (_flow, _node, body) => { order.push('ru
 const scope = { current: { origin: 'local', id: 'pc' }, scopeKey: 'local:pc', connected: true, resourceIdentity: { serverUrl: 'https://company.test', login: 'alice' } }
 Object.assign(modules, {
   '../app/WorkspaceContext': { useApi: () => api, useWorkspace: () => scope },
+  '../lib/responseMapping': load('lib/responseMapping.ts', { './bulkPaste': bulk }), './ResponseMapping': { ResponseMapping: 'mapping' },
   '../lib/frontendMock': { FRONTEND_MOCK: true }, '../auth/AuthContext': { usePermissions: () => ({ canEdit }) },
-  '@tanstack/react-query': { useQueryClient: () => ({ invalidateQueries() {} }), useQuery: () => ({ data: [], isSuccess: true }) }, axios: { isAxiosError: () => false },
+  '@tanstack/react-query': { useQueryClient: () => ({ invalidateQueries() {} }), useQuery: options => ({ data: options.queryKey[0] === 'lastNodeRun' ? null : [], isSuccess: true }) }, axios: { isAxiosError: () => false },
   '../canvas/graphAdapter': { asGraphNode: value => value }, '../canvas/nodeMeta': { typeLabel: type => type, METHOD_COLOR: {}, catColor: () => 'black' },
   '../lib/environments': { useEnvironment: () => ({ prepareForRun: async () => { order.push('prepare'); await preparation }, activeEnvVars: () => ({}), activeEnvName: () => '개발', activeEnvSource: () => 'local' }), useEnvStore: () => ({ active: '개발', envs: { 개발: {} } }) },
   '../lib/runInput': { useRunInput: () => inputVariables, useRunInputActions: () => ({ activeInputVars: () => ({ ...inputVariables }) }) }, '../store/editorStore': { useEditorStore }, '../lib/reachable': { computeReachInfo: () => ({}), isUnreachableExecutable: () => false },
@@ -61,7 +62,9 @@ Object.assign(modules, {
 const property = load('panels/PropertyPanel.tsx', modules, '\nexport { WaitFieldsEditor, OutputsEditor, VarsEditor, ConditionEditor };')
 const fieldEditor = load('panels/KeyValueEditor.tsx', modules)
 async function run() {
-  const renderPanel = renderer(() => property.PropertyPanel({ modal: true, width: '100%' }))
+  let nodeTest = null
+  const setNodeTest = update => { nodeTest = typeof update === 'function' ? update(nodeTest) : update }
+  const renderPanel = renderer(() => property.PropertyPanel({ nodeTest, setNodeTest, modal: true, width: '100%' }))
   let tree = renderPanel()
   assert.equal(button(tree, '본문 (•)').props['aria-pressed'], true, 'POST starts at the body tab')
   const rawCode = find(tree, node => node.type === 'code-editor')
@@ -95,8 +98,15 @@ async function run() {
   assert.equal(JSON.stringify(apiRuns[0].resourceIdentity), JSON.stringify(scope.resourceIdentity), 'single test captures the selected server account for local runtime validation')
   assert.equal(JSON.stringify(apiRuns[0].env), '{}', 'single-node tests explicitly send an empty PC environment snapshot')
   tree = renderPanel(); assert.match(text(tree), /성공/)
+  const mapping = find(tree, element => element.type === 'mapping')
+  assert.equal(mapping.props.result.output.name, '최신 결과')
+  mapping.props.onChange([{ key: 'name', type: 'string' }])
+  tree = renderPanel()
+  assert.ok(find(tree, element => element.type === 'mapping'), 'adding an output does not invalidate the response')
+  assert.equal(apiRuns.length, 1, 'mapping a field must not run the node')
   find(tree, element => element.type === 'code-editor').props.onChange('{"name":"테스트 이후 변경"}'); tree = renderPanel()
   assert.match(text(tree), /테스트 후 설정이 바뀌었습니다/)
+  assert.equal(find(tree, element => element.type === 'mapping'), undefined, 'never offer fields from a stale test as current')
   store.dirty = true; failSave = true; order.length = 0
   await button(tree, '이 노드 테스트').props.onClick(); tree = renderPanel()
   assert.deepEqual(order, ['prepare', 'save'], 'failed save prevents API execution')
@@ -115,7 +125,7 @@ async function run() {
   renderPanel.unmount()
   canEdit = true
   node = { ...node, jsonRaw: false, fields: { params: [], headers: [], body: [{ id: 'number', key: 'customer.age', value: '42', type: 'number' }, { id: 'bool', key: 'active', value: 'false', type: 'boolean' }] } }; store.nodes = [{ id: node.id, data: node }]
-  const renderDocked = renderer(() => property.PropertyPanel({ modal: false, width: 360 }))
+  const renderDocked = renderer(() => property.PropertyPanel({ nodeTest, setNodeTest, modal: false, width: 360 }))
   tree = renderDocked(); assert.equal(walk(tree, element => element.type === 'button' && text(element) === '이 노드 테스트').length, 1)
   assert.equal(button(tree, '▶ 이 노드만 실행'), undefined, 'single test action is not duplicated in collapsed tools')
   find(tree, element => element.type === 'button' && text(element).includes('요청 미리보기')).props.onClick(); tree = renderDocked()

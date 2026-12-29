@@ -2658,7 +2658,7 @@
   {
     "name": "flow_upsert",
     "title": "워크플로 저장",
-    "description": "graph(flowlink_guide(flow): nodes/edges, START·END 필수)를 새 버전으로 저장합니다. target/workspace는 워크플로 저장 위치입니다. 신규 흐름은 graph.resourceWorkspaceId=public으로 서버 공통 자원을 참조합니다. 기존 metadata 없는 흐름 편집은 원래 자원 스코프를 보존하므로 공통 자원으로 전환하려면 참조 id를 확인하고 metadata를 명시하세요. 개인·팀 정의를 자동 복사하지 않습니다. 새 생성은 위→아래 컴팩트 트리이며 START·END의 x를 맞춥니다. 기존 수정은 좌표를 유지하고 layout=compact-tree로 재배치, preserve로 입력 좌표를 유지합니다. id가 없으면 name으로 생성하며 folder를 지정할 수 있습니다. assert는 사용자가 명시한 업무 성공·독립 인수 조건에만 최소 배치하고 모든 HTTP200/비어있음/전송·프레임·ACK 검증을 반복하는 노드는 만들지 않습니다. 기존 명시 assert는 보존합니다.",
+    "description": "graph(flowlink_guide(flow): nodes/edges, START·END 필수)를 새 버전으로 저장합니다. 실행 전 입력(@input)은 새로 추가할 수 없습니다. 기존 입력은 유지하고 새 값은 확인된 이전 응답·환경 설정·시크릿에 연결하세요. 임의 입력 창이나 더미 값을 만들지 마세요. target/workspace는 워크플로 저장 위치입니다. 신규 흐름은 graph.resourceWorkspaceId=public으로 서버 공통 자원을 참조합니다. 기존 metadata 없는 흐름 편집은 원래 자원 스코프를 보존하므로 공통 자원으로 전환하려면 참조 id를 확인하고 metadata를 명시하세요. 개인·팀 정의를 자동 복사하지 않습니다. 새 생성은 위→아래 컴팩트 트리이며 START·END의 x를 맞춥니다. 기존 수정은 좌표를 유지하고 layout=compact-tree로 재배치, preserve로 입력 좌표를 유지합니다. id가 없으면 name으로 생성하며 folder를 지정할 수 있습니다. assert는 사용자가 명시한 업무 성공·독립 인수 조건에만 최소 배치하고 모든 HTTP200/비어있음/전송·프레임·ACK 검증을 반복하는 노드는 만들지 않습니다. 기존 명시 assert는 보존합니다.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -3195,7 +3195,7 @@
             "type": "string"
           },
           "additionalProperties": {},
-          "description": "선택한 모든 워크플로에 같은 실행 입력을 적용합니다({{ 키@input }})."
+          "description": "기존 실행 입력이 있는 워크플로에 공통으로 전달할 값입니다."
         }
       }
     }
@@ -3319,7 +3319,7 @@
   {
     "name": "flow_run_input",
     "title": "워크플로 기본 실행 입력",
-    "description": "워크플로에 저장된 기본 실행 입력({{키@input}} 기본값) 조회, vars 를 주면 통째로 교체.",
+    "description": "기존 워크플로의 저장된 실행 입력 기본값을 조회합니다. vars를 주면 통째로 교체합니다. 새 입력을 요구하는 흐름을 만드는 데 사용하지 마세요.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",

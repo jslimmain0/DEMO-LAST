@@ -1,0 +1,65 @@
+{
+  "name": "결제 승인번호 조회",
+  "layoutDirection": "TB",
+  "resourceWorkspaceId": "public",
+  "nodes": [
+    {
+      "id": "start",
+      "name": "시작",
+      "type": "start",
+      "x": 521,
+      "y": 28
+    },
+    {
+      "id": "payment",
+      "name": "결제 승인 결과",
+      "type": "http",
+      "method": "GET",
+      "baseUrl": "{{ baseUrl@env }}",
+      "path": "/payments/{{ 주문번호@input }}.json",
+      "reqMode": "server",
+      "respType": "json",
+      "fields": {
+        "params": [],
+        "headers": [],
+        "body": []
+      },
+      "outputs": [
+        {
+          "key": "approval.approvalNo",
+          "type": "string"
+        },
+        {
+          "key": "status",
+          "type": "string"
+        },
+        {
+          "key": "orderId",
+          "type": "string"
+        }
+      ],
+      "x": 405,
+      "y": 181,
+      "executionAgent": "local"
+    },
+    {
+      "id": "end",
+      "name": "완료",
+      "type": "end",
+      "x": 521,
+      "y": 345
+    }
+  ],
+  "edges": [
+    {
+      "id": "call",
+      "from": "start",
+      "to": "payment"
+    },
+    {
+      "id": "finish",
+      "from": "payment",
+      "to": "end"
+    }
+  ]
+}

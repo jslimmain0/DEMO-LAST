@@ -13,7 +13,7 @@ const modules = {
   '@tanstack/react-query': { useQuery: config => ({ data: config.queryKey[0] === 'codecs' ? codecs : {} }), useMutation: () => ({ isPending: false }) },
   '../app/WorkspaceContext': { useWorkspace: () => { workspaceCalls++; return { current: { origin, id: 'pc' }, connected: true, remoteKey: 'central' } }, useApi: () => ({ mocksApi: {} }), useCentralApi: () => ({ adminApi: {}, codecsApi: {}, protocolsApi: {} }) },
   '../lib/frontendMock': { get FRONTEND_MOCK() { return mock } }, '../auth/AuthContext': { useAuth: () => ({ isGuest: false }) },
-  './AssistantLoginGate': {}, './ProtocolAssistantPanel': {}, './AskDialog': {}, './Modal': {}, './ResourceScopeNote': { ResourceScopeNote: 'scope-note' },
+  './AskDialog': {}, './Modal': {}, './ResourceScopeNote': { ResourceScopeNote: 'scope-note' },
   './UnsavedNavigation': { useUnsavedNavigation: () => ({ navigateSaved: to => navigations.push(to) }) }, './toast': {},
   '../lib/apiError': {}, '../lib/format': { relTime: () => '' }, '../lib/environments': {}, '../lib/vaultSources': {},
   './AppIcon': { AppIcon: 'icon' }, '../binding/BindingPicker': {}, '../binding/TokenInput': { TokenInput: 'token-input' },

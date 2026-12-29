@@ -40,7 +40,7 @@ export function RouteCard({ base, ensureSaved, mockId, spec, secrets, envs, rout
   onGoCodec?: () => void                             // 코덱 화면으로 이동
 }) {
   const { mocksApi } = useApi()
-  useWorkspace()
+  const scope = useWorkspace()
   const pluginsAllowed = true
 
   const setRule = (i: number, u: MockRuleSpec) => onChange({ ...route, rules: route.rules.map((x, xi) => (xi === i ? u : x)) })
@@ -143,6 +143,7 @@ export function RouteCard({ base, ensureSaved, mockId, spec, secrets, envs, rout
         <div style={{ marginTop: 6, padding: 10, border: '1px dashed var(--fl-primary)', borderRadius: 'var(--fl-radius-sm)' }}>
           <div style={{ fontSize: 12, color: 'var(--fl-text-muted)', marginBottom: 6 }}>이 라우트에는 Mock 공통 코덱 대신 아래 단계만 적용됩니다(통째로 대체 — 비우면 코덱 없음).</div>
           <MockCodecEditor compact codec={route.codec} readOnly={readOnly} sources={sources} fieldHints={fieldHints} mockId={mockId} environment={spec.environment}
+            envSource={spec.envSource ?? scope.current.origin} ensureSaved={ensureSaved}
             onChange={(codec) => onChange({ ...route, codec: codec ?? {} })} />
         </div>
       )}

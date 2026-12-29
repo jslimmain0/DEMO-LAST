@@ -16,18 +16,37 @@ export function useAgentEnvironmentBindings() {
   const environment = useEnvStore()
   const environmentStore = useEnvironment()
   const queryClient = useQueryClient()
-  const connection = useQuery({ queryKey: ['desktop', 'connection'], queryFn: desktopApi.connection, enabled: !!auth.desktop, refetchInterval: 3000, retry: false })
-  const identity = auth.desktop ? connection.data : undefined
-  const identityReady = auth.ready && (auth.desktop ? connection.isSuccess : !!auth.me?.username)
-  const owner = { origin: workspace.current.origin, workspaceId: workspace.current.id, environment: `${environmentStore.origin ?? workspace.current.origin}:${environment.active ?? ''}` }
-  const key = ['agent-environment-bindings', owner.origin, owner.workspaceId, owner.environment, auth.desktop ? identity?.serverUrl ?? '' : window.location.origin, auth.desktop ? identity?.login ?? '' : auth.me?.username ?? ''] as const
+  // 연결 갱신은 WorkspaceProvider가 담당한다. 서버 주소가 없는 PC에서만 한 번 직접 확인한다.
+  const session = auth.desktop && workspace.resourceIdentity
+    ? { ...auth.desktop, ...workspace.resourceIdentity, connected: workspace.connected }
+    : undefined
+  const connection = useQuery({
+    queryKey: ['desktop', 'connection', workspace.remoteKey], queryFn: desktopApi.connection,
+    enabled: !!auth.desktop && !session, staleTime: Infinity, retry: false,
+  })
+  const desktop = session ?? (auth.desktop && connection.isSuccess ? connection.data : undefined)
+  const identity = desktop && (!desktop.connected || workspace.connected === false)
+    ? { ...desktop, connected: false, login: null }
+    : desktop
+  const source = environmentStore.origin ?? workspace.current.origin
+  const owner = { origin: workspace.current.origin, workspaceId: workspace.current.id, environment: `${source}:${environment.active ?? ''}` }
+  const needsServer = source === 'server' || owner.origin === 'server'
+  const identityError = !auth.desktop && auth.ready && !auth.me?.username
+    ? new Error('로그인 사용자 정보를 확인하지 못했습니다. 화면을 새로고침하세요.')
+    : identity && (needsServer || identity.connected) && !identity.login
+      ? new Error('서버 로그인을 확인하세요.')
+      : null
+  const identityReady = auth.ready && !identityError && (!auth.desktop || !!identity)
+  const key = ['agent-environment-bindings', owner.origin, owner.workspaceId, owner.environment,
+    auth.desktop ? 'desktop' : 'web', auth.desktop ? identity?.serverUrl : window.location.origin,
+    auth.desktop ? identity?.login : auth.me?.username] as const
   const draftKey = JSON.stringify(key)
   const loaded = useQuery({ queryKey: key, queryFn: async () => {
     const saved = auth.desktop && identity ? await desktopApi.environmentBindings(owner, identity) : { bindings: {}, revision: '' }
     return drafts.get(draftKey) ?? saved
   }, enabled: identityReady, retry: false, staleTime: Infinity, gcTime: Infinity })
   const ready = identityReady && loaded.isSuccess
-  const dirty = !!(loaded.data as EnvironmentBindings & { dirty?: boolean } | undefined)?.dirty
+  const dirty = identityReady && !!(loaded.data as EnvironmentBindings & { dirty?: boolean } | undefined)?.dirty
   const update = (destination: string, name: string | undefined) => {
     if (!ready) return
     const bindings = { ...loaded.data.bindings }
@@ -50,6 +69,15 @@ export function useAgentEnvironmentBindings() {
     if (latest !== current) throw new Error('저장 중 연결 설정이 변경되었습니다. 다시 저장하세요.')
     return saved.bindings
   }
-  const identityError = !auth.desktop && auth.ready && !auth.me?.username ? new Error('로그인 사용자 정보를 확인하지 못했습니다. 화면을 새로고침한 뒤 연결 설정을 선택하세요.') : null
-  return { bindings: loaded.data?.bindings ?? {}, ready, error: identityError ?? connection.error ?? loaded.error, loading: !identityReady || loaded.isPending, dirty, update, save, reload: async (discard = false) => { if (discard) drafts.delete(draftKey); if (auth.desktop) await connection.refetch(); return loaded.refetch() }, persistent: !!auth.desktop }
+  const error = identityError ?? (auth.desktop && !session ? connection.error : null) ?? loaded.error
+  const reload = async (discard = false) => {
+    if (!identityReady) {
+      if (auth.desktop && !session) await connection.refetch()
+      return loaded
+    }
+    if (discard) drafts.delete(draftKey)
+    return loaded.refetch()
+  }
+  return { bindings: identityReady && loaded.data ? loaded.data.bindings : {}, ready, error,
+    loading: !error && (!identityReady || loaded.isPending), dirty, update, save, reload, persistent: !!auth.desktop }
 }

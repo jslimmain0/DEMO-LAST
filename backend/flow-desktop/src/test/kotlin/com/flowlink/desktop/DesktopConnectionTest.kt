@@ -71,6 +71,10 @@ class DesktopConnectionTest {
                 restored.refreshMetadata()
                 assertThat(restored.view().mcpUrl).isEqualTo("https://tools.example/mcp")
                 assertThat(DesktopConnection(session, mapper, events).view()).isEqualTo(restored.view())
+                for (path in listOf("assistant/chat", "assistant/oauth/device/start", "assistant;v=1/skills")) {
+                    val removed = MockHttpServletRequest("POST", "/api/v1/remote/$path")
+                    assertThat(restored.forward(removed).statusCode.value()).isEqualTo(404)
+                }
                 val req = MockHttpServletRequest("GET", "/api/v1/remote/workspaces")
                 assertThat(restored.forward(req).statusCode.value()).isEqualTo(200)
                 val staleAccount = MockHttpServletRequest("GET", "/api/v1/remote/workspaces").apply { addHeader("X-FlowLink-Account", "previous-user") }

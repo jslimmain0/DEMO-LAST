@@ -4,7 +4,7 @@ import { createDesktopMock, mockControlPage, installMockPresence } from './mock-
 
 const now = () => new Date().toISOString()
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }) }
-const unsupported = () => fail(501, '프론트 mock 모드에서는 이 기능을 지원하지 않습니다. 실제 실행·AI·외부 연결은 백엔드 모드에서 확인하세요.')
+const unsupported = () => fail(501, '프론트 mock 모드에서는 이 기능을 지원하지 않습니다. 실제 실행·외부 연결은 백엔드 모드에서 확인하세요.')
 
 // shortcut: UI 개발용 메모리 데이터다, 실제 DB·실행 정확도 검증은 백엔드 통합 테스트를 사용한다.
 export function createMockApi({ origin = 'server', scenario = {}, central } = {}) {
@@ -92,14 +92,6 @@ export function createMockApi({ origin = 'server', scenario = {}, central } = {}
     if (resource === 'settings' && ['relay', 'notify'].includes(id)) {
       if (method === 'PUT') settings.set(`${workspaceId}:${id}`, body.value)
       if (['GET', 'PUT'].includes(method)) return { value: settings.get(`${workspaceId}:${id}`) ?? null, effective: 'http://127.0.0.1:5174', auto: null }
-    }
-    if (resource === 'assistant' && method === 'GET') {
-      if (id === 'config') return { available: false, usingRealLlm: false, model: 'mock', authMode: 'stub' }
-      if (id === 'skills') return { instructions: '', user: [] }
-      if (id === 'sessions') return []
-      if (id === 'oauth' && action === 'status') return { connected: false, pending: false, error: null }
-      if (id === 'oauth' && action === 'models') return { models: [], current: 'mock' }
-      if (id === 'oauth' && action === 'info') return { connected: false, login: null, avatarUrl: null, plan: null, sku: null, chatEnabled: false, agentEnabled: false, quotas: [], currentModel: 'mock', tokenExpiresAt: null }
     }
     if (method === 'GET' && ['/transforms', '/codecs', '/plugins/api'].includes(path)) return []
     if (resource === 'executions' && method === 'GET') {

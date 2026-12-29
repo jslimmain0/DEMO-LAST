@@ -39,13 +39,10 @@ export const PluginRunPanel = memo(function PluginRunPanel({ source, scriptId, c
   const { remoteKey, connected } = useWorkspace()
 
   const key = `fl:plugrun:${remoteKey.replace(/:(?:true|false)$/, '')}:${scriptId ?? 'new'}`
-  // {{ 이름@secret }}·{{ 키@env }} 칩 — 활성 환경 기준(서버가 시험 실행 때 그 환경으로 푼다)
+  // 워크플로의 서버 환경은 초깃값으로만 사용한다.
   const envStore = useEnvStore('server')
   const environmentStore = useEnvironment('server')
   const environmentStatus = useEnvironmentLoadStatus('server')
-  const envName = envStore.active && envStore.envs[envStore.active] ? envStore.active : null
-  const envRef = useRef(envName); envRef.current = envName
-  const sources = useVaultSources(envName, true)
   const [meta, setMeta] = useState<PluginScriptMeta | null>(null)
   const [compileErr, setCompileErr] = useState<string | null>(null)
   const [sample, setSample] = useState<Sample>(() => loadSample(key))
@@ -53,6 +50,13 @@ export const PluginRunPanel = memo(function PluginRunPanel({ source, scriptId, c
   const [runErr, setRunErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [compiling, setCompiling] = useState(false)
+  const [testEnv, setTestEnv] = useState(() => ({ key, name: envStore.active }))
+  const envName = testEnv.key === key ? testEnv.name : envStore.active
+  const ready = testEnv.key === key && canRun && connected && environmentStatus === 'ready'
+  const missing = ready && !!envName && !Object.hasOwn(envStore.envs, envName)
+  const envRef = useRef({ remoteKey, envName, ready })
+  envRef.current = { remoteKey, envName, ready: ready && !missing }
+  const sources = useVaultSources(envName, true)
   const sourceRef = useRef(source); sourceRef.current = source
   const sampleRef = useRef(sample); sampleRef.current = sample
   const metaRef = useRef(meta); metaRef.current = meta
@@ -65,7 +69,16 @@ export const PluginRunPanel = memo(function PluginRunPanel({ source, scriptId, c
   const compileSeq = useRef(0)
   const readSource = useCallback(() => getSource?.() ?? sourceRef.current, [getSource])
   useEffect(() => { if (result && active) resultRef.current?.scrollIntoView({ block: 'nearest' }) }, [result, active])
-  useEffect(() => { const next = loadSample(key); sampleRef.current = next; setSample(next); setResult(null); setRunErr(null); setMeta(null); metaRef.current = null; setCompileErr(null); busyRef.current = false; setBusy(false); compileSeq.current++; runSeq.current++ }, [key])
+  useEffect(() => {
+    const next = loadSample(key)
+    sampleRef.current = next; setSample(next)
+    setTestEnv({ key, name: environmentStore.activeEnvName() })
+    setMeta(null); metaRef.current = null; setCompileErr(null); compileSeq.current++
+  }, [key, environmentStore])
+  useEffect(() => {
+    setResult(null); setRunErr(null)
+    busyRef.current = false; setBusy(false); runSeq.current++
+  }, [key, remoteKey, envName, missing])
   useEffect(() => { const timer = setTimeout(() => { try { localStorage.setItem(key, JSON.stringify(sampleRef.current)) } catch { /* private mode */ } }, 600); return () => clearTimeout(timer) }, [key, sample])
   useEffect(() => { const sequence = runSeq; const flush = () => { try { localStorage.setItem(key, JSON.stringify(sampleRef.current)) } catch { /* private mode */ } }; window.addEventListener('beforeunload', flush); return () => { flush(); window.removeEventListener('beforeunload', flush); sequence.current++ } }, [key])
 
@@ -86,40 +99,46 @@ export const PluginRunPanel = memo(function PluginRunPanel({ source, scriptId, c
   }, [source, canRun, active, connected, onDiagnostics, key, pluginsApi, readSource])
 
   const run = async () => {
-    if (!canRun || !connected || environmentStatus !== 'ready' || busyRef.current) return
+    if (!ready || missing || busyRef.current) return
     const snapshot = readSource(), owner = key, seq = ++runSeq.current
     const sampleSnapshot = structuredClone(sampleRef.current)
+    const isCurrent = () => owner === keyRef.current && seq === runSeq.current &&
+      envRef.current.remoteKey === remoteKey && envRef.current.ready && envRef.current.envName === envName &&
+      (!envName || Object.hasOwn(environmentStore.getEnvStore().envs, envName))
+    const inputsChanged = () => {
+      if (snapshot === readSource() && JSON.stringify(sampleRef.current) === JSON.stringify(sampleSnapshot)) return false
+      setRunErr('실행 중 코드나 입력이 바뀌었습니다. 현재 내용으로 다시 테스트하세요.')
+      return true
+    }
     busyRef.current = true; onRunStart?.()
     setBusy(true); setRunErr(null); setResult(null)
     try {
-      await environmentStore.prepareForRun()
+      await environmentStore.prepareForRun(envName)
+      if (!isCurrent() || inputsChanged()) return
       let currentMeta = metaRef.current
       if (!currentMeta || compiledSource.current !== snapshot || compileErr) {
         const compiled = await pluginsApi.tryRun({ source: snapshot })
-        if (owner !== keyRef.current || seq !== runSeq.current) return
-        if (snapshot !== readSource()) throw new Error('코드가 바뀌었습니다. 현재 코드로 다시 테스트하세요.')
+        if (!isCurrent() || inputsChanged()) return
         currentMeta = compiled.meta; metaRef.current = currentMeta; compiledSource.current = snapshot; setMeta(currentMeta); setCompileErr(null)
       }
       const request = pluginTryRequest(currentMeta, sampleSnapshot, snapshot, envName ?? undefined)
       const r = await pluginsApi.tryRun(request)
-      if (owner !== keyRef.current || seq !== runSeq.current) return
-      if (snapshot !== readSource() || envRef.current !== envName || JSON.stringify(sampleRef.current) !== JSON.stringify(sampleSnapshot)) { setRunErr('실행 중 코드나 입력이 바뀌었습니다. 현재 내용으로 다시 테스트하세요.'); return }
+      if (!isCurrent() || inputsChanged()) return
       resultSource.current = snapshot
       setResult(r); onDiagnostics([])
       if (scriptId) void pluginsApi.saveSample(scriptId, JSON.stringify({ request: { ...request, source: undefined, config: undefined }, result: r })).catch(() => {})
     } catch (e) {
-      if (owner !== keyRef.current || seq !== runSeq.current) return
-      if (snapshot !== readSource() || envRef.current !== envName || JSON.stringify(sampleRef.current) !== JSON.stringify(sampleSnapshot)) { setRunErr('실행 중 코드나 입력이 바뀌었습니다. 현재 내용으로 다시 테스트하세요.'); return }
+      if (!isCurrent() || inputsChanged()) return
       const se = scriptError(e)
       setRunErr(se ? `${se.line ? `${se.line}행: ` : ''}${se.message}` : apiErrorMessage(e, '테스트에 실패했습니다. 서버 연결 상태를 확인하세요.'))
       if (se?.line) onDiagnostics([{ line: se.line, col: se.col ?? undefined, message: se.message }])
     } finally { if (owner === keyRef.current && seq === runSeq.current) { busyRef.current = false; setBusy(false) } }
   }
   useEffect(() => {
-    const h = (e: KeyboardEvent) => { if (e.isComposing || e.keyCode === 229) return; const target = e.target as HTMLElement | null; if (!target?.closest?.('.fl-plugin-workbench') || target.closest('[role="dialog"],[role="alertdialog"]')) return; if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); if (!canRun || !connected || environmentStatus !== 'ready') onRunStart?.(); else void run() } }
+    const h = (e: KeyboardEvent) => { if (e.isComposing || e.keyCode === 229) return; const target = e.target as HTMLElement | null; if (!target?.closest?.('.fl-plugin-workbench') || target.closest('[role="dialog"],[role="alertdialog"]')) return; if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); if (!ready || missing) onRunStart?.(); else void run() } }
     window.addEventListener('keydown', h, true); return () => window.removeEventListener('keydown', h, true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [busy, canRun, connected, envName, environmentStatus, environmentStore, compileErr, pluginsApi, scriptId, onDiagnostics, getSource, onRunStart])
+  }, [busy, ready, missing, remoteKey, envName, environmentStore, compileErr, pluginsApi, scriptId, onDiagnostics, getSource, onRunStart])
 
   const updateSample = (update: (current: Sample) => Sample) => { const next = update(sampleRef.current); sampleRef.current = next; setSample(next); setResult(null); setRunErr(null) }
   const setIn = (k: string, v: string) => updateSample((s) => ({ ...s, inputs: { ...s.inputs, [k]: v } }))
@@ -134,7 +153,16 @@ export const PluginRunPanel = memo(function PluginRunPanel({ source, scriptId, c
         {meta && <span style={mono} title={`${meta.id} · ${meta.kind}`}>{meta.id} · {meta.kind}</span>}
         </div>
       </div>
-      <label style={{ display: 'grid', gap: 5 }}><span style={{ ...hint, fontWeight: 600 }}>테스트 환경 · 서버</span><select aria-label="테스트 환경 · 서버" style={input} value={envName ?? ''} disabled={!canRun || !connected || environmentStatus !== 'ready' || busy} onChange={event => { environmentStore.setActiveEnv(event.target.value || null); setResult(null); setRunErr(null) }}><option value="">공통 시크릿만</option>{Object.keys(envStore.envs).sort((a, b) => a.localeCompare(b, 'ko')).map(name => <option key={name} value={name}>{name}</option>)}</select></label>
+      <label style={{ display: 'grid', gap: 5 }}>
+        <span style={{ ...hint, fontWeight: 600 }}>테스트 환경 · 서버</span>
+        <select aria-label="테스트 환경 · 서버" style={input} value={envName ?? ''} disabled={!ready || busy}
+          onChange={event => setTestEnv({ key, name: event.target.value || null })}>
+          <option value="">공통 시크릿만</option>
+          {missing && <option disabled value={envName ?? ''}>{envName} (없음)</option>}
+          {Object.keys(envStore.envs).sort((a, b) => a.localeCompare(b, 'ko')).map(name => <option key={name} value={name}>{name}</option>)}
+        </select>
+      </label>
+      {missing && <div style={{ ...hint, color: 'var(--fl-fail)' }} role="alert">테스트 환경을 다시 선택하세요.</div>}
       {!connected ? <p style={hint} role="status">서버 연결 필요</p> : environmentStatus === 'loading' ? <p style={hint} role="status">서버 환경을 불러오는 중…</p> : environmentStatus === 'error' ? <p style={{ ...hint, color: 'var(--fl-fail)' }} role="alert">서버 환경을 불러오지 못했습니다. <button style={input} onClick={() => void environmentStore.ensureEnvLoaded().catch(() => {})}>다시 불러오기</button></p> : null}
       {!canRun && connected && <div style={hint}>이 플러그인을 테스트할 권한이 없습니다.</div>}
       {compileErr && <div style={{ ...hint, color: 'var(--fl-fail)' }}>⚠ {compileErr}</div>}
@@ -171,12 +199,12 @@ export const PluginRunPanel = memo(function PluginRunPanel({ source, scriptId, c
                 : <TokenInput value={sample.config[p.key] ?? p.defaultValue ?? ''} onChange={(v) => setCfg(p.key, v)} sources={sources} placeholder={p.placeholder || p.key} ariaLabel={`파라미터 ${p.key}`} />}
             </label>
           ))}
-          <div style={hint}><code>{'{{'}</code> 로 시크릿·환경 변수 토큰을 넣을 수 있습니다. {envName ? `서버 · ${envName}` : '서버 · 공통 시크릿'} 기준으로 값을 사용합니다. 입력과 결과는 승인 화면에 샘플로 보이며, 파라미터(키·IV 등) 값은 저장하지 않습니다.</div>
+          <div style={hint}>{envName ? `서버 · ${envName}` : '서버 · 공통 시크릿'} · <code>{'{{'}</code>로 토큰 삽입<br />승인 화면에 입력과 결과가 표시됩니다. 파라미터 값은 저장하지 않습니다.</div>
         </div>
       )}
       <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
         <span style={{ ...hint, flex: '1 1 180px' }}>현재 코드와 위의 입력으로 테스트합니다. 저장·승인 전에도 실행할 수 있습니다.</span>
-        <button onClick={() => void run()} disabled={!canRun || !connected || environmentStatus !== 'ready' || busy} style={runBtn} title="Ctrl+Enter">{busy ? '실행 중…' : '테스트 실행'}</button>
+        <button onClick={() => void run()} disabled={!ready || missing || busy} style={runBtn} title="Ctrl+Enter">{busy ? '실행 중…' : '테스트 실행'}</button>
       </div>
       {runErr && <div style={{ ...hint, color: 'var(--fl-fail)' }}>✕ {runErr}</div>}
       {result && (

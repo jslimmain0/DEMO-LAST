@@ -192,7 +192,13 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         else if (selectedId === c.id) selectedId = null
       }
     }
-    set({ nodes: applyNodeChanges(changes, get().nodes), dirty, selectedId })
+    const nodes = applyNodeChanges(changes, get().nodes)
+    // 다중 선택 중 마지막으로 본 노드만 해제했다면 남은 선택을 패널에 계속 표시한다.
+    if (changes.some(c => c.type === 'select' || c.type === 'remove') &&
+        (!selectedId || !nodes.some(n => n.id === selectedId && n.selected))) {
+      selectedId = nodes.find(n => n.selected)?.id ?? null
+    }
+    set({ nodes, dirty, selectedId })
   },
 
   onEdgesChange: (changes) => {

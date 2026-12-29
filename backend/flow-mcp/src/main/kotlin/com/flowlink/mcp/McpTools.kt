@@ -200,9 +200,14 @@ class McpTools(private val mapper: ObjectMapper, private val rest: McpRestClient
             "flow_upsert" -> {
                 var flowId = a.text("id")
                 val graph = McpGraphLayout.forSave(a.path("graph"), flowId == null, a.text("layout")).deepCopy<JsonNode>() as? ObjectNode ?: error("graph는 JSON 객체여야 합니다")
+                // 새 워크플로 행을 만들기 전에 확인한다. 이전 버전에 있던 입력은 재작성하지 않는다.
+                val inputKeys = McpRunInputs.keys(graph)
+                val previous = if (flowId != null && (inputKeys.isNotEmpty() || !graph.has("resourceWorkspaceId")))
+                    get("/flows/${enc(flowId)}").path("graph") else null
+                McpRunInputs.checkSave(inputKeys, previous)
                 if (!graph.has("resourceWorkspaceId")) {
                     if (flowId == null) graph.put("resourceWorkspaceId", "public")
-                    else get("/flows/${enc(flowId)}").path("graph").get("resourceWorkspaceId")?.let { graph.set<JsonNode>("resourceWorkspaceId", it) }
+                    else previous?.get("resourceWorkspaceId")?.let { graph.set<JsonNode>("resourceWorkspaceId", it) }
                 }
                 if (flowId == null) {
                     require(!a.text("name").isNullOrBlank()) { "name 또는 id가 필요합니다" }

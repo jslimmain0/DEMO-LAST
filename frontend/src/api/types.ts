@@ -189,44 +189,6 @@ export interface FlowGraph {
   palette?: PaletteGroup[]
 }
 
-// --- AI 어시스턴트(자연어 → 플로우) ---
-export interface AssistantMessage { role: 'user' | 'assistant'; content: string }
-export interface AssistantChatRequest { messages: AssistantMessage[]; graph?: FlowGraph | null; model?: string }
-export interface AssistantChatResponse { reply: string; graph: FlowGraph | null; stub: boolean; model: string }
-export interface AssistantConfig { available: boolean; usingRealLlm: boolean; model: string; authMode: 'oauth' | 'stub' }
-// AI 어시스턴트 GitHub Copilot 연결(디바이스 플로우 — 확장과 동일)
-export interface OAuthStatus { connected: boolean; pending: boolean; error: string | null }
-export interface DeviceStart { userCode: string; verificationUri: string; expiresIn: number; intervalSec: number }
-// Copilot 모델 선택 — premium=프리미엄 요청 쿼터 필요(계정에 없으면 429)
-export interface CopilotModel { id: string; name: string; premium: boolean; recommended?: boolean; vendor?: string; contextTokens?: number; vision?: boolean; preview?: boolean }
-export interface ModelsView { models: CopilotModel[]; current: string }
-// VS Code 확장 수준 종합 정보 — 계정·요금제·쿼터 사용량
-export interface CopilotQuota { id: string; label: string; unlimited: boolean; percentRemaining: number; remaining: number; entitlement: number; used: number; overagePermitted: boolean }
-export interface CopilotInfo {
-  connected: boolean
-  login: string | null
-  avatarUrl: string | null
-  plan: string | null
-  sku: string | null
-  chatEnabled: boolean
-  agentEnabled: boolean
-  quotaResetDate: string | null
-  quotas: CopilotQuota[]
-  currentModel: string
-  tokenExpiresAt: number | null
-  error?: string | null
-}
-// AI 어시스턴트 대화 세션(사용자별 저장·이어하기)
-export interface SavedTurn { role: 'user' | 'assistant'; content: string; graph?: FlowGraph | null; stub?: boolean }
-export interface SessionSummary { id: string; title: string; updatedAt: string; messageCount: number }
-export interface SessionDetail { id: string; title: string; messages: SavedTurn[]; updatedAt: string }
-export interface SaveSessionRequest { title?: string; messages: SavedTurn[] }
-// 스킬 = 재사용 프롬프트(awesome-copilot 스타일). 클릭해 어시스턴트에 적용.
-export interface Skill { id?: string; name: string; description?: string; prompt: string }
-export interface SkillsView { instructions: string; user: Skill[] }
-export interface SkillsUpdateRequest { user: Skill[] }
-export interface InstructionsUpdateRequest { instructions: string }
-
 // --- 정의 DTO ---
 export interface FlowSummary {
   screenTitle?: string | null
@@ -412,7 +374,11 @@ export interface ExecutionSummary {
   finishedAt: string | null
 }
 
+/** 값이 제한된 같은 공간의 HTTP에서만 제공되는 임시 경로 → 타입 목록. */
+export interface ResponseHints { fields: Record<string, string>; limited: boolean }
+
 export interface NodeExecutionView {
+  responseHints?: ResponseHints
   executionAgent?: 'local' | 'server'
   id: string
   nodeId: string
@@ -431,6 +397,7 @@ export interface NodeExecutionView {
 
 // 일반 실행에서 onlyNodeId로 실행한 노드 결과.
 export interface SingleNodeRunResult {
+  responseHints?: ResponseHints
   executionId?: string
   ok: boolean
   httpStatus: number | null
@@ -624,12 +591,6 @@ export interface TcpMockSession {
   remainingMs: number | null
   receivedMessages: number
 }
-
-// Mock AI 어시스턴트 — 자연어로 mock spec 생성/수정 (플로우 어시스턴트의 mock 판, Copilot 자격 공유)
-export interface MockAssistantChatRequest { messages: AssistantMessage[]; spec?: MockServerSpec | null; mockId?: string; model?: string }
-export interface MockAssistantChatResponse { reply: string; spec: MockServerSpec | null; stub: boolean; model: string }
-export interface ProtocolAssistantChatRequest { messages: AssistantMessage[]; spec?: ProtocolSpec | null; model?: string }
-export interface ProtocolAssistantChatResponse { reply: string; spec: ProtocolSpec | null; stub: boolean; model: string }
 
 // --- 프로토콜(고정길이 전문 규격) ---
 export type FieldType = 'length' | 'string' | 'ascii' | 'numeric' | 'binary' | 'integer'

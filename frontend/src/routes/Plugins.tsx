@@ -20,6 +20,7 @@ import { PluginRunPanel } from '../components/PluginRunPanel'
 import { PluginDiffView } from '../components/PluginDiffView'
 import { toast } from '../components/toast'
 import { apiErrorMessage } from '../lib/apiError'
+import { byName } from '../lib/catalog'
 import { relTime } from '../lib/format'
 import { declaredKeysSource, flCompletionSource } from '../lib/pluginCompletions'
 import { PLUGIN_EXAMPLES, PLUGIN_TEMPLATES, kindLabel } from '../lib/pluginTemplates'
@@ -63,7 +64,12 @@ function CentralPlugins() {
 
   const [q, setQ] = useState('')
   const [statusFilter, setStatusFilter] = useState<'all' | PluginScriptStatus>('all')
-  const [sort, setSort] = useState<PluginSort>(() => { try { const v = localStorage.getItem('fl.plugins.sort'); return v === 'name' || v === 'status' ? v : 'recent' } catch { return 'recent' } })
+  const [sort, setSort] = useState<PluginSort>(() => {
+    try {
+      const saved = localStorage.getItem('fl.plugins.sort')
+      return saved === 'recent' || saved === 'status' ? saved : 'name'
+    } catch { return 'name' }
+  })
   const [wrap, setWrap] = useState(() => { try { return localStorage.getItem('fl.plugins.wrap') !== '0' } catch { return true } })
   const changeSort = (v: PluginSort) => { setSort(v); try { localStorage.setItem('fl.plugins.sort', v) } catch { /* 저장 불가 */ } }
   const toggleWrap = () => setWrap((v) => { try { localStorage.setItem('fl.plugins.wrap', v ? '0' : '1') } catch { /* 저장 불가 */ } return !v })
@@ -185,9 +191,9 @@ function CentralPlugins() {
   const items = useMemo(() => {
     const t = q.trim().toLowerCase()
     const rows = (list.data ?? []).filter((p) => (statusFilter === 'all' || p.status === statusFilter) && (!t || `${p.name} ${p.pluginId} ${p.kind}`.toLowerCase().includes(t)))
-    return [...rows].sort(sort === 'name' ? (a, b) => a.name.localeCompare(b.name, 'ko')
-      : sort === 'status' ? (a, b) => STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status) || a.name.localeCompare(b.name, 'ko')
-      : (a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
+    return rows.sort(sort === 'name' ? byName
+      : sort === 'status' ? (a, b) => STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status) || byName(a, b)
+      : (a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '') || byName(a, b))
   }, [list.data, q, statusFilter, sort])
   const d = detail.data
   const visibleDraft = draft && (id ? draft.id === id : !!newKind) ? draft : null
@@ -209,8 +215,8 @@ function CentralPlugins() {
           <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--fl-text-muted)' }}>
             정렬
             <select value={sort} onChange={(e) => changeSort(e.target.value as PluginSort)} aria-label="목록 정렬" style={{ flex: 1, minWidth: 0 }}>
-              <option value="recent">최근 수정순</option>
               <option value="name">이름순</option>
+              <option value="recent">최근 수정순</option>
               <option value="status">상태순</option>
             </select>
           </label>

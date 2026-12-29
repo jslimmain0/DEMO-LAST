@@ -14,6 +14,11 @@ flowlink:
     transit:
       enabled: false
 spring:
+  # JDK 21에서 첫 화면의 동시 JSON 직렬화가 가상 스레드의 실행 스레드를 모두 점유할 수 있다.
+  # PC 웹 요청은 Tomcat의 기본 스레드 풀을 사용한다. 워크플로·에이전트용 실행기는 별도로 유지한다.
+  threads:
+    virtual:
+      enabled: false
   datasource:
     # 완료 응답 직후 프로세스가 종료되어도 커밋된 WAIT 스냅샷을 잃지 않도록 즉시 디스크 기록.
     url: jdbc:h2:file:${flowlink.desktop.data-dir}/db/flowlink;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;WRITE_DELAY=0

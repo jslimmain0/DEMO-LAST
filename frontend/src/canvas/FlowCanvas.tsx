@@ -18,7 +18,7 @@ import { NoteNode } from './NoteNode'
 import { PresenceOverlay } from './PresenceOverlay'
 import { SwitchNode } from './SwitchNode'
 import { NODE_W, TERMINAL_W, catColor } from './nodeMeta'
-import { revealNodeTranslation } from './revealNode'
+import { revealNodeViewport } from './revealNode'
 import { canChangeExecutionAgent, type ExecutionAgent } from '../lib/executionAgentSelection'
 import { asGraphNode } from './graphAdapter'
 import './node-visuals.css'
@@ -56,7 +56,7 @@ function reclaimCanvasFocus() {
   if (sel && !sel.isCollapsed) sel.removeAllRanges()
 }
 
-export function FlowCanvas({ onExpandProps }: { onExpandProps?: () => void } = {}) {
+export function FlowCanvas({ onExpandProps, inactive = false }: { onExpandProps?: () => void; inactive?: boolean } = {}) {
   const scope = useWorkspace()
 
   const nodes = useEditorStore((s) => s.nodes)
@@ -110,6 +110,7 @@ export function FlowCanvas({ onExpandProps }: { onExpandProps?: () => void } = {
   const canvasRef = useRef<HTMLDivElement>(null)
   const [compactMinimap, setCompactMinimap] = useState(false)
   useEffect(() => {
+    if (inactive) return
     const canvas = canvasRef.current
     if (!canvas) return
     let width = canvas.clientWidth, height = canvas.clientHeight
@@ -122,25 +123,26 @@ export function FlowCanvas({ onExpandProps }: { onExpandProps?: () => void } = {
       setCompactMinimap(width <= 600)
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => {
-        const selected = useEditorStore.getState().selectedId
+        const { selectedId: selected, nodes } = useEditorStore.getState()
         if (!selected) return
         const element = canvas.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(selected)}"]`)
         if (!element) return
         const outer = canvas.getBoundingClientRect(), node = element.getBoundingClientRect()
-        const minimap = canvas.querySelector<HTMLElement>('.react-flow__minimap')
-        const safeHeight = Math.max(0, outer.height - (minimap ? minimap.getBoundingClientRect().height + 24 : 0))
+        const overlay = canvas.querySelector<HTMLElement>('.react-flow__minimap') ?? canvas.querySelector<HTMLElement>('.react-flow__controls')
+        const safeHeight = Math.max(0, outer.height - (overlay ? overlay.getBoundingClientRect().height + 24 : 0))
         const all = Array.from(canvas.querySelectorAll<HTMLElement>('.react-flow__node')).map(el => el.getBoundingClientRect())
         const left = Math.min(...all.map(r => r.left)), top = Math.min(...all.map(r => r.top))
         const right = Math.max(...all.map(r => r.right)), bottom = Math.max(...all.map(r => r.bottom))
         const bounds = { x: left - outer.left, y: top - outer.top, width: right - left, height: bottom - top }
         const target = bounds.width <= outer.width - 48 && bounds.height <= safeHeight - 48 ? bounds : { x: node.left - outer.left, y: node.top - outer.top, width: node.width, height: node.height }
-        const move = revealNodeTranslation(target, { width: outer.width, height: safeHeight })
-        if (move.x || move.y) { const viewport = getViewport(); void setViewport({ ...viewport, x: viewport.x + move.x, y: viewport.y + move.y }, { duration: 0 }) }
+        const type = nodes.find(n => n.id === selected)?.data.type
+        const viewport = revealNodeViewport(target, { width: outer.width, height: safeHeight }, getViewport(), type !== 'note' && type !== 'group')
+        if (viewport) void setViewport(viewport, { duration: 0 })
       })
     })
     observer.observe(canvas)
     return () => { observer.disconnect(); cancelAnimationFrame(frame) }
-  }, [getViewport, setViewport])
+  }, [inactive, getViewport, setViewport])
   // 노드 바로가기 — focusNode 신호가 오면 그 노드를 화면 중앙으로(줌 유지, 최소 1)
   useEffect(() => {
     if (focusTick === 0) return
@@ -168,6 +170,11 @@ export function FlowCanvas({ onExpandProps }: { onExpandProps?: () => void } = {
   }
   // Ctrl/⌘+K — 화면 중앙에 빠른 노드 추가 메뉴
   useEffect(() => {
+    if (inactive) {
+      setCtxMenu(null)
+      setAddMenu(null)
+      return
+    }
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return // 입력 중(코드 편집기 포함)엔 양보
@@ -180,7 +187,7 @@ export function FlowCanvas({ onExpandProps }: { onExpandProps?: () => void } = {
     return () => window.removeEventListener('keydown', onKey)
     // openAddMenu 는 안정적인 setter/훅 참조만 사용 — 최초 클로저로 충분
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [inactive])
   const toggleMinimap = () => setShowMinimap((v) => { localStorage.setItem('fl:canvas:minimap', v ? '0' : '1'); return !v })
   const toggleGrid = () => setShowGrid((v) => { localStorage.setItem('fl:canvas:grid', v ? '0' : '1'); return !v })
   const SINGLE_OK = new Set(['http', 'set', 'if', 'switch', 'assert', 'transform', 'tcp'])
@@ -344,7 +351,7 @@ export function FlowCanvas({ onExpandProps }: { onExpandProps?: () => void } = {
         onPaneContextMenu={(e) => { e.preventDefault(); openAddMenu((e as MouseEvent).clientX, (e as MouseEvent).clientY) }}
         onDoubleClick={(e) => { if ((e.target as HTMLElement)?.classList?.contains('react-flow__pane')) openAddMenu(e.clientX, e.clientY) }}
         onMoveStart={() => { setCtxMenu(null); setAddMenu(null) }}
-        deleteKeyCode={['Delete', 'Backspace']}
+        deleteKeyCode={inactive ? null : ['Delete', 'Backspace']}
         proOptions={{ hideAttribution: true }}
       >
         {showGrid && <Background gap={24} color="var(--fl-canvas-grid)" />}

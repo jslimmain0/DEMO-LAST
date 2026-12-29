@@ -1,0 +1,213 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const vm = require('node:vm')
+const ts = require('typescript')
+
+const source = fs.readFileSync(require.resolve('../src/work/Launch.tsx'), 'utf8')
+const { outputText } = ts.transpileModule(source, { compilerOptions: {
+  target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX,
+} })
+const flow = { id: 'order', currentVersion: 3, workspaceId: 'pc', graph: {
+  nodes: [{ id: 'set', type: 'set', vars: [{ key: 'region', value: '{{region@env}}' }] }],
+} }
+const input = { orderId: '주문-42', amount: 0 }
+
+function fixture() {
+  const slots = [], effects = [], runs = [], prepared = [], paths = []
+  let index, dirty, launch
+  function useState(value) {
+    const slot = slots[index++] ??= { value }
+    return [slot.value, next => { dirty ||= !Object.is(slot.value, next); slot.value = next }]
+  }
+  function useEffect(effect, deps) {
+    const slot = slots[index++] ??= {}
+    if (slot.deps?.length === deps.length && deps.every((d, i) => Object.is(d, slot.deps[i]))) return
+    slot.deps = deps
+    effects.push(() => { slot.cleanup?.(); slot.cleanup = effect() })
+  }
+  function store(origin) {
+    const envs = { QA: { region: origin + '-private' } }
+    return {
+      origin, active: null, envs,
+      activeEnvName() { return this.active },
+      activeEnvSource: () => origin,
+      activeEnvVars() { return envs[this.active] },
+      getLoadStatus: () => 'ready',
+      getEnvStore: () => ({ envs }),
+      async prepareForRun(name) { prepared.push([origin, name]) },
+    }
+  }
+  const local = store('local'), server = store('server')
+  const scope = {
+    current: { id: 'pc', origin: 'local', myRole: 'OWNER' }, scopeKey: 'local:pc',
+    remoteKey: 'alice', connected: true, resourceIdentity: { login: 'alice' },
+    api: { runsApi: { async run(id, body) { runs.push({ id, body }); return { id: 'receipt' } } } },
+  }
+  const state = { env: local }
+  const bindings = { ready: true, bindings: {} }
+  const modules = {
+    react: { useState, useRef: current => useState({ current })[0], useEffect, useLayoutEffect: useEffect },
+    'react/jsx-runtime': require('react/jsx-runtime'),
+    '@tanstack/react-query': { useQueryClient: () => ({ setQueryData() {}, invalidateQueries() {} }) },
+    'react-router-dom': { useLocation: () => ({ key: 'task' }), useNavigate: () => path => paths.push(path) },
+    '../app/WorkspaceContext': { useWorkspace: () => scope },
+    '../components/ExecutionPlanDialog': { ExecutionPlanDialog: 'plan' },
+    '../components/RunEnvironmentPrompt': { RunEnvironmentPrompt: 'prompt' },
+    '../components/Modal': { Modal: 'problem' },
+    '../lib/environments': { useEnvironment: () => state.env },
+    '../lib/useAgentEnvironmentBindings': { useAgentEnvironmentBindings: () => bindings },
+    '../lib/reachable': { reachableNodes: graph => graph.nodes },
+    '../lib/runEnvironment': { needsEnvironment: graph => graph === flow.graph },
+    '../lib/apiError': { apiErrorMessage: error => error.message },
+    './model': { screenOf: () => null, at: path => path },
+  }
+  const exports = {}
+  vm.runInNewContext(outputText, { exports, require: name => modules[name], window: { setTimeout() {} }, clearTimeout() {} })
+  async function render() {
+    for (let i = 0; i < 12; i++) {
+      index = 0
+      dirty = false
+      launch = exports.useLaunch()
+      effects.splice(0).forEach(effect => effect())
+      await new Promise(resolve => setImmediate(resolve))
+      if (!dirty) return launch
+    }
+    assert.fail('useLaunch did not settle')
+  }
+  function props(type) {
+    return launch.views.props.children.find(child => child?.type === type)?.props
+  }
+  async function start() {
+    await render()
+    await launch.start(flow, flow, input)
+    return render()
+  }
+  function chooseServer() {
+    server.active = 'QA'
+    state.env = server
+    props('prompt').onChoose(server, 'QA')
+  }
+  return { state, scope, bindings, server, local, prepared, runs, paths, render, start, props, chooseServer }
+}
+
+test('환경 선택 취소 후 다시 시작하면 입력을 보존하고 서버 환경 이름만 한 번 전송한다', async () => {
+  const f = fixture()
+  f.bindings.ready = false
+  await f.start()
+  assert.equal(f.props('prompt'), undefined)
+  f.bindings.ready = true
+  await f.render()
+  const cancelled = f.props('prompt')
+  cancelled.onClose()
+  assert.equal((await f.render()).pending, '')
+  await f.start()
+  cancelled.onChoose(f.server, 'QA')
+  await f.render()
+  assert.deepEqual(f.prepared, [])
+  assert.deepEqual(f.runs, [])
+  f.chooseServer()
+  await f.render()
+  assert.deepEqual(f.prepared, [['server', 'QA']])
+  assert.deepEqual(f.runs, [])
+  const plan = f.props('plan')
+  assert.equal(plan.graph, flow.graph)
+  assert.equal(plan.quick, true)
+  // The plan closes and submits synchronously in one event.
+  plan.onClose()
+  plan.onRun({}, {})
+  plan.onRun({}, {})
+  assert.equal((await f.render()).pending, '')
+  assert.equal(f.runs.length, 1)
+  const { id, body } = f.runs[0]
+  assert.equal(id, flow.id)
+  assert.equal(body.versionNo, flow.currentVersion)
+  assert.deepEqual(body.input, input)
+  assert.equal(body.envSource, 'server')
+  assert.equal(body.envName, 'QA')
+  assert.equal(body.resourceWorkspaceId, 'public')
+  assert.equal(body.resourceIdentity.login, 'alice')
+  assert.equal(Object.hasOwn(body, 'env'), false)
+  assert.doesNotMatch(JSON.stringify(body), /-private/)
+  assert.deepEqual(f.paths, ['/result/receipt'])
+})
+
+test('PC에서 서버 로그인 후 이전 선택은 무시하고 새 계정으로 직접 선택해야 실행한다', async () => {
+  const f = fixture()
+  f.scope.connected = false
+  await f.start()
+  const old = f.props('prompt')
+  Object.assign(f.scope, { connected: true, remoteKey: 'bob', resourceIdentity: { login: 'bob' } })
+  await f.render()
+  old.onChoose(f.server, 'QA')
+  await f.render()
+  assert.deepEqual(f.prepared, [])
+  f.chooseServer()
+  await f.render()
+  const plan = f.props('plan')
+  plan.onClose()
+  plan.onRun({}, {})
+  await f.render()
+  assert.equal(f.runs.length, 1)
+  assert.equal(f.runs[0].body.resourceIdentity.login, 'bob')
+})
+
+test('준비 도중 계정이 변경되면 이전 준비가 끝나도 실행 계획을 열지 않는다', async () => {
+  const f = fixture()
+  let finish
+  f.server.prepareForRun = () => new Promise(resolve => { finish = resolve })
+  await f.start()
+  f.chooseServer()
+  await f.render()
+  Object.assign(f.scope, { remoteKey: 'bob', resourceIdentity: { login: 'bob' } })
+  await f.render()
+  finish()
+  assert.equal((await f.render()).pending, '')
+  assert.ok(f.props('problem'))
+  assert.equal(f.props('plan'), undefined)
+  assert.deepEqual(f.runs, [])
+})
+
+test('삭제된 서버 환경을 같은 이름의 PC 환경으로 대체하지 않고 이전 계정의 실행 요청을 차단한다', async () => {
+  const f = fixture()
+  f.local.active = f.server.active = 'QA'
+  f.state.env = f.server
+  delete f.server.envs.QA
+  await f.start()
+  assert.ok(f.props('prompt'))
+  assert.deepEqual(f.prepared, [])
+  f.server.envs.QA = { region: 'restored' }
+  f.chooseServer()
+  await f.render()
+  const stale = f.props('plan')
+  Object.assign(f.scope, { remoteKey: 'bob', resourceIdentity: { login: 'bob' } })
+  await f.render()
+  stale.onClose()
+  stale.onRun({}, {})
+  await f.render()
+  assert.ok(f.props('problem'))
+  assert.deepEqual(f.runs, [])
+})
+
+test('실행 버튼을 더블클릭해도 두 번째 클릭이 막 열린 창을 닫거나 환경을 선택하지 않는다', () => {
+  const code = fs.readFileSync(require.resolve('../src/components/Modal.tsx'), 'utf8')
+  const exports = {}
+  const modules = {
+    react: { useRef: current => ({ current }), useEffect() {} },
+    'react/jsx-runtime': require('react/jsx-runtime'),
+    './useEscapeClose': { useEscapeClose() {} },
+  }
+  vm.runInNewContext(ts.transpileModule(code, { compilerOptions: {
+    target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX,
+  } }).outputText, { exports, document: { activeElement: null }, require: name => modules[name] })
+  const { props } = exports.Modal({ ariaLabel: '실행 환경 선택', onClose() {} })
+  function click(detail) {
+    const event = { detail, preventDefault() { this.prevented = true }, stopPropagation() { this.stopped = true } }
+    props.onClickCapture(event)
+    return [!!event.prevented, !!event.stopped]
+  }
+  assert.deepEqual(click(2), [true, true])
+  assert.deepEqual(click(1), [false, false])
+  assert.deepEqual(click(2), [false, false])
+  assert.deepEqual(click(0), [false, false])
+})

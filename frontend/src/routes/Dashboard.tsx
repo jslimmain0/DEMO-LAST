@@ -1,13 +1,16 @@
 import { useApi, useWorkspace } from '../app/WorkspaceContext'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { CSSProperties, ReactNode } from 'react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { at } from '../work/model'
 import { DeliveryButton } from '../work/Delivery'
 import { ImportButton } from '../work/ImportButton'
 import { EnvSwitcher } from '../components/EnvSwitcher'
+import { useEnvironment } from '../lib/environments'
+import { useAgentEnvironmentBindings } from '../lib/useAgentEnvironmentBindings'
+import { executeSuite, type SuiteTarget } from '../lib/suiteRun'
 import type { LastExecution, FlowSummary, FolderSummary } from '../api/types'
 
 import type { SuiteRunItem } from '../api/client'
@@ -25,7 +28,7 @@ import { SuiteRunDialog } from '../components/SuiteRunDialog'
 import { toast } from '../components/toast'
 import { relTime } from '../lib/format'
 import { apiErrorMessage } from '../lib/apiError'
-import { catalogPage, matchesCatalog } from '../lib/catalog'
+import { byName, catalogPage, matchesCatalog } from '../lib/catalog'
 import { CatalogPagination } from '../components/CatalogPagination'
 import { useCatalogNavigation } from '../lib/useCatalogNavigation'
 import type { CatalogLink } from '../lib/catalogNavigation'
@@ -41,7 +44,7 @@ function readLayout(key: string): Layout {
 }
 
 export function Dashboard() {
-  const { flowsApi, foldersApi, runsApi, suitesApi } = useApi()
+  const { flowsApi, foldersApi, runsApi } = useApi()
 
   const qc = useQueryClient()
   const navigate = useNavigate()
@@ -138,13 +141,6 @@ export function Dashboard() {
   const renameFolder = useMutation({ mutationFn: (v: { id: string; name: string }) => foldersApi.rename(v.id, v.name), onSuccess: invalidate })
   const removeFolder = useMutation({ mutationFn: (id: string) => foldersApi.remove(id), onSuccess: invalidate })
   const renameFlow = useMutation({ mutationFn: (v: { id: string; name: string }) => flowsApi.updateMeta(v.id, { name: v.name }), onSuccess: invalidate })
-  const [suiteItems, setSuiteItems] = useState<SuiteRunItem[] | null>(null)
-  const runSuite = useMutation({
-    mutationFn: (body: { flowIds?: string[]; folderId?: string }) => suitesApi.run(body),
-    onSuccess: (items) => { setSuiteItems(items); if (items.length === 0) toast('실행할 워크플로가 없습니다.', 'error') },
-    onError: () => toast('스위트 실행에 실패했습니다.', 'error'),
-  })
-
   // 앱 다이얼로그(prompt/confirm 대체)
   const [ask, setAsk] = useState<AskSpec | null>(null)
 
@@ -164,8 +160,10 @@ export function Dashboard() {
   })
 
   // 렌더마다 새 [] 가 만들어져 useMemo 의존성이 매번 갈리는 것 방지
-  const folderList: FolderSummary[] = useMemo(() => folders.data ?? [], [folders.data])
-  const allFlows: FlowSummary[] = useMemo(() => flows.data ?? [], [flows.data])
+  const folderList: FolderSummary[] = useMemo(() => [...(folders.data ?? [])].sort(byName), [folders.data])
+  const allFlows: FlowSummary[] = useMemo(() => [...(flows.data ?? [])].sort(sort === 'recent'
+    ? (a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '') || byName(a, b)
+    : byName), [flows.data, sort])
 
   // ---- 폴더 트리(중첩) ----
   const childFolders = (parentId: string | null) => folderList.filter((f) => (f.parentId ?? null) === parentId)
@@ -177,6 +175,35 @@ export function Dashboard() {
   // URL 의 folder 가 이 워크스페이스에 실재할 때만 폴더 컨텍스트 액션 허용 — ws 전환 직후/뒤로가기로
   // 타 ws 폴더가 sel 에 남아 그 안에 생성·실행하는 교차 배치 방지(백엔드 400 방어와 이중)
   const scopeReady = !scope.loading && (!isFolderId(sel) || (folders.data?.some((f) => f.id === sel) ?? false))
+  const environment = useEnvironment()
+  const bindings = useAgentEnvironmentBindings()
+  const [suiteItems, setSuiteItems] = useState<SuiteRunItem[] | null>(null)
+  const [approval, setApproval] = useState<{ key: string; message: string; resolve: (ok: boolean) => void } | null>(null)
+  const suiteReady = canEdit && scopeReady && bindings.ready && !bindings.error
+  const suiteKey = JSON.stringify([scope.scopeKey, scope.remoteKey, scope.remoteError, suiteReady, sel,
+    environment.origin, environment.activeEnvName(), bindings.bindings, selectMode, [...selectedIds]])
+  const latestSuite = useRef(suiteKey)
+  useLayoutEffect(() => { latestSuite.current = suiteKey; return () => { latestSuite.current = '' } }, [suiteKey])
+  useEffect(() => {
+    if (approval && approval.key !== suiteKey) setApproval(null)
+    return () => { approval?.resolve(false) }
+  }, [approval, suiteKey])
+  const runSuite = useMutation({
+    retry: false, networkMode: 'always',
+    mutationFn: (target: SuiteTarget) => executeSuite(target, {
+      scope, desktop: !!desktop, environment, agentEnvironments: bindings.bindings,
+      isCurrent: () => suiteReady && latestSuite.current === suiteKey,
+      confirmTransfer: message => new Promise(resolve => setApproval({ key: suiteKey, message, resolve })),
+    }),
+    onSuccess: items => {
+      if (!items) return
+      if (!items.length) toast('실행할 워크플로가 없습니다.', 'error')
+      else setSuiteItems(items)
+    },
+    onError: error => toast(error instanceof Error && !('isAxiosError' in error)
+      ? error.message : '일괄 실행을 확인하지 못했습니다. 실행 이력과 연결 상태를 확인하세요.', 'error'),
+  })
+  const suiteDisabled = !suiteReady || runSuite.isPending
   // 브레드크럼 경로(루트→현재). 데이터 오염(사이클)에도 멈추도록 가드.
   const folderPath = useMemo(() => {
     if (!isFolderId(sel)) return [] as FolderSummary[]
@@ -311,9 +338,8 @@ export function Dashboard() {
     else if (!q) list = list.filter((f) => !f.folderId)
     // 이름·설명 + 노드 내용(nodeText: 노드 이름/URL/조건 등)까지 가로질러 검색
     if (q) list = list.filter((f) => matchesCatalog(q, [f.name, f.description, f.nodeText]))
-    list = [...list].sort((a, b) => (sort === 'name' ? a.name.localeCompare(b.name) : (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '')))
     return list
-  }, [allFlows, sel, search, sort])
+  }, [allFlows, sel, search])
   const flowPage = catalog.view.page
   const flowPageSize = catalog.view.size
   const setFlowPage = (page: number) => catalog.update({ page })
@@ -390,7 +416,7 @@ export function Dashboard() {
       {wsRole === 'VIEWER' && <div style={{ padding: '0 12px 6px', fontSize: 12, color: 'var(--fl-text-muted)' }}>읽기전용 — 조회만 가능합니다</div>}
       {adminMe.data?.myStatus === 'PENDING' && (
         <div style={{ margin: '0 10px 6px', padding: '7px 10px', borderRadius: 'var(--fl-radius-sm)', background: 'color-mix(in srgb, var(--fl-waiting) 14%, transparent)', fontSize: 12, color: 'var(--fl-text)', lineHeight: 1.5 }}>
-          가입 승인 대기 중 — 승인되면 팀·AI 를 쓸 수 있어요
+          가입 승인 대기 중입니다. 승인되면 팀을 만들 수 있습니다.
         </div>
       )}
       {/* 홈 = 탐색기 루트: 폴더 타일 + 미분류 워크플로. 여기로 드롭하면 폴더 밖(미분류)으로 꺼낸다. */}
@@ -444,18 +470,21 @@ export function Dashboard() {
             </div>
             <div className="fl-flow-toolbar-actions" style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <div style={seg} role="group" aria-label="정렬">
-                <button onClick={() => setSort('recent')} aria-pressed={sort === 'recent'} style={segBtn(sort === 'recent')}>최근</button>
-                <button onClick={() => setSort('name')} aria-pressed={sort === 'name'} style={segBtn(sort === 'name')}>이름</button>
+                <button onClick={() => setSort('name')} aria-pressed={sort === 'name'} style={segBtn(sort === 'name')}>이름순</button>
+                <button onClick={() => setSort('recent')} aria-pressed={sort === 'recent'} style={segBtn(sort === 'recent')}>최근순</button>
               </div>
               <div className="fl-flow-view-toggle" style={seg} role="group" aria-label="워크플로 보기">
                 <button onClick={() => setLayout('cards')} aria-pressed={layout === 'cards'} style={segBtn(layout === 'cards')}><AppIcon name="workspace" size={15} /> 카드</button>
                 <button onClick={() => setLayout('list')} aria-pressed={layout === 'list'} style={segBtn(layout === 'list')}><AppIcon name="list" size={15} /> 목록</button>
               </div>
               {canEdit && sel !== 'all' && sel !== 'none' && !selectMode && (
-                <button onClick={() => runSuite.mutate({ folderId: sel })} disabled={runSuite.isPending || !scopeReady} title="이 폴더의 워크플로를 한 번에 실행하고 성공/실패를 봅니다" style={selectToggleBtn(false)}>▶ 폴더 실행</button>
+                <button onClick={() => runSuite.mutate({ folderId: sel })} disabled={suiteDisabled} title="이 폴더의 워크플로를 한 번에 실행하고 성공/실패를 봅니다" style={selectToggleBtn(false)}>▶ 폴더 실행</button>
               )}
               {canEdit && (visible.length > 0 || selectMode) && (
                 <button onClick={toggleSelectMode} aria-pressed={selectMode} style={selectToggleBtn(selectMode)}>{selectMode ? '선택 완료' : '☑ 선택'}</button>
+              )}
+              {canEdit && !!bindings.error && (selectMode || isFolderId(sel)) && (
+                <button onClick={() => void bindings.reload()} style={ghostBtn}>환경 연결 다시 확인</button>
               )}
               {canCreateWs && <button onClick={newTeamWs} className="fl-workbench-button"><AppIcon name="plus" size={14} /> 팀 공간</button>}
               <button onClick={() => setWsDialog(true)} aria-label="현재 공간 관리" title="현재 공간 관리" className="fl-workbench-button"><AppIcon name="settings" size={16} /></button>
@@ -487,7 +516,7 @@ export function Dashboard() {
                   <option key={fo.id} value={fo.id}>{'  '.repeat(depth) + (depth > 0 ? '└ ' : '') + fo.name}</option>
                 ))}
               </select>
-              <button onClick={() => runSuite.mutate({ flowIds: [...selectedIds] })} disabled={selectedIds.size === 0 || runSuite.isPending} style={{ ...selectToggleBtn(false), marginLeft: 'auto' }}>▶ 선택 실행 ({selectedIds.size})</button>
+              <button onClick={() => runSuite.mutate({ flowIds: [...selectedIds] })} disabled={selectedIds.size === 0 || suiteDisabled} style={{ ...selectToggleBtn(false), marginLeft: 'auto' }}>▶ 선택 실행 ({selectedIds.size})</button>
               <button onClick={bulkDelete} disabled={selectedIds.size === 0} style={dangerBtn(selectedIds.size === 0)}>선택 삭제 ({selectedIds.size})</button>
             </div>
           )}
@@ -540,7 +569,7 @@ export function Dashboard() {
 
           {/* 즐겨찾기 — 홈에서만, 검색·선택 모드 아닐 때 상단 고정 */}
           {sel === 'all' && !search.trim() && !selectMode && favorites.length > 0 && (() => {
-            const favFlows = favorites.map((id) => allFlows.find((f) => f.id === id)).filter(Boolean) as FlowSummary[]
+            const favFlows = allFlows.filter(f => favorites.includes(f.id))
             if (favFlows.length === 0) return null
             return (
               <div style={{ marginBottom: 22 }}>
@@ -594,6 +623,8 @@ export function Dashboard() {
           )}
         </div>
       {ask && <AskDialog spec={ask} onClose={() => setAsk(null)} />}
+      {approval && <AskDialog spec={{ title: '내 PC 환경을 서버에 보낼까요?', message: approval.message,
+        confirmLabel: '이번만 허용하고 실행', onConfirm: () => approval.resolve(true) }} onClose={() => setApproval(null)} />}
       {suiteItems && <SuiteRunDialog items={suiteItems} onClose={() => setSuiteItems(null)} />}
       {wsDialog && currentWs && (
         <WorkspaceDialog

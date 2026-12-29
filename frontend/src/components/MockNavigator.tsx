@@ -5,6 +5,7 @@ import { useWorkspace } from '../app/WorkspaceContext'
 import { useAuth } from '../auth/AuthContext'
 import { AppIcon } from './AppIcon'
 import { apiErrorMessage } from '../lib/apiError'
+import { byName } from '../lib/catalog'
 import { useCatalogNavigation } from '../lib/useCatalogNavigation'
 import './mock-navigator.css'
 
@@ -25,7 +26,7 @@ export function MockNavigator() {
     <input type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Mock 찾아보기" aria-label="Mock 탐색 검색" />
     {([['local', '내 PC', pc], ['server', '서버', server]] as const).map(([origin, label, query]) => {
       const available = origin === 'local' ? !!desktop : scope.connected
-      const items = (query.data?.servers ?? []).filter(s => s.readable && (!search || `${s.name} ${s.slug}`.toLocaleLowerCase().includes(search.toLocaleLowerCase())))
+      const items = (query.data?.servers ?? []).filter(s => s.readable && (!search || `${s.name} ${s.slug}`.toLocaleLowerCase().includes(search.toLocaleLowerCase()))).sort(byName)
       return <section key={origin} className="fl-mock-explorer-group" aria-label={`${label} Mock 탐색`}>
         <div className="fl-mock-explorer-heading"><AppIcon name={origin === 'local' ? 'monitor' : 'server'} size={13} /><strong>{label}</strong><span>{items.length}</span></div>
         {!available ? <p>{origin === 'local' ? 'PC 앱에서 사용할 수 있습니다.' : '서버에 연결하면 목록이 표시됩니다.'}</p> : query.isError ? <p role="alert">{apiErrorMessage(query.error)} <button onClick={() => void query.refetch()}>다시 확인</button></p> : query.isPending ? <p>목록을 불러오는 중…</p> : !items.length ? <p>{search ? '일치하는 Mock이 없습니다.' : '아직 Mock이 없습니다.'}</p> : <div className="fl-mock-explorer-items">{items.map(s => <button key={s.id} aria-current={scope.current.origin === origin && id === s.id ? 'page' : undefined} title={`${s.name} · ${s.slug}`} onClick={() => { const link = catalog.detail(s.id, { origin, id: s.workspaceId }); navigate(link.to, { state: link.state }) }}><AppIcon name={s.kind === 'TCP' ? 'link' : 'globe'} size={13} /><span>{s.name}</span><i data-enabled={s.enabled} aria-label={s.enabled ? '켜짐' : '꺼짐'} /></button>)}</div>}

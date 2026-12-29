@@ -27,10 +27,12 @@ interface Section {
 // 상위 노드들의 요청/응답 규격을 블록으로 골라 바인딩을 삽입하는 모달 (UI/UX 스펙 §7.3).
 export function BindingPicker({
   sources,
+  environmentLabel,
   onPick,
   onClose,
 }: {
   sources: BindableSource[]
+  environmentLabel?: string
   onPick: (binding: Binding) => void
   onClose: () => void
 }) {
@@ -38,7 +40,7 @@ export function BindingPicker({
   const [group, setGroup] = useState('all')
   // 기본 접힘 — 노드가 많을 때 칩 벽이 한 번에 쏟아지지 않게. 소스가 2개 이하면 바로 펼쳐준다.
   const [openSecs, setOpenSecs] = useState<Set<string>>(() =>
-    sources.length <= 2 ? new Set(sources.map((s) => s.id)) : new Set())
+    new Set(sources.filter(s => sources.length <= 2 || (environmentLabel && s.type === 'env')).map(s => s.id)))
   const [showAll, setShowAll] = useState<Set<string>>(new Set()) // '+N개 더' 로 펼친 섹션
   const listRef = useRef<HTMLDivElement>(null)
   const query = q.trim().toLowerCase()
@@ -49,12 +51,12 @@ export function BindingPicker({
     const out: Entry[] = []
     for (const r of getRecentBindings()) {
       const src = sources.find((s) => s.id === r.sourceId)
-      if (!src) continue
+      if (!src || (environmentLabel && src.type === 'env')) continue
       const it = src.items.find((x) => x.key === r.key && (x.scope ?? null) === (r.scope ?? null))
       if (it) out.push({ it, src })
     }
     return out
-  }, [sources, query, group])
+  }, [sources, query, group, environmentLabel])
 
   const sections = useMemo<Section[]>(() => {
     const list: Section[] = []
@@ -62,12 +64,14 @@ export function BindingPicker({
       list.push({ id: '__recent', label: '최근 사용', icon: '↺', entries: recent, total: recent.length, hiddenCount: 0, collapsible: false, isRecent: true })
     }
     for (const s of sources) {
+      const environment = s.type === 'env' && environmentLabel
+      const label = environment ? `${s.name} · ${environment}` : s.name
       let items = s.items.filter(it => group === 'all' || it.group === group)
       if (query) {
         const candidates = items
         items = candidates.filter((it) => it.key.toLowerCase().includes(query))
         // 키가 안 걸려도 노드 이름이 걸리면 그 노드의 전체 항목을 보여준다(빈 섹션 방지)
-        if (items.length === 0 && s.name.toLowerCase().includes(query)) items = candidates
+        if (items.length === 0 && label.toLowerCase().includes(query)) items = candidates
         if (items.length === 0) continue
       }
       if (group !== 'all' && items.length === 0) continue
@@ -80,14 +84,16 @@ export function BindingPicker({
         hiddenCount = entries.length - TRUNC
         entries = entries.slice(0, TRUNC)
       }
-      list.push({
-        id: s.id, label: s.name, sub: `${typeLabel(s.type)} · #${s.id}`,
+      const section = {
+        id: s.id, label, sub: environment ? undefined : `${typeLabel(s.type)} · #${s.id}`,
         icon: typeIcon(s.type), iconColor: catColor(s.cat),
         entries, total, hiddenCount, collapsible: !query && group === 'all',
-      })
+      }
+      if (environment) list.unshift(section)
+      else list.push(section)
     }
     return list
-  }, [sources, recent, query, openSecs, showAll, group])
+  }, [sources, recent, query, openSecs, showAll, group, environmentLabel])
 
   const pick = (e: Entry) => {
     const b: Binding = { nodeName: e.src.name, cat: e.src.cat, key: e.it.key, sourceId: e.src.id, scope: e.it.scope }
@@ -106,10 +112,11 @@ export function BindingPicker({
     listRef.current?.querySelector('[data-bp-active="1"]')?.scrollIntoView({ block: 'nearest' })
   }, [active, flat])
   const onKey = (e: ReactKeyboardEvent) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return
     if (e.key === 'ArrowDown') { e.preventDefault(); setActive((a) => Math.max(0, Math.min(a + 1, flat.length - 1))) }
     else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((a) => Math.max(a - 1, 0)) }
     else if (e.key === 'Enter') { e.preventDefault(); const sel = flat[active]; if (sel) pick(sel) }
-    else if (e.key === 'Escape' && q) { e.stopPropagation(); setQ('') } // Esc 1회=검색어 지움, 2회=닫기
+    else if (e.key === 'Escape' && q) { e.preventDefault(); e.stopPropagation(); setQ('') } // Esc 1회=검색어 지움, 2회=닫기
   }
   const toggleCollapse = (id: string) => setOpenSecs((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n })
   // 모두 펼치기 ⇄ 모두 접기 — 하나라도 접혀 있으면 전체 펼침
@@ -132,10 +139,11 @@ export function BindingPicker({
 
   let gi = -1
   return (
-    <Modal onClose={onClose} ariaLabel="데이터 삽입" width={760} maxHeight="80vh">
-        <header style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '14px 16px', borderBottom: '1px solid var(--fl-border)' }}>
+    <Modal onClose={onClose} ariaLabel="데이터 삽입" width={760} maxHeight="80vh"
+      onKeyDown={e => { if (e.key !== 'Escape') e.stopPropagation() }}>
+        <header style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10, padding: '14px 16px', borderBottom: '1px solid var(--fl-border)' }}>
           <strong style={{ fontFamily: 'var(--fl-font-head)', fontSize: 16 }}>데이터 삽입</strong>
-          <input type="search" aria-label="바인딩 키 또는 노드 검색" autoFocus value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={onKey} placeholder="키·노드 검색… (↑↓ 이동, Enter 삽입)" style={{ ...search, minWidth: 0 }} />
+          <input type="search" aria-label="바인딩 키 또는 노드 검색" autoFocus value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={onKey} placeholder="변수·키·노드 검색" style={{ ...search, flexBasis: 160, minWidth: 0 }} />
           {!query && group === 'all' && sources.length > 0 && (
             <button onClick={toggleAll} title={anyCollapsed ? '모든 섹션 펼치기' : '모든 섹션 접기'}
               style={{ flexShrink: 0, padding: '5px 9px', border: '1px solid var(--fl-border)', borderRadius: 'var(--fl-radius-sm)', background: 'var(--fl-surface)', color: 'var(--fl-text-muted)', fontSize: 12, whiteSpace: 'nowrap' }}>
@@ -149,7 +157,11 @@ export function BindingPicker({
           <select aria-label="바인딩 항목 종류" value={group} onChange={e => setGroup(e.target.value)} style={{ ...search, flex: '0 1 150px' }}>
             <option value="all">모든 항목</option><option value="response">응답·출력</option><option value="request">요청 값</option>
           </select>
-          <span role="status" style={{ fontSize: 12, color: 'var(--fl-text-muted)' }}>{sections.filter(s => !s.isRecent).reduce((n, s) => n + s.total, 0)}개 항목 · {sections.filter(s => !s.isRecent).length}개 소스</span>
+          <span role="status" style={{ fontSize: 12, color: 'var(--fl-text-muted)' }}>{sections.filter(s => !s.isRecent).reduce((n, s) => n + s.total, 0)}개 항목 · {sections.filter(s => !s.isRecent).length}개 소스
+            {flat[active] && <span style={{ position: 'absolute', clipPath: 'inset(50%)', width: 1, height: 1, overflow: 'hidden' }}>
+              {flat[active].src.name} · {flat[active].it.key}
+            </span>}
+          </span>
         </div>
 
         <div ref={listRef} style={{ overflowY: 'auto', padding: 8, flex: 1 }}>
@@ -199,7 +211,7 @@ export function BindingPicker({
                     <span style={{ fontSize: 11, fontWeight: 700, flexShrink: 0, color: isResp ? 'var(--fl-ok)' : 'var(--fl-running)' }}>
                       {e.it.tag ?? (isResp ? '응답' : '요청')}
                     </span>
-                    <span style={{ fontFamily: 'var(--fl-font-mono)', fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 180 }}>{hi(e.it.key)}</span>
+                    <span style={{ fontFamily: 'var(--fl-font-mono)', fontSize: 12, minWidth: 0, overflowWrap: 'anywhere', whiteSpace: 'normal', textAlign: 'left' }}>{hi(e.it.key)}</span>
                     {e.it.type && <span style={typeBadge}>{e.it.type}</span>}
                     {sec.isRecent && <span style={{ ...typeBadge, maxWidth: 90, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{e.src.name}</span>}
                   </button>

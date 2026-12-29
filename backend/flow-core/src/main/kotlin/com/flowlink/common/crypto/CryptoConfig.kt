@@ -11,7 +11,7 @@ import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 
 /**
- * 앱 저장 암호화([CryptoProvider]) 단일 빈 — 시크릿·재개 스냅샷·어시스턴트 토큰이 공유한다.
+ * 앱 저장 암호화([CryptoProvider]) 단일 빈 — 시크릿·재개 스냅샷이 공유한다.
  *
  * - transit 미사용(기본): [StateCrypto](고정키 AES-GCM) — 사내망 전제.
  * - `flowlink.vault.transit.enabled=true`: 쓰기는 Vault Transit(KEK — 키가 Vault 밖으로 안 나옴),

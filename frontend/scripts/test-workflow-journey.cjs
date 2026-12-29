@@ -22,7 +22,11 @@ function journeyFixture() {
   const store = { flowId: 'flow', dirty: true, nodes: [], setWaitingNode() {} }
   let graph = { name: 'A', nodes: [], edges: [] }, execution, running, runError
   const writes = [], starts = [], errors = [], pendingSaveRef = { current: null }, savedVersionRef = { current: { flowId: 'flow', version: 1 } }, stopRef = { current: null }
+  let nodeTest = { key: 'before full run' }
+  const runContext = { current: { environment: {}, remoteKey: 'test:alice' } }
   const context = {
+    runContext,
+    setNodeTest: value => { nodeTest = value },
     structuredClone, AbortController, flowId: 'flow', canEdit: true, isCurrentEditor: () => store.flowId === 'flow',
     scope: { current: { origin: 'local' }, resourceIdentity: { serverUrl: 'https://company.test', login: 'alice' } },
     getGraph: () => graph, useEditorStore: { getState: () => store }, pendingSaveRef, savedVersionRef, stopRef,
@@ -38,12 +42,28 @@ function journeyFixture() {
   context.save = { mutateAsync: async () => { try { const saved = await save.mutationFn(); save.onSuccess(saved); return saved } catch (error) { save.onError(error); throw error } } }
   const run = expression(declaration('executeRun').initializer, context)
   return {
-    run, save: context.save, writes, starts, errors, store, pendingSaveRef, stopRef, savedVersionRef,
+    run, runContext, save: context.save, writes, starts, errors, store, pendingSaveRef, stopRef, savedVersionRef,
     edit(name) { graph = { ...graph, name }; store.dirty = true },
-    get execution() { return execution }, get running() { return running }, get runError() { return runError },
+    get nodeTest() { return nodeTest }, get execution() { return execution }, get running() { return running }, get runError() { return runError },
   }
 }
 async function saveAndRun() {
+  const page = journeyFixture()
+  page.store.dirty = false
+  const input = { orderId: 'PAY-1048', amount: 32000 }
+  await page.run(undefined, undefined, {}, input)
+  assert.deepEqual(page.starts[0].body.input, input, 'running from the page uses exactly the submitted typed form')
+  assert.equal(page.writes.length, 0, 'switching to a saved page and running should not create a version')
+
+  const moved = journeyFixture()
+  const moving = moved.run()
+  await settle()
+  moved.runContext.current = { ...moved.runContext.current, remoteKey: 'test:bob' }
+  moved.writes[0].resolve({versionNo:2})
+  await moving
+  assert.equal(moved.starts.length, 0, 'a changed server login must invalidate preparation before submitting')
+  assert.match(moved.runError.message, /계정이나 실행 환경/)
+
   const f = journeyFixture()
   const first = f.save.mutateAsync(), duplicate = f.save.mutateAsync()
   assert.equal(f.writes.length, 1, 'rapid save calls share one version request')
@@ -68,6 +88,7 @@ async function saveAndRun() {
   assert.equal(JSON.stringify(f.starts[0].body.env), '{}', 'empty PC environment snapshot is explicit and cannot inherit server values')
   assert.equal(f.store.dirty, false)
   assert.equal(f.execution.status, 'SUCCEEDED')
+  assert.equal(f.nodeTest, null, 'full run supersedes stale single-node response fields')
   assert.equal(f.running, false)
   assert.equal(f.pendingSaveRef.current, null)
 }
@@ -172,9 +193,10 @@ async function resultsAndRecovery() {
   const retryExpression = panel.attributes.properties.find(node => ts.isJsxAttribute(node) && node.name.getText(editor) === 'onRetry').initializer.expression
   const retry = () => {}
   for (const [phase, status, allowed] of [['preparing', null, true], ['tracking', null, false], ['tracking', 'WAITING', false], [null, 'FAILED', true]]) {
-    const value = expression(retryExpression, { canEdit: true, running: false, runError: phase ? { phase } : null, execution: status ? { status } : null, onRun: retry })
+    const value = expression(retryExpression, { showingPage: false, canEdit: true, running: false, runError: phase ? { phase } : null, execution: status ? { status } : null, onRun: retry })
     assert.equal(value === retry, allowed, `${phase}/${status} retry policy`)
   }
+  assert.equal(expression(retryExpression, { showingPage: true }), undefined, 'page retries go through the visible form, never through saved workflow inputs')
   const canvasSource = src('canvas/FlowCanvas.tsx')
   const canvas = ts.createSourceFile('FlowCanvas.tsx', canvasSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
   const testSettings = find(canvas, node => ts.isJsxElement(node) && node.getText(canvas).includes('이 노드 테스트 설정') && node.openingElement.tagName.getText(canvas) === 'button')
@@ -223,10 +245,11 @@ async function historyOutputs() {
 function environmentFreeze() {
   let disabled = false, selected = []
   const localStore = { active: '개발', envs: { 개발: { url: 'local' } } }, serverStore = { active: '운영', envs: { 운영: { url: 'server' } } }
-  const local = { setActiveEnv: name => selected.push(['local', name]) }, server = { setActiveEnv: name => selected.push(['server', name]) }
+  const local = { setActiveEnv: name => selected.push(['local', name]) }, server = { refreshEnvStore: async () => {}, setActiveEnv: name => selected.push(['server', name]) }
   Object.assign(modules, {
     'react-router-dom': { Link: 'link', useLocation: () => ({ search: '?space=local%3Apc' }) }, 'react-dom': { createPortal: node => node },
     '../lib/environments': { useEnvironmentSource: () => ({ origin: 'local', setOrigin: origin => selected.push(['source', origin]) }), useEnvironment: origin => origin === 'server' ? server : local, useEnvStore: origin => origin === 'server' ? serverStore : localStore, useEnvironmentLoadStatus: () => 'ready' },
+    '../auth/desktop': { isDesktop: () => true }, './SettingsDialog': { SettingsDialog: 'settings' },
     './EnvManagerDialog': { EnvManagerDialog: 'env-manager' }, './useAnchoredPopover': { useAnchoredPopover: () => ({ ready: false, popupRef: { current: null }, style: {} }) },
     './AppIcon': { AppIcon: 'icon' }, '../app/WorkspaceContext': { useWorkspace: () => ({ current: { origin: 'local' }, connected: true }) }, '../auth/AuthContext': { useAuth: () => ({ desktop: {} }) }, '../lib/frontendMock': { FRONTEND_MOCK: true },
   })

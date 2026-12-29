@@ -159,6 +159,9 @@ class DesktopConnection(private val session: DesktopSession, private val mapper:
         val decoded = java.net.URLDecoder.decode(suffix, Charsets.UTF_8)
         if (!suffix.startsWith('/') || decoded.contains("..") || decoded.contains('\\') || decoded.contains("//")) throw BadRequestException("허용되지 않은 원격 경로입니다.")
         val routedPath = decoded.split('/').joinToString("/") { it.substringBefore(';') }
+        // 구버전 서버에 연결해도 폐기된 개인 대화·계정 연결 요청을 전달하지 않는다.
+        if (routedPath == "/assistant" || routedPath.startsWith("/assistant/"))
+            return ResponseEntity.notFound().build()
         if (routedPath.startsWith("/agent/resources") || routedPath.startsWith("/agent/central-protocols") || routedPath.startsWith("/agent/central-codecs") || routedPath.startsWith("/agent/central-transforms"))
             throw BadRequestException("이 자원 API는 PC 실행기에서만 사용할 수 있습니다.")
         val path = "/api/v1$suffix" + (req.queryString?.let { "?$it" } ?: "")

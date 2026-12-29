@@ -136,7 +136,7 @@ data class MockSpec(
         fun whenOrEmpty(): List<MockCond> = `when` ?: emptyList()
     }
 
-    /** 예상 요청 정의 — 어떤 요청이 올지 미리 적어 두는 것(요청 기록에서 자동 채움). 실행 의미 없음(편집기·테스트·AI 컨텍스트). */
+    /** 예상 요청 정의 — 어떤 요청이 올지 미리 적어 두는 것(요청 기록에서 자동 채움). 실행 의미 없음(편집기·테스트). */
     @JsonIgnoreProperties(ignoreUnknown = true)
     data class MockExpect(
         val body: List<MockExpectField>? = null,

@@ -3,3 +3,8 @@
 flowlink:
   auth:
     mock-login: true
+# 같은 PC에서 여러 조회가 겹쳐도 JDK 21의 직렬화 잠금 때문에 앱 전체가 대기하지 않도록 한다.
+spring:
+  threads:
+    virtual:
+      enabled: false

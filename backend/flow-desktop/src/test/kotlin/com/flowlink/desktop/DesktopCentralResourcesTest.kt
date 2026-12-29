@@ -21,6 +21,7 @@ class DesktopCentralResourcesTest {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val calls = mutableListOf<com.fasterxml.jackson.databind.JsonNode>()
         server.createContext("/api/v1/") { exchange ->
+            var status = 200
             val result = when (exchange.requestURI.path) {
                 "/api/v1/distribution" -> "{}"
                 "/api/v1/auth/github/device/start" -> """{"sessionId":"mock-login"}"""
@@ -29,12 +30,17 @@ class DesktopCentralResourcesTest {
                     assertThat(exchange.requestHeaders.getFirst("Authorization")).isEqualTo("Bearer private-token")
                     assertThat(exchange.requestHeaders.getFirst("X-FlowLink-Device")).isNotBlank()
                     val body = mapper.readTree(exchange.requestBody); calls.add(body)
-                    if (body.path("variables").asBoolean()) """{"vars":{"base":"central"},"secrets":{}}"""
+                    if (body.path("environment").asText() == "removed") {
+                        status = 400
+                        """{"message":"private-server-marker"}"""
+                    } else if (body.path("environment").asText() == "broken") {
+                        """{"vars":{"key":null}}"""
+                    } else if (body.path("variables").asBoolean()) """{"vars":{"base":"central"},"secrets":{}}"""
                     else """{"vars":{},"secrets":{"selected":"private-value"}}"""
                 }
                 else -> error("Unexpected central resource request")
             }.toByteArray()
-            exchange.sendResponseHeaders(200, result.size.toLong()); exchange.responseBody.use { it.write(result) }
+            exchange.sendResponseHeaders(status, result.size.toLong()); exchange.responseBody.use { it.write(result) }
         }
         server.start()
         try {
@@ -53,9 +59,13 @@ class DesktopCentralResourcesTest {
                     assertThrows<BadRequestException> { connection.forward(MockHttpServletRequest("POST", "/api/v1/remote$path")) }
                 }
                 assertThrows<BadRequestException> { bridge.environment("dev", identity.copy(login = "other")) }
+                val missing = assertThrows<BadRequestException> { bridge.environment("removed", identity) }
+                assertThat(missing.message).contains("환경을 다시 선택").doesNotContain("private-server-marker")
+                val broken = assertThrows<org.springframework.web.server.ResponseStatusException> { bridge.environment("broken", identity) }
+                assertThat(broken.statusCode.value()).isEqualTo(502)
                 connection.logout()
                 assertThrows<BadRequestException> { bridge.environment("dev", identity) }
-                assertThat(calls).hasSize(2)
+                assertThat(calls).hasSize(4)
             }
         } finally { server.stop(0) }
     }

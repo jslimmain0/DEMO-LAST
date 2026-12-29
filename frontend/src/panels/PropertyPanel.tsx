@@ -1,15 +1,17 @@
 import { useApi, useWorkspace } from '../app/WorkspaceContext'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { isAxiosError } from 'axios'
-import type { CSSProperties, ReactNode } from 'react'
+import type { CSSProperties, Dispatch, ReactNode, SetStateAction } from 'react'
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
 
 import { usePermissions } from '../auth/AuthContext'
 import { toast } from '../components/toast'
 import { TransformPicker } from '../components/TransformPicker'
-import type { Binding, BodyType, GraphNode, HttpMethod, NodeField, NodeOutput, NodeVar, ProtocolPreview, RespType, SingleNodeRunResult, WaitField as WaitFieldT } from '../api/types'
+import type { Binding, BodyType, ExecutionDetail, GraphNode, HttpMethod, NodeField, NodeOutput, NodeVar, ProtocolPreview, RespType, SingleNodeRunResult, WaitField as WaitFieldT } from '../api/types'
 import { BigTextEditor, ExpandCorner } from '../components/BigTextEditor'
 import { JsonTree } from '../components/JsonTree'
+import { ResponseMapping } from './ResponseMapping'
+import { requestChanged } from '../lib/responseMapping'
 // 워크벤치(전체화면 모달)의 인라인 코드 편집기 — 열 때만 로드(BigTextEditor 와 같은 청크)
 const CodeEditorLazy = lazy(() => import('../components/CodeEditor'))
 import { CopyIcon, DataInsertIcon } from '../components/icons'
@@ -35,7 +37,7 @@ import { useEditorStore } from '../store/editorStore'
 import { KeyValueEditor } from './KeyValueEditor'
 import { TcpRequestPanel, TcpResponsePanel } from './TcpNodePanel'
 import { TransformPreview } from './TransformPreview'
-import { AgentSettings, isBrowserRequest, usesOwnerResources, useNodeResources } from '../components/AgentSettings'
+import { AgentSettings, isBrowserRequest, useNodeResources } from '../components/AgentSettings'
 import { PluginResourceNotice } from '../components/PluginResources'
 import { useTransformCatalog } from '../lib/useTransformCatalog'
 import { useAgentEnvironmentBindings } from '../lib/useAgentEnvironmentBindings'
@@ -108,17 +110,15 @@ function respTypeLabel(rt: RespType): string {
   if (rt === 'urlencoded') return 'urlencoded / form (a=1&b=2)'
   return rt
 }
-function respOutputLabel(rt: RespType | undefined): string {
-  if (rt === 'xml') return '응답 요소 (XML) — 하위 노드가 바인딩할 항목'
-  if (rt === 'urlencoded' || rt === 'form') return '응답 필드 (urlencoded 키) — 하위 노드가 바인딩할 항목'
-  if (rt === 'query') return '응답 필드 (쿼리 파라미터) — 하위 노드가 바인딩할 항목'
-  return '예상 응답 필드 (JSON 키) — 하위 노드가 바인딩할 항목'
-}
+export type NodeTest = { key: string; context: string; source: GraphNode | null; result: SingleNodeRunResult | null }
 
-export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseModal, onCollapse }: {
+export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseModal, onCollapse, execution, nodeTest, setNodeTest }: {
+  execution: ExecutionDetail | null
+  nodeTest: NodeTest | null
+  setNodeTest: Dispatch<SetStateAction<NodeTest | null>>
   width?: number | string; modal?: boolean; onExpand?: () => void; onCloseModal?: () => void; onCollapse?: () => void
 }) {
- const { prepareForRun, activeEnvVars, activeEnvName, activeEnvSource } = useEnvironment()
+  const { activeEnvSource } = useEnvironment()
   const { activeInputVars } = useRunInputActions()
 
   const { runsApi, flowsApi } = useApi()
@@ -148,16 +148,14 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
   const [respView, setRespView] = useState<'tree' | 'raw'>('tree') // 워크벤치 응답 보기(트리=경로 토큰 클릭)
   const [showSentReq, setShowSentReq] = useState(false) // 실제 전송 요청(토큰 치환·마스킹) 펼침
   const [bodyConvNote, setBodyConvNote] = useState<string | null>(null) // 필드↔Raw 변환 안내
-  const [single, setSingle] = useState<SingleNodeRunResult | null>(null) // 이 노드만 실행 결과
-  const [singleRunning, setSingleRunning] = useState(false)
+  const targetKey = JSON.stringify([scopeKey, scope.remoteKey, flowId, selectedId])
+  const test = nodeTest?.key === targetKey ? nodeTest : null
+  const single = test?.result
+  const singleRunning = !!test && !single
   const singleBusy = useRef<string | null>(null)
-  const singleSource = useRef<GraphNode | null>(null)
-  const singleTarget = useRef({ flowId, selectedId })
-  singleTarget.current = { flowId, selectedId }
+  const latestRunKey = ['lastNodeRun', scopeKey, scope.remoteKey, flowId]
   const singleMounted = useRef(true)
   useEffect(() => { singleMounted.current = true; return () => { singleMounted.current = false } }, [])
-  const [tcpPrev, setTcpPrev] = useState<ProtocolPreview | null>(null) // TCP 전문 미리보기 결과
-  const [tcpPrevErr, setTcpPrevErr] = useState<string | null>(null)
   const [advOpen, setAdvOpen] = useState(false) // HTTP 고급(문자셋) 접기
   const [curlText, setCurlText] = useState<string | null>(null) // cURL 붙여넣기 입력창(열림=문자열)
   const [secOverride, setSecOverride] = useState<Record<string, boolean>>({}) // HTTP 요청 섹션 접기 오버라이드
@@ -174,15 +172,14 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
   const removeEdge = (edgeId: string) => { if (canEdit) removeEdgeData(edgeId) }
   const duplicateSelection = () => { if (canEdit) duplicateNodeSelection() }
 
-  // 다른 노드 선택 시 단일 실행 결과 + HTTP 임시 UI 상태 초기화(다른 노드로 새어가지 않게)
+  // 다른 노드 선택 시 패널의 임시 UI 상태 초기화
   useEffect(() => {
-    setSingle(null); setSingleRunning(false)
+    setRespView('tree'); setShowSentReq(false)
     setCurlText(null); setSecOverride({}); setPreviewOpen(false); setAdvOpen(false)
     const selected = useEditorStore.getState().nodes.find(item => item.id === selectedId)
     const data = selected ? asGraphNode(selected.data) : null
     setRequestPart(data?.type === 'http' && !['GET', 'HEAD'].includes(data.method ?? 'GET') ? 'body' : 'query')
-    setTcpPrev(null); setTcpPrevErr(null)
-  }, [selectedId])
+  }, [targetKey, selectedId])
 
   // 단일 실행용 상류 값 입력 — {{ 키@노드 }} 를 쓰는 노드를 흐름 없이 테스트할 때 직접 넣는 값.
   // 플로우·노드별 localStorage 지속(도킹/모달 두 패널 인스턴스가 공유).
@@ -199,103 +196,129 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
     return n
   })
 
-  // 이 노드만 실행 — 즉석 실행. 활성 환경(env)·시크릿은 전달되고, 상류 노드 값은 아래 입력폼(upstream)으로 넣는다.
-  const runSingle = async () => {
-    if (!flowId || !selectedId || !canEdit) return
-    const targetKey = `${flowId}:${selectedId}`
-    if (singleBusy.current === targetKey) return
-    singleBusy.current = targetKey
-    let tested: GraphNode | null = null
-    const stillSelected = () => singleMounted.current && singleTarget.current.flowId === flowId && singleTarget.current.selectedId === selectedId && useEditorStore.getState().flowId === flowId
-    const showResult = (result: SingleNodeRunResult) => { if (stillSelected()) { singleSource.current = tested; setSingle(result) } }
-    setSingle(null)
-    setSingleRunning(true)
-    try {
-    await prepareForRun()
-    const agentEnvironments = await agentBindings.save()
-    if (node && !usesOwnerResources(node) && resolveAgentEnvironment(node, resources.agent, resources.workspaceId, scope.current, activeEnvName(), agentEnvironments).name === undefined) throw new Error('실행 계획에서 이 실행 위치의 환경을 먼저 선택하세요.')
+  // 바인딩·미리보기·단일 실행은 모두 같은 출처와 이름을 쓴다. 빈 이름도 명시적인 공통 환경일 수 있다.
+  const envStore = useEnvStore()
+  const workflowSource = activeEnvSource() ?? current.origin
+  const selected = node && resolveAgentEnvironment(node, resources.agent, resources.workspaceId, current, envStore.active, agentBindings.bindings)
+  const agentEnvName = selected?.name ?? ''
+  const source = node ? agentEnvironmentSource(node, resources.agent, resources.workspaceId, workflowSource, agentBindings.bindings) : workflowSource
+  const sourceStore = useEnvStore(source)
+  const { prepareForRun } = useEnvironment(source)
+  const variables = agentEnvName && Object.hasOwn(sourceStore.envs, agentEnvName) ? sourceStore.envs[agentEnvName] : undefined
+  const agentEnvVars = variables ?? {}
+  const runInput = useRunInput()
+  const environmentContext = JSON.stringify([scope.resourceIdentity, resources.agent, resources.workspaceId, source, selected, variables])
+  const requestContext = useMemo(() => ({ targetKey, environmentContext, node, canEdit }), [targetKey, environmentContext, node, canEdit])
+  const latestRequest = useRef(requestContext)
+  latestRequest.current = requestContext
+  const stillSelected = () => singleMounted.current && latestRequest.current === requestContext
+  const testContext = (input: Record<string, string>) => JSON.stringify([environmentContext, input, upVals])
+  const previewBusy = useRef<typeof requestContext | null>(null)
+  const [preview, setPreview] = useState<{ request: typeof requestContext; result?: ProtocolPreview; error?: string } | null>(null)
+  const tcpPreview = preview?.request === requestContext ? preview : null
+
+  // 단일 실행은 흐름 소유 공간을 경유하고, TCP 미리보기는 실행 위치로 바로 간다.
+  const allowTransfer = (action: '테스트' | '미리보기') => {
+    const toServer = resources.agent === 'server' || (action === '테스트' && current.origin === 'server')
+    if (!toServer || source !== 'local' || !agentEnvName) return true
+    return window.confirm(`이번 ${action}에 내 PC ‘${agentEnvName}’ 환경의 모든 변수를 서버로 보낼까요?\n${scope.resourceIdentity?.serverUrl ?? current.name}`)
+  }
+  const prepareNode = async () => {
+    await prepareForRun(agentEnvName)
     if (!stillSelected()) return
-    const env = activeEnvVars()
-    // 이 노드가 참조하는 상류 토큰에 사용자가 넣은 값 → {소스노드: {키: 값}} (bare 토큰은 __prev)
-    const rf = nodes.find((x) => x.id === selectedId)
-    const upstream: Record<string, Record<string, unknown>> = {}
-    if (rf) {
-      for (const t of detectUpstreamTokens(asGraphNode(rf.data))) {
+    const agentEnvironments = await agentBindings.save()
+    if (!stillSelected()) return
+    if (node) {
+      const saved = resolveAgentEnvironment(node, resources.agent, resources.workspaceId, current, envStore.active, agentEnvironments)
+      if (saved.name !== agentEnvName || saved.source !== selected?.source) throw new Error('환경 연결이 변경되었습니다. 다시 시도하세요.')
+    }
+    if (source === 'local' && agentEnvName && !variables) throw new Error('내 PC 환경을 확인한 후 다시 시도하세요.')
+    return {
+      agentEnvironments,
+      envName: agentEnvName,
+      envSource: source,
+      resourceWorkspaceId: 'public' as const,
+      resourceIdentity: scope.resourceIdentity,
+      ...(source === 'local' ? { env: Object.fromEntries(Object.entries(agentEnvVars).filter(([key]) => key.trim())) } : {}),
+    }
+  }
+
+  const runSingle = async () => {
+    if (!flowId || !selectedId || !node || !canEdit) return
+    if (singleRunning || singleBusy.current === targetKey || !allowTransfer('테스트')) return
+    singleBusy.current = targetKey
+    const pending: NodeTest = { key: targetKey, context: testContext(runInput), result: null, source: null }
+    setNodeTest(pending)
+    let context = pending.context
+    const showResult = (result: SingleNodeRunResult) => {
+      const completed = { key: targetKey, context, source: node, result }
+      setNodeTest(prev => prev === pending ? completed : prev)
+      if (result.executionId) void queryClient.invalidateQueries({ queryKey: latestRunKey, refetchType: 'none' })
+    }
+    if (node.type === 'http') setSecOverride(prev => ({ ...prev, resp: true }))
+    try {
+      const environment = await prepareNode()
+      if (!environment || !stillSelected()) return
+      const upstream: Record<string, Record<string, unknown>> = {}
+      for (const t of detectUpstreamTokens(node)) {
         const raw = upVals[`${t.sourceId ?? ''}|${t.key}`]
         if (raw == null || raw.trim() === '') continue
         const src = t.sourceId ?? '__prev'
         ;(upstream[src] ??= {})[t.key] = coerceUpstreamInput(raw)
       }
-    }
-    const input = activeInputVars()
-    const body = {
-      agentEnvironments,
-      envName: activeEnvName(),
-      envSource: activeEnvSource() ?? scope.current.origin,
-      resourceWorkspaceId: 'public' as const,
-      resourceIdentity: scope.resourceIdentity,
-      env,
-      ...(Object.keys(input).length ? { input } : {}),
-      ...(Object.keys(upstream).length ? { upstream } : {}),
-    }
+      const input = activeInputVars()
+      context = testContext(input)
+      const body = {
+        ...environment,
+        ...(Object.keys(input).length ? { input } : {}),
+        ...(Object.keys(upstream).length ? { upstream } : {}),
+      }
       const store = useEditorStore.getState()
-      const targetNode = store.nodes.find(item => item.id === selectedId)
-      tested = targetNode ? asGraphNode(targetNode.data) : null
       if (store.dirty) {
         const graph = store.getGraph()
         const version = await flowsApi.saveVersion(flowId, { graph })
         if (!stillSelected()) return
         if (JSON.stringify(useEditorStore.getState().getGraph()) !== JSON.stringify(graph)) throw new Error('실행 준비 중 워크플로가 변경되었습니다. 이 노드의 설정을 다시 확인하세요.')
-        if (useEditorStore.getState().flowId === flowId && JSON.stringify(useEditorStore.getState().getGraph()) === JSON.stringify(graph)) store.markSaved()
+        if (useEditorStore.getState().flowId === flowId) store.markSaved()
         presence.sendSaved()
         void queryClient.invalidateQueries({ queryKey: ['flows'] })
         showResult(await runsApi.runNode(flowId, selectedId, { ...body, versionNo: version.versionNo }))
       } else showResult(await runsApi.runNode(flowId, selectedId, body))
     }
     catch (e) { showResult({ ok: false, httpStatus: null, output: null, requestText: null, responseText: isAxiosError(e) ? e.response?.data?.message ?? e.message : e instanceof Error ? e.message : String(e) }) }
-    finally { if (singleBusy.current === targetKey) singleBusy.current = null; if (stillSelected()) setSingleRunning(false) }
+    finally {
+      if (singleBusy.current === targetKey) singleBusy.current = null
+      setNodeTest(prev => prev === pending ? null : prev)
+    }
   }
 
   // TCP 전문 미리보기 — 편집 중 노드를 실어 조립 바이트/오프셋/오버플로를 받아온다(전송·저장 없음).
   const runTcpPreview = async () => {
-    if (!flowId || !selectedId) return
-    const n = nodes.find((x) => x.id === selectedId)
-    if (!n) return
-    setTcpPrevErr(null)
+    if (!flowId || !selectedId || !node || previewBusy.current === requestContext || !allowTransfer('미리보기')) return
+    previewBusy.current = requestContext
+    setPreview(null)
     try {
-      await prepareForRun()
-      const mapping = await agentBindings.save()
-      const selected = resolveAgentEnvironment(asGraphNode(n.data), resources.agent, resources.workspaceId, scope.current, activeEnvName(), mapping)
-      if (selected.name === undefined) throw new Error('실행 계획에서 이 실행 위치의 환경을 먼저 선택하세요.')
-      const target = asGraphNode(n.data)
-      const source = agentEnvironmentSource(target, resources.agent, resources.workspaceId, activeEnvSource() ?? scope.current.origin, mapping)
-      const env = source === 'local' ? selected.name ? localEnvStore.envs[selected.name] : {} : undefined
-      setTcpPrev(await resources.api.runsApi.agentTcpPreview(target, selected.name, source, env, scope.resourceIdentity))
+      const environment = await prepareNode()
+      if (!environment || !stillSelected()) return
+      const result = await resources.api.runsApi.agentTcpPreview(node, environment.envName, environment.envSource, environment.env, environment.resourceIdentity)
+      if (stillSelected()) setPreview({ request: requestContext, result })
     }
-    catch (e) { setTcpPrev(null); setTcpPrevErr(e instanceof Error ? e.message : String(e)) }
+    catch (e) { if (stillSelected()) setPreview({ request: requestContext, error: e instanceof Error ? e.message : String(e) }) }
+    finally { if (previewBusy.current === requestContext) previewBusy.current = null }
   }
 
-  // 조상 소스 + 그래프 내 wait 노드 수신 URL(앞 노드에서 returnUrl/notiUrl 에 꽂는 표준 패턴)
-  // envStore 를 구독해 활성 환경 변수 변경(스위처/관리 다이얼로그)이 즉시 바인딩 피커에 반영되게 한다.
-  const envStore = useEnvStore()
-  const localEnvStore = useEnvStore('local')
-  const serverEnvStore = useEnvStore('server')
-  const agentEnvName = node ? usesOwnerResources(node) ? envStore.active : resolveAgentEnvironment(node, resources.agent, resources.workspaceId, scope.current, envStore.active, agentBindings.bindings).name : envStore.active
-  const source = node ? agentEnvironmentSource(node, resources.agent, resources.workspaceId, activeEnvSource() ?? scope.current.origin, agentBindings.bindings) : activeEnvSource() ?? scope.current.origin
-  const sourceStore = source === 'local' ? localEnvStore : serverEnvStore
-  const agentEnvVars = agentEnvName ? sourceStore.envs[agentEnvName] ?? {} : {}
-  const runInput = useRunInput()
-  // 워크벤치(모달)에서 지난 전체 실행의 이 노드 기록을 미리 보여준다 — 임시 단일 실행과 실제 그래프 실행의 단절 해소
+  // 현재 편집기의 실행 결과를 우선한다. 새로 연 흐름은 지난 기록 한 건을 패널끼리 공유한다.
+  const activeRun = execution?.flowId === flowId ? execution : null
   const lastRunQ = useQuery({
-    queryKey: ['lastNodeRun', flowId, selectedId],
-    enabled: !!modal && !!flowId && !!selectedId,
+    queryKey: latestRunKey,
+    enabled: !!flowId && !!selectedId && !activeRun && !test && (modal || node?.type === 'http' || node?.type === 'wait'),
     staleTime: 15_000,
+    retry: false,
     queryFn: async () => {
-      const runs = await runsApi.listForFlow(flowId!, 1)
-      if (!runs.length) return null
-      const d = await runsApi.get(runs[0].id)
-      const ne = d.nodes.find((n) => n.nodeId === selectedId)
-      return ne ? { ne, startedAt: d.startedAt } : null
+      const [latest] = await runsApi.listForFlow(flowId!, 1)
+      if (!latest) return null
+      const detail = await runsApi.get(latest.id)
+      return detail.flowId === flowId ? detail : null
     },
   })
 
@@ -311,7 +334,6 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
     }
     return Array.from(seen)
   }, [secretsQ.data, agentEnvName, source])
-  // env/input 을 시그니처로 참조 — bindableSources 가 activeEnvVars/activeInputVars 를 명령형으로 읽으므로,
   // 변경 시 재계산되도록 memo 입력에 포함(린트가 '미사용'으로 오인하지 않게 실제 값으로 참조).
   const envSig = JSON.stringify(agentEnvVars) + '|' + JSON.stringify(runInput) + '|' + secretNames.join(',')
   const sources: BindableSource[] = useMemo(
@@ -518,29 +540,6 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
   const secIsOpen = (key: string): boolean => !modal && ['query', 'headers', 'body'].includes(key) ? true : secOverride[key] ?? (modal ? true : secDefault(key))
   const toggleSec = (key: string) => setSecOverride((p) => ({ ...p, [key]: !secIsOpen(key) }))
 
-  // 단일 실행 응답에서 출력 키 자동 채우기
-  const inferOut = (v: unknown): string => v === null ? 'string' : Array.isArray(v) ? 'array' : typeof v === 'number' ? 'number' : typeof v === 'boolean' ? 'boolean' : typeof v === 'object' ? 'object' : 'string'
-  const populateOutputs = () => {
-    const out = single?.output
-    if (!out || typeof out !== 'object' || Array.isArray(out)) return
-    const existing = new Set((node.outputs ?? []).map((o) => o.key))
-    // 중첩 객체는 경로 키(user.name)로도 펼쳐 채운다 — JSON 안의 JSON 을 바로 바인딩(깊이 3, 최대 40개)
-    const flat: Array<[string, unknown]> = []
-    const walk = (o: Record<string, unknown>, prefix: string, depth: number) => {
-      for (const [k, v] of Object.entries(o)) {
-        if (!k) continue
-        const p = prefix ? `${prefix}.${k}` : k
-        flat.push([p, v])
-        if (v && typeof v === 'object' && !Array.isArray(v) && depth < 2 && flat.length < 60) walk(v as Record<string, unknown>, p, depth + 1)
-      }
-    }
-    walk(out as Record<string, unknown>, '', 0)
-    const added = flat.filter(([k]) => !existing.has(k)).map(([k, v]) => ({ key: k, type: inferOut(v) })).slice(0, 40)
-    if (!added.length) { toast('추가할 새 키가 없습니다.', 'ok'); return }
-    update(id, { outputs: [...(node.outputs ?? []), ...added] })
-    toast(`응답에서 출력 키 ${added.length}개를 추가했습니다.`, 'ok')
-  }
-
   // 요청 미리보기 — 보이는 것 = 보내는 것 (쿼리는 URL 에 붙이고, 백엔드가 자동 붙이는 Content-Type 도 포함)
   const previewUrl = (() => {
     if (legacyMock) return `기존 Mock 연결 · ${node.agentMock}${node.path ?? ''} (주소는 실행 계획에서 확인)`
@@ -684,20 +683,22 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
   const twoCol = modal && (node.type === 'http' || node.type === 'tcp')
   const modalColW = twoCol ? 1380 : 940
   // 단일 실행 결과 박스 — 도킹에선 버튼 아래, 모달 워크벤치에선 오른쪽 '응답' 패널의 본체
-  const bigResult = twoCol // 워크벤치에선 응답을 크게
+  const bigResult = twoCol
+  const stale = test && single && (test.context !== testContext(runInput) || requestChanged(test.source, node))
+  const testedHeight = node.type === 'http' ? '18vh' : '38vh'
   const runResultBox = single ? (
     <div style={{ marginTop: bigResult ? 0 : 8, border: `1px solid ${single.ok ? 'var(--fl-ok)' : 'var(--fl-fail)'}`, borderRadius: 'var(--fl-radius-sm)', overflow: 'hidden' }}>
       <div style={{ padding: bigResult ? '8px 12px' : '6px 10px', fontSize: bigResult ? 12.5 : 12, fontWeight: 600, background: 'var(--fl-surface-2)', color: single.ok ? 'var(--fl-ok)' : 'var(--fl-fail)' }}>
         {single.ok ? '✓ 성공' : '✕ 실패'}{single.httpStatus != null ? ` · HTTP ${single.httpStatus}` : ''}{single.durationMs != null ? ` · ${single.durationMs}ms` : ''}{single.executionId && <a href={appUrl(`/executions?space=${encodeURIComponent(`${current.origin}:${current.id}`)}`)} target="_blank" rel="noreferrer" style={{ marginLeft: 8, color: 'var(--fl-primary)', fontSize: 11 }}>이력 저장됨 ↗</a>}
       </div>
-      {singleSource.current && singleSource.current !== node && <p role="status" style={{ ...hintP, margin: '8px 12px', color: 'var(--fl-put)' }}>테스트 후 설정이 바뀌었습니다. 현재 설정으로 다시 테스트하세요.</p>}
+      {stale && <p role="status" style={{ ...hintP, margin: '8px 12px', color: 'var(--fl-put)' }}>테스트 후 설정이 바뀌었습니다.</p>}
       {single.output != null && (
         bigResult && typeof single.output === 'object' ? (
           // 워크벤치: 중첩 JSON 은 클릭 가능한 트리 — 키 클릭 = 경로 토큰({{ user.name@노드 }}) 복사
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '7px 10px 0' }}>
               <span style={{ flex: 1, fontSize: 11, color: 'var(--fl-text-muted)' }}>
-                키 클릭 = <code style={{ fontFamily: 'var(--fl-font-mono)' }}>{'{{ 경로@노드 }}'}</code> 토큰 복사 — JSON 안의 JSON 도 경로로 바인딩
+                키를 누르면 연결 토큰이 복사됩니다.
               </span>
               <div style={miniSeg} role="group" aria-label="응답 보기">
                 <button type="button" onClick={() => setRespView('tree')} style={miniSegBtn(respView === 'tree')}>트리</button>
@@ -705,26 +706,26 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
               </div>
             </div>
             {respView === 'tree' ? (
-              <div style={{ maxHeight: '38vh', overflow: 'auto', padding: '6px 12px 12px' }}>
+              <div style={{ maxHeight: testedHeight, overflow: 'auto', padding: '6px 12px 12px' }}>
                 <JsonTree value={single.output} onPick={(p) => copyText(`{{ ${p}@${id} }}`, `{{ ${p}@${id} }} 복사 — 하위 노드나 조건식에 붙여넣으세요.`)} />
               </div>
             ) : (
-              <pre style={{ ...singlePre, maxHeight: '38vh', fontSize: 12 }}>{JSON.stringify(single.output, null, 2)}</pre>
+              <pre style={{ ...singlePre, maxHeight: testedHeight, fontSize: 12 }}>{JSON.stringify(single.output, null, 2)}</pre>
             )}
           </div>
         ) : (
-          <pre style={{ ...singlePre, ...(bigResult ? { maxHeight: '38vh', fontSize: 12 } : null) }}>{typeof single.output === 'string' ? single.output : JSON.stringify(single.output, null, 2)}</pre>
+          <pre style={{ ...singlePre, ...(node.type === 'http' || bigResult ? { maxHeight: testedHeight, fontSize: 12 } : null) }}>{typeof single.output === 'string' ? single.output : JSON.stringify(single.output, null, 2)}</pre>
         )
       )}
       {single.responseText && (!single.ok || single.output == null) && (
-        <pre style={{ ...singlePre, ...(bigResult ? { maxHeight: '38vh', fontSize: 12 } : null), color: single.ok ? 'var(--fl-text)' : 'var(--fl-fail)' }}>{single.responseText}</pre>
+        <pre style={{ ...singlePre, ...(bigResult ? { maxHeight: testedHeight, fontSize: 12 } : null), color: single.ok ? 'var(--fl-text)' : 'var(--fl-fail)' }}>{single.responseText}</pre>
       )}
       {/* 서버가 실제로 보낸 요청 — 토큰 치환·시크릿 마스킹이 끝난 전송값("왜 이 응답이지?" 디버깅용) */}
       {single.requestText && (
         <div style={{ borderTop: '1px solid var(--fl-border)' }}>
           <button onClick={() => setShowSentReq((v) => !v)} aria-expanded={showSentReq}
             style={{ display: 'block', width: '100%', textAlign: 'left', padding: '6px 12px', border: 'none', background: 'transparent', color: 'var(--fl-text-muted)', cursor: 'pointer', fontSize: 12, fontWeight: 600 }}>
-            <AppIcon name={showSentReq ? 'chevronDown' : 'chevronRight'} size={13} style={{ color: 'var(--fl-text-muted)', verticalAlign: '-2px' }} /> 실제 전송 요청 (토큰 치환 · 시크릿 마스킹 적용)
+            <AppIcon name={showSentReq ? 'chevronDown' : 'chevronRight'} size={13} style={{ color: 'var(--fl-text-muted)', verticalAlign: '-2px' }} /> 전송한 요청 보기
           </button>
           {showSentReq && <pre style={{ ...singlePre, maxHeight: '24vh' }}>{single.requestText}</pre>}
         </div>
@@ -752,7 +753,7 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
             return (
               <div key={k} className="fl-node-upstream-field" style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
                 <code
-                  style={{ flexShrink: 0, width: 168, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: 'var(--fl-font-mono)', fontSize: 12, color: 'var(--fl-primary)' }}
+                  style={{ flexShrink: 0, width: '44%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: 'var(--fl-font-mono)', fontSize: 12, color: 'var(--fl-primary)' }}
                   title={t.sourceId ? `{{ ${t.key}@${t.sourceId} }} — ${srcName} 의 출력` : `{{ ${t.key} }} — 가장 가까운 상위 출력`}
                 >
                   {t.key}<span style={{ color: 'var(--fl-text-muted)' }}>@{srcName}</span>
@@ -768,19 +769,24 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
     </div>
   ) : null
 
-  // 지난 전체 실행의 이 노드 결과 — 단일 실행 전의 기본 콘텐츠(워크벤치 응답 패널)
-  const lastNe = lastRunQ.data?.ne
+  // 최근 기록과 선택한 노드의 즉석 테스트 결과를 구분한다.
+  const previous = activeRun ?? lastRunQ.data
+  const lastNe = test ? null : previous?.nodes.find(n => n.nodeId === id && (!n.nodeType || n.nodeType === node.type) && n.status !== 'SKIPPED' && n.status !== 'WAITING' && n.status !== 'RUNNING')
+  const fromResponse = single ?? lastNe
+  const responseMapping = (node.type === 'http' || node.type === 'wait') && fromResponse && !stale ? (
+    <ResponseMapping key={targetKey + (single?.executionId ?? previous?.id ?? '')} kind={node.type} result={fromResponse} justTested={!!single}
+      readOnly={!canEdit} outputs={node.outputs ?? []} onChange={outputs => update(id, { outputs })} />
+  ) : null
   const lastRunBox = lastNe ? (
     <div style={{ border: '1px solid var(--fl-border)', borderRadius: 'var(--fl-radius-sm)', overflow: 'hidden' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '7px 12px', fontSize: 12, fontWeight: 600, background: 'var(--fl-surface-2)', color: 'var(--fl-text-muted)' }}>
-        지난 전체 실행의 이 노드
+        {activeRun ? '이번 실행' : '최근 실행'}
         <span style={{ color: lastNe.ok ? 'var(--fl-ok)' : 'var(--fl-fail)' }}>
           {lastNe.ok ? '✓' : '✕'}{lastNe.httpStatus != null ? ` HTTP ${lastNe.httpStatus}` : ''}{lastNe.durationMs != null ? ` · ${lastNe.durationMs}ms` : ''}
         </span>
-        <span style={{ fontWeight: 400, fontSize: 11 }}>— ▶ 실행하면 새 결과로 대체</span>
       </div>
       {lastNe.output != null && typeof lastNe.output === 'object' ? (
-        <div style={{ maxHeight: '30vh', overflow: 'auto', padding: '6px 12px 10px' }}>
+        <div style={{ maxHeight: node.type === 'http' ? '18vh' : '30vh', overflow: 'auto', padding: '6px 12px 10px' }}>
           <JsonTree value={lastNe.output} onPick={(p) => copyText(`{{ ${p}@${id} }}`, `{{ ${p}@${id} }} 복사 — 하위 노드나 조건식에 붙여넣으세요.`)} />
         </div>
       ) : lastNe.output != null ? (
@@ -790,6 +796,20 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
       ) : (
         <div style={{ padding: '8px 12px', fontSize: 12, color: 'var(--fl-text-muted)' }}>기록된 출력이 없습니다 (미도달).</div>
       )}
+    </div>
+  ) : null
+
+  const environmentLabel = (
+    <span style={{ overflowWrap: 'anywhere' }} title={selected?.source}>
+      {source === 'local' ? '내 PC' : '서버'} · {agentEnvName || '공통 환경'}
+    </span>
+  )
+  const testAction = !twoCol && SINGLE_RUNNABLE.has(node.type) && canEdit ? (
+    <div className="fl-node-test-action">
+      {upstreamInputs && <div className="fl-node-test-result">{upstreamInputs}</div>}
+      <button type="button" onClick={runSingle} disabled={singleRunning} style={wbRunBtn} title="현재 입력을 저장한 뒤 이 노드만 실행합니다. 결과는 이 버튼 아래에 표시됩니다.">{singleRunning ? '테스트 중…' : '이 노드 테스트'}</button>
+      {!modal && environmentLabel}
+      {runResultBox && <div className="fl-node-test-result">{runResultBox}</div>}
     </div>
   ) : null
 
@@ -826,9 +846,7 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
                   {typeLabel(node.type)} · #{id} ⧉
                 </button>
                 <span aria-hidden style={{ opacity: .5 }}>│</span>
-                <span title="실행에 적용될 활성 환경 — {{ 키@env }}·환경 시크릿이 이 환경 기준으로 주입됩니다">
-                  {activeEnvSource() === 'local' ? '내 PC' : '서버'} · {envStore.active ?? '공통 환경'}
-                </span>
+                {environmentLabel}
               </div>
             </div>
           ) : (
@@ -849,7 +867,7 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
       {/* 모달(큰 화면)에선 내용을 편한 폭의 중앙 칼럼으로 — 2단 타입(http/tcp)은 넓게 */}
       <div className="fl-node-settings-content" style={{ padding: modal ? '20px 28px' : '16px 18px', overflowY: 'auto', flex: 1, minHeight: 0, minWidth: 0, boxSizing: 'border-box', ...(modal ? { width: '100%', maxWidth: modalColW, margin: '0 auto' } : null) }}>
         {!canEdit && <p role="status" style={{ ...hintP, marginTop: 0 }}>읽기 전용입니다. 설정과 실행 결과를 확인하거나 복사할 수 있습니다.</p>}
-        <AgentSettings node={node} update={patch => update(id, patch)} disabled={!canEdit} />
+        <AgentSettings bindings={agentBindings} node={node} update={patch => update(id, patch)} disabled={!canEdit} />
         {unreachable && (
           <div style={{ marginTop: 10, padding: '8px 10px', border: '1px solid var(--fl-put)', borderRadius: 'var(--fl-radius-sm)', background: 'color-mix(in srgb, var(--fl-put) 12%, transparent)', fontSize: 12, color: 'var(--fl-text)', lineHeight: 1.5 }}>
             ⚠ <b>시작(START)에 연결되어 있지 않습니다.</b> 이 노드는 실행 시 <b>건너뜁니다</b> — 위쪽 노드에서 핸들(●)을 끌어 연결하세요.
@@ -1006,6 +1024,7 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
           ) : (<div style={{ minWidth: 0, width: '100%' }}>
             <TokenInput readOnly={!canEdit}
               ariaLabel="Base URL"
+              environmentLabel={`${source === 'local' ? '내 PC' : '서버'} · ${agentEnvName || '공통 환경'}`}
               value={baseUrlValue}
               onChange={(v) => update(id, { baseUrl: v, baseUrlBound: null, agentMock: undefined })}
               sources={sources}
@@ -1015,6 +1034,7 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
           const pathEl = (
             <TokenInput readOnly={!canEdit}
               ariaLabel="Path"
+              environmentLabel={`${source === 'local' ? '내 PC' : '서버'} · ${agentEnvName || '공통 환경'}`}
               value={node.path ?? ''}
               onChange={(v) => update(id, { path: v })}
               sources={sources}
@@ -1168,8 +1188,8 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
           )
           const respCfg = (
           <>
-            {/* 응답 섹션 — 워크벤치에선 상위 칼럼 제목이 이미 '응답'이라 '파싱 설정'으로 구분(중복 라벨 방지) */}
-            <HttpSection title={twoCol ? '파싱 설정 · 출력 키' : '응답'} badge={normRespType(node.respType)} open={secIsOpen('resp')} onToggle={() => toggleSec('resp')}
+            {/* 응답 매핑 */}
+            <HttpSection title="응답 매핑" open={secIsOpen('resp')} onToggle={() => toggleSec('resp')}
               right={<select disabled={!canEdit} style={{ ...field, width: 'auto', padding: '5px 6px', fontSize: 12 }} value={normRespType(node.respType)} onChange={(e) => update(id, { respType: e.target.value as RespType })} aria-label="응답 타입">
                 {RESP_TYPES.map((r) => <option key={r} value={r}>{respTypeLabel(r)}</option>)}
               </select>}>
@@ -1178,12 +1198,9 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
               )}
               {KEYED_RESP.includes(node.respType ?? 'json') ? (
                 <>
-                  <label style={label}>{respOutputLabel(node.respType)}</label>
+                  {responseMapping}
+                  <div style={label}>출력 필드{node.outputs?.some(o => o.key.trim()) ? ' ' + node.outputs.filter(o => o.key.trim()).length : ''}</div>
                   <OutputsEditor readOnly={!canEdit} outputs={node.outputs ?? []} onChange={(outputs) => update(id, { outputs })} nodeId={id} usageOf={usageOf} onGoto={gotoNode} />
-                  {single?.output && typeof single.output === 'object' && !Array.isArray(single.output) && (
-                    <button onClick={populateOutputs} style={{ ...ghostMini, marginTop: 6 }} title="방금 '이 노드만 실행'한 응답의 키를 출력 목록에 채웁니다">↧ 이 응답에서 키 채우기</button>
-                  )}
-                  <p style={hintP}>응답이 키 구조가 아니거나 파싱 실패 시 전체 본문이 body 키로 제공됩니다. ({'{{ body@이노드 }}'})</p>
                 </>
               ) : (
                 <>
@@ -1201,7 +1218,7 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
           const previewBlock = (
           <>
             <button onClick={() => setPreviewOpen((v) => !v)} style={advToggle} aria-expanded={previewOpen}>
-              <AppIcon name={previewOpen ? 'chevronDown' : 'chevronRight'} size={13} style={{ color: 'var(--fl-text-muted)', verticalAlign: '-2px' }} /> 요청 미리보기 (보이는 것 = 보내는 것 · 토큰은 미해석)
+              <AppIcon name={previewOpen ? 'chevronDown' : 'chevronRight'} size={13} style={{ color: 'var(--fl-text-muted)', verticalAlign: '-2px' }} /> 요청 미리보기
             </button>
             {previewOpen && (
               <div style={{ marginTop: 4 }}>
@@ -1211,7 +1228,7 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
             )}
           </>
           )
-          // 도킹(사이드): 기존 세로 흐름 그대로
+          // 작은 패널에서도 테스트 → 수신 결과 → 매핑 순서를 유지한다.
           if (!twoCol) return (
             <>
               <label style={label}>메서드 · Base URL</label>
@@ -1223,8 +1240,10 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
               {pathEl}
               {urlExtras}
               {reqRest}
-              {respCfg}
               {previewBlock}
+              {testAction}
+              {lastRunBox}
+              {respCfg}
             </>
           )
           // 전체화면 모달: API 워크벤치 — 상단 [메서드|URL|Path|▶실행] 바, 좌 요청 구성 / 우 실행 응답+출력 매핑
@@ -1251,8 +1270,7 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
                   <div style={{ margin: '12px 0 4px' }}>
                     {runResultBox ?? lastRunBox ?? (
                       <div style={respEmpty}>
-                        {singleRunning ? '테스트 중…' : '위의 이 노드 테스트 (Ctrl+Enter)를 누르면 실제 응답이 여기에 표시됩니다.'}
-                        <div style={{ fontSize: 11, marginTop: 6, opacity: .75 }}>환경변수({'{{ 키@env }}'})·시크릿({'{{ 이름@secret }}'})이 적용되고, 이전 노드 값({'{{ 키@노드 }}'})은 위 입력폼으로 넣습니다.</div>
+                        {singleRunning ? '테스트 중…' : '이 노드를 테스트하면 응답과 미매핑 필드가 표시됩니다.'}
                       </div>
                     )}
                   </div>
@@ -1398,7 +1416,7 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
         {node.type === 'tcp' && (() => {
           const reqCol = (
             <TcpRequestPanel node={node} update={(p) => update(id, p)} sources={sources} canEdit={canEdit}
-              preview={tcpPrev} previewErr={tcpPrevErr} onPreview={runTcpPreview} />
+              preview={tcpPreview?.result ?? null} previewErr={tcpPreview?.error ?? null} onPreview={runTcpPreview} />
           )
           const respCol = (
           <>
@@ -1536,7 +1554,9 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
 
             <WaitReceiveUrl nodeId={id} />
 
-            <label style={label}>응답 규격 (출력) — 콜백 본문 키 (하위 노드가 바인딩)</label>
+            <div style={label}>콜백 응답 매핑</div>
+            {responseMapping}
+            <div style={label}>출력 필드</div>
             <OutputsEditor readOnly={!canEdit} outputs={node.outputs ?? []} onChange={(outputs) => update(id, { outputs })} nodeId={id} usageOf={usageOf} onGoto={gotoNode} />
             <p style={hintP}>
               선언은 바인딩 피커 칩용입니다 — 실제로는 콜백 본문(JSON/urlencoded 파싱)의 <b>모든</b> 키가 출력이 되고,
@@ -1575,12 +1595,7 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
           <p style={{ fontSize: 13, color: 'var(--fl-text-muted)', marginTop: 14 }}>이 노드는 추가 설정이 없습니다.</p>
         )}
 
-        {!twoCol && SINGLE_RUNNABLE.has(node.type) && canEdit && <div className="fl-node-test-action">
-          {upstreamInputs && <div className="fl-node-test-result">{upstreamInputs}</div>}
-          <button type="button" onClick={runSingle} disabled={singleRunning} style={wbRunBtn} title="현재 입력을 저장한 뒤 이 노드만 실행합니다. 결과는 이 버튼 아래에 표시됩니다.">{singleRunning ? '테스트 중…' : '이 노드 테스트'}</button>
-          <span>현재 설정을 저장하고 실행합니다.</span>
-          {runResultBox && <div className="fl-node-test-result">{runResultBox}</div>}
-        </div>}
+        {node.type !== 'http' && testAction}
 
         {/* 모달(큰 화면)에선 풀폭 알약 대신 우측 정렬 컴팩트 버튼 — 화면 비율에 맞게 */}
         <details key={id} className="fl-editor-node-tools">

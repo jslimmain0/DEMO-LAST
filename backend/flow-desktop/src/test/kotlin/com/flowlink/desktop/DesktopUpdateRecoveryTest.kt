@@ -44,7 +44,7 @@ class DesktopUpdateRecoveryTest {
             DesktopSession(directory.resolve(phase).toString(), 18182).use { session ->
                 login(session)
                 val personal = session.directory.resolve("flowlink.mv.db")
-                Files.writeString(personal, "synthetic personal data including AI settings")
+                Files.writeString(personal, "synthetic personal data including workspace settings")
                 val preserved = listOf(personal, session.directory.resolve("storage.key"), session.directory.resolve("device.id"))
                     .associateWith(Files::readAllBytes)
                 var disconnects = 0

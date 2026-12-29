@@ -1,3 +1,4 @@
+import { byName } from '../lib/catalog'
 import { PageHeader } from '../components/PageHeader'
 import { AppIcon } from '../components/AppIcon'
 import { useCentralApi, useWorkspace } from '../app/WorkspaceContext'
@@ -56,7 +57,7 @@ export function Protocols() {
 
   const items = useMemo(() => {
     const needle = q.trim().toLowerCase()
-    return (list.data ?? []).filter((p) => !needle || p.name.toLowerCase().includes(needle))
+    return (list.data ?? []).filter((p) => !needle || p.name.toLowerCase().includes(needle)).sort(byName)
   }, [list.data, q])
 
   return (

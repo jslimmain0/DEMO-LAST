@@ -1,0 +1,68 @@
+{
+  "name": "카드 결제 응답 매핑",
+  "layoutDirection": "TB",
+  "resourceWorkspaceId": "public",
+  "nodes": [
+    {
+      "id": "start",
+      "name": "시작",
+      "type": "start",
+      "x": 521,
+      "y": 28,
+      "workScreen": {
+        "title": "카드 승인 내역 조회",
+        "submit": "승인 내역 조회",
+        "fields": [],
+        "results": [
+          {
+            "node": "payment",
+            "key": "orderId",
+            "label": "주문 번호"
+          }
+        ]
+      }
+    },
+    {
+      "id": "payment",
+      "name": "결제 승인 결과",
+      "type": "http",
+      "method": "GET",
+      "baseUrl": "http://127.0.0.1:18085",
+      "path": "/payments/PAY-1048.json",
+      "reqMode": "server",
+      "respType": "json",
+      "fields": {
+        "params": [],
+        "headers": [],
+        "body": []
+      },
+      "outputs": [
+        {
+          "key": "orderId",
+          "type": "string"
+        }
+      ],
+      "x": 405,
+      "y": 181
+    },
+    {
+      "id": "end",
+      "name": "완료",
+      "type": "end",
+      "x": 521,
+      "y": 345
+    }
+  ],
+  "edges": [
+    {
+      "id": "call",
+      "from": "start",
+      "to": "payment"
+    },
+    {
+      "id": "finish",
+      "from": "payment",
+      "to": "end"
+    }
+  ]
+}

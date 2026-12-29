@@ -8,13 +8,13 @@ interface AuthState {
   ready: boolean
   /** 인증 모드 여부(github). false=dev(로그인 없음). */
   enabled: boolean
-  /** github 모드에서 로그인하지 않은 게스트 — 앱은 전부 쓰되 AI 만 로그인 필요. */
+  /** github 모드에서 로그인하지 않은 게스트. */
   isGuest: boolean
   me: Me | null
   runtime?: AuthConfig['runtime']
   desktop?: DesktopConnection
   logout: () => void
-  /** 게스트가 AI 등을 위해 로그인할 때 — GitHub 디바이스 로그인 모달을 연다. */
+  /** 게스트가 요청하면 GitHub 디바이스 로그인 창을 연다. */
   requestLogin: () => void
 }
 

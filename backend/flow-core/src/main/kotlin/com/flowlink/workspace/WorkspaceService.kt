@@ -150,13 +150,13 @@ class WorkspaceService(
     }
 
     /**
-     * 가입 승인 여부 — **승인된 사용자만** 개인 워크스페이스·팀 생성·AI 를 쓴다(팀 접근은 멤버십으로 별도 판정).
+     * 가입 승인 여부 — **승인된 사용자만** 개인 워크스페이스를 쓰고 팀을 생성한다(팀 접근은 멤버십으로 별도 판정).
      * 관리자·dev 는 항상 승인. 레거시 행(status=null)도 승인 간주.
      */
     @Transactional
     fun isApproved(username: String): Boolean {
         if (!isAuthenticated(username)) return false
-        // 차단이 DB-ADMIN 보다 우선 — 차단해도 관리자 롤로 AI 가 살아있지 않게(dev 만 예외).
+        // 차단이 DB-ADMIN보다 우선한다(dev만 예외).
         val row = userRepo.findByTenantIdAndUsername(tenant(), username).orElse(null)
         if (row?.effectiveStatus() == AppUser.STATUS_BLOCKED && username != DEV_USER) return false
         if (username == DEV_USER || isAdmin(username)) return true
@@ -351,7 +351,7 @@ class WorkspaceService(
             memberRepo.save(WorkspaceMember.of(workspaceId, u, role))
         }
         // 사용자 레지스트리에도 등록(관리 화면 목록) — 미로그인 사용자면 PENDING(팀 접근은 멤버십으로 이미 가능,
-        // 전역 승인(개인 ws·AI)은 별도 — 팀 OWNER 의 초대가 곧 전역 승인이 되지 않게 분리)
+        // 전역 승인(개인 ws)은 별도 — 팀 OWNER 의 초대가 곧 전역 승인이 되지 않게 분리)
         userRepo.findByTenantIdAndUsername(tenant(), u).orElseGet { userRepo.save(AppUser.of(tenant(), u, defaultStatus(u))) }
     }
 

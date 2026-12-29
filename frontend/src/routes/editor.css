@@ -15,12 +15,14 @@
 .fl-editor-workbench .fl-canvas { background:var(--fl-canvas-bg) !important; }
 .fl-editor-header { display:flex; align-items:center; flex-wrap:wrap; gap:8px 16px; min-height:56px; padding:10px 16px; border-bottom:1px solid var(--fl-border); background:var(--fl-surface); flex-shrink:0; }
 .fl-editor-heading { display:flex; align-items:center; flex-wrap:wrap; flex:1 1 260px; gap:6px 8px; min-width:0; }
+.fl-editor-heading > .fl-view-switch { flex-shrink:0; }
 .fl-editor-heading .fl-name-input { flex:1 1 140px !important; max-width:none !important; min-width:60px !important; font-size:17px !important; font-weight:650; letter-spacing:-.02em; }
 .fl-editor-heading > span:first-of-type { max-width:140px !important; }
 .fl-editor-primary-actions { display:flex; align-items:center; gap:8px; margin-left:auto; flex-shrink:0; }
 .fl-editor-primary-actions button { min-height:34px; padding:7px 12px !important; font-weight:650; white-space:nowrap; }
 .fl-editor-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-width:0; }
-.fl-editor-tools { min-width:0; flex-wrap:wrap; }
+.fl-editor-tools { min-width:max-content; }
+.fl-editor-tools > div:last-of-type { max-height:60dvh; overflow:auto; }
 .fl-editor-toolbar button { gap:6px; white-space:nowrap; }
 .fl-editor-primary-actions button { gap:6px; }
 .fl-editor-start-hint { padding:8px 16px; font-size:12px; color:var(--fl-text-muted); line-height:1.6; border-bottom:1px solid var(--fl-border); background:var(--fl-surface); }
@@ -45,11 +47,17 @@
 .fl-editor-method > span { color:inherit !important; background:color-mix(in srgb,currentColor 10%,transparent) !important; border:1px solid color-mix(in srgb,currentColor 25%,transparent); }
 @media(max-width:1100px) { .fl-editor-header { gap:8px 12px; padding:8px 12px; } .fl-editor-heading { flex-basis:100%; } }
 @media(max-width:800px) { .fl-editor-primary-actions button { padding:7px 10px !important; } .fl-editor-toolbar { flex:1 1 auto; } }
+.fl-editor-body { display:flex; flex-direction:column; flex:1; min-height:300px; }
 .fl-editor-palette-docked { display:flex; flex-shrink:0; min-height:0; }
-.fl-editor-palette-drawer { position:absolute; inset:0 auto 0 0; width:200px; z-index:30; display:flex; min-height:0; background:var(--fl-surface); box-shadow:8px 0 24px #0003; }
+.fl-editor-palette-drawer { position:absolute; inset:0 auto 0 0; max-width:100%; z-index:30; display:flex; min-height:0; background:var(--fl-surface); box-shadow:8px 0 24px #0003; }
 .fl-editor-palette-drawer .fl-editor-palette { height:100%; box-sizing:border-box; }
 .fl-editor-property-docked { display:flex; flex-shrink:0; min-height:0; }
 .fl-editor-property-drawer { position:absolute; inset:0 0 0 auto; z-index:25; display:flex; max-width:100%; min-height:0; box-shadow:-8px 0 24px #0003; }
+.fl-editor-stage .fl-resize-handle[data-pin='left']::after {
+  content:''; position:absolute; top:50%; left:50%; transform:translate(-50%, -50%);
+  width:3px; height:32px; border-radius:3px; background:var(--fl-control-border); pointer-events:none;
+}
+.fl-editor-stage .fl-resize-handle[data-pin='left']:is(:hover, :focus-visible, :active)::after { background:var(--fl-primary); }
 .fl-editor-field-list { container-type:inline-size; min-width:0; }
 .fl-editor-field-row { display:flex; flex-direction:column; gap:6px; margin-bottom:10px; min-width:0; }
 .fl-editor-field-main { display:flex; align-items:center; gap:6px; min-width:0; }
@@ -82,7 +90,19 @@
 .fl-editor-tools > button[aria-label='다시 적용'] { margin-left: -4px; }
 .fl-editor-toolbar { gap: 6px; }
 .fl-editor-primary-actions { padding-left: 12px; border-left: 1px solid var(--fl-border); }
-.fl-editor-tools > button[aria-label='AI 어시스턴트'] .fl-editor-tool-label { display: inline; }
+
+/* 작은 화면에서는 환경과 저장·실행을 같은 줄에 두고 캔버스 도구만 다음 줄로 보낸다. */
+@media(max-width:680px) {
+  .fl-editor-header { display:grid; grid-template-columns:minmax(120px,1fr) minmax(0,max-content); gap:6px; }
+  .fl-editor-heading { grid-column:1/-1; }
+  .fl-editor-heading > span:first-of-type { max-width:min(140px,32%) !important; }
+  .fl-editor-heading .fl-name-input { flex-basis:96px !important; }
+  .fl-editor-toolbar { display:contents; }
+  .fl-editor-toolbar > button { grid-row:3; justify-self:start; }
+  .fl-editor-tools { grid-row:3; justify-self:end; }
+  .fl-editor-primary-actions { padding:0; border:0; gap:4px; flex-wrap:wrap; justify-content:end; }
+  .fl-editor-primary-actions button { padding-inline:7px !important; }
+}
 
 /* 속성 패널 목록 행 — 좁은 패널에서도 한 줄: [키][타입][보조 동작]. 보조 동작은 행에 올렸을 때만 */
 .fl-editor-field-row { flex-direction: row !important; align-items: center; gap: 4px; margin-bottom: 6px; }
@@ -97,7 +117,7 @@
 .fl-editor-field-actions > button { min-height: 26px !important; }
 @media (hover: none) { .fl-editor-field-actions > *, .fl-editor-field-actions > span > button { opacity: 1; } }
 
-.fl-run-panel-header { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:8px 14px; border-bottom:1px solid var(--fl-border); flex-shrink:0; }
+.fl-run-panel-header { max-height:65%; overflow-y:auto; display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:8px 14px; border-bottom:1px solid var(--fl-border); flex-shrink:0; }
 .fl-run-panel-tools { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin-left:auto; }
 .fl-run-panel-filters { display:flex; gap:3px; flex-wrap:wrap; }
 .fl-run-panel-close { margin-left:auto; order:2; border:0; background:transparent; color:var(--fl-text-muted); cursor:pointer; width:30px; min-height:30px; font-size:18px; flex-shrink:0; }

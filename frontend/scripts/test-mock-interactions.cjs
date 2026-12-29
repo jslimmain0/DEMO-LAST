@@ -245,13 +245,17 @@ async function testStaleSlugReplies(rejectOld) {
 async function testEditorHeadersAndReplay() {
   let detailResult, retries = 0
   const environmentQueries = [], specWrites = []
-  let rejectSpec = false
+  let rejectSpec = false, serverEnvResult
   modules['@tanstack/react-query'].useQuery = ({ queryKey, queryFn }) => {
     if (queryKey[0] === 'mock-server') return detailResult
     if (queryKey[0] === 'workspaces') return { data: scope.workspaces.filter(w => w.origin === scope.current.origin) }
     if (queryKey[0] === 'mock-state') return { data: { state: {} } }
     if (queryKey[0] === 'secrets') return { data: [{ name: 'COMMON', environment: null }, { name: 'SERVER_ONLY', environment: 'same' }] }
-    if (queryKey[0] === 'mock-environments') { environmentQueries.push({ queryKey, queryFn }); return { isSuccess: true, data: [{ name: 'same', vars: queryKey[1] === 'local' ? { PC: 'yes' } : { SERVER: 'yes' } }] } }
+    if (queryKey[0] === 'mock-environments') {
+      environmentQueries.push({ queryKey, queryFn })
+      if (queryKey[1] === 'server' && serverEnvResult) return serverEnvResult
+      return { isSuccess: true, data: [{ name: 'same', vars: queryKey[1] === 'local' ? { PC: 'yes' } : { SERVER: 'yes' } }] }
+    }
     return { data: [] }
   }
   modules['../app/WorkspaceContext'].useApi = () => ({
@@ -260,7 +264,6 @@ async function testEditorHeadersAndReplay() {
   modules['react-router-dom'].useParams = () => ({ id: 'same-id' })
   modules['../lib/useCatalogNavigation'].useCatalogReturn = () => ({ to: '/mocks?space=server%3Apublic', state: { catalog: 'return-list' } })
   Object.assign(modules, {
-    '../components/AssistantLoginGate': { AssistantLoginGate: 'login-gate' }, '../components/MockAssistantPanel': { MockAssistantPanel: 'assistant' },
     '../components/MockCodecEditor': { MockCodecEditor: 'codec' }, '../components/MockRouteEditor': { RouteCard: 'route-card' },
     '../components/TcpMockEditor': { TcpConnPanel: 'tcp-connection', TcpLogPanel: 'tcp-log', TcpRuleDetail: 'tcp-rule', TcpSendPanel: 'tcp-send', tcpRuleSummary: () => '' },
     '../components/TcpMockSessions': { TcpMockSessions: 'tcp-sessions' },
@@ -356,15 +359,27 @@ async function testEditorHeadersAndReplay() {
   assert.equal(conn.props.address, 'localhost:19000')
   assert.deepEqual(Array.from(conn.props.sources.find(source => source.id === 'secret').items, item => item.key), ['COMMON'], 'PC source does not offer server named secret overlays')
   assert.deepEqual(Array.from(conn.props.sources.find(source => source.id === 'env').items, item => item.key), ['PC'])
-  walk(tree, node => node.type === 'button' && text(node).startsWith('설정'))[0].props.onClick()
+  field(tree, '도구 메뉴').props.onClick()
+  button(renderResources(), '☐ 자동 저장').props.onClick()
+  button(renderResources(), '설정내 PC · same').props.onClick()
+  serverEnvResult = { isPending: true }
   tree = renderResources()
-  assert.deepEqual(walk(field(tree, 'Mock 환경 출처'), node => node.type === 'option').map(node => node.props.value), ['local', 'server'])
-  field(tree, 'Mock 환경 출처').props.onChange({ target: { value: 'server' } })
-  tree = renderResources()
-  assert.equal(field(tree, 'Mock 적용 환경').props.value, '', 'changing source clears a same-named inherited stage')
+  const picker = () => field(tree, 'Mock 적용 환경')
+  assert.equal(picker().props.value, 'local:same')
+  assert.match(text(tree), /서버 환경을 불러오는 중/)
   assert.equal(environmentQueries.at(-1).queryFn, apiFor('server', 'public').environmentsApi.list)
-  field(tree, 'Mock 적용 환경').props.onChange({ target: { value: 'same' } })
+  assert.equal(button(tree, '저장').props.disabled, true, 'loading server choices must not dirty a PC selection')
+  const writesBefore = specWrites.length
+  fireTimers(1500); await settle()
+  assert.equal(specWrites.length, writesBefore, 'slow loading must not autosave a blank selection')
+  serverEnvResult = undefined
   tree = renderResources()
+  assert.deepEqual(walk(picker(), node => node.type === 'option').map(node => node.props.value), ['local:', 'local:same', 'server:', 'server:same'])
+  assert.equal(picker().props.value, 'local:same', 'an identical server name cannot switch origin without a selection')
+  picker().props.onChange({ target: { value: 'server:same' } })
+  tree = renderResources()
+  assert.equal(picker().props.value, 'server:same', 'source and name change in one edit')
+  assert.ok(button(tree, '설정서버 · same'))
   rejectSpec = true
   await assert.rejects(button(tree, '저장').props.onClick(), /private-legacy/)
   assert.match(text(renderResources()), /서버 공통 프로토콜이 없습니다: private-legacy/, 'missing shared protocol errors preserve the draft and exact legacy reference')
@@ -375,12 +390,34 @@ async function testEditorHeadersAndReplay() {
   assert.equal(specWrites.at(-1).spec.environment, 'same')
   assert.equal(specWrites.at(-1).spec.tcp.protocolId, 'private-legacy')
   assert.equal(Object.hasOwn(specWrites.at(-1).spec, 'resourceIdentity'), false)
+  detailResult = { data: { ...detailResult.data, spec: specWrites.at(-1).spec } }
+  const reopen = renderer(MockServerEditor)
+  reopen(); tree = reopen()
+  const envKeys = () => walk(tree, node => node.type === 'tcp-connection')[0].props.sources.find(source => source.id === 'env')?.items.map(item => item.key)
+  assert.deepEqual(Array.from(envKeys()), ['SERVER'])
+  serverEnvResult = { isError: true, error: new Error('offline'), refetch() { serverEnvResult = undefined } }
+  tree = reopen()
+  assert.equal(envKeys(), undefined, 'server lookup failure must not show PC keys')
+  button(tree, '설정서버 · same').props.onClick(); tree = reopen()
+  assert.equal(picker().props.value, 'server:same')
+  assert.match(text(tree), /offline/)
+  button(tree, '다시 불러오기').props.onClick(); tree = reopen()
+  assert.equal(button(tree, '저장').props.disabled, true, 'retrying must preserve the saved selection')
+  serverEnvResult = { isSuccess: true, data: [] }
+  tree = reopen()
+  assert.equal(picker().props.value, 'server:same')
+  assert.match(text(tree), /선택한 환경이 없습니다/, 'a secret overlay alone does not establish a named environment')
+  serverEnvResult = undefined
+  picker().props.onChange({ target: { value: 'local:' } })
+  await button(reopen(), '저장').props.onClick()
+  assert.equal(specWrites.at(-1).spec.environment, null)
+  assert.equal(specWrites.at(-1).spec.envSource, 'local')
   scope.current = { origin: 'server', id: 'public', name: '공용' }
   detailResult = { data: { ...detailResult.data, workspaceId: 'public', spec: { routes: [] }, kind: 'HTTP' } }
   const renderServer = renderer(MockServerEditor)
   renderServer(); tree = renderServer()
   button(tree, '설정').props.onClick(); tree = renderServer()
-  assert.deepEqual(walk(field(tree, 'Mock 환경 출처'), node => node.type === 'option').map(node => node.props.value), ['server'], 'server Mock cannot offer a headless PC environment source')
+  assert.deepEqual(walk(picker(), node => node.type === 'option').map(node => node.props.value), ['server:', 'server:same'], 'server Mock cannot offer a headless PC environment source')
   console.log('PASS: Mock source options use exact PC/server public variables, PC common secrets, explicit metadata and recoverable unresolved protocol errors')
 
   const traffic = walk(httpTree, node => typeof node.type === 'function' && node.type.name === 'TrafficPanel')[0]

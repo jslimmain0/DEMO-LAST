@@ -130,3 +130,12 @@ test('selection collapse and deletion preserve unselected nodes and undo restore
   assert.equal(store.getState().past, history)
   assert.deepEqual(store.getState().nodes, nodes)
 })
+test('다중 선택에서 한 노드를 해제해도 남은 노드를 속성 패널에 유지한다', () => {
+  const nodes = ['A','B'].map(id => ({ id, data: { type: 'set' }, selected: true, position: { x:0, y:0 } }))
+  store.setState({ nodes, selectedId: 'B', dirty: false, readOnly: false })
+  store.getState().onNodesChange([{type:'select',id:'B',selected:false}])
+  assert.equal(store.getState().selectedId, 'A')
+  store.getState().onNodesChange([{type:'select',id:'A',selected:false}])
+  assert.equal(store.getState().selectedId, null)
+  assert.equal(store.getState().dirty, false)
+})

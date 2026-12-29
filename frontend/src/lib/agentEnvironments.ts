@@ -6,19 +6,23 @@ export function destinationKey(agent: WorkspaceOrigin, workspaceId: string) {
   return agent === 'local' ? 'local' : `server:${workspaceId || 'public'}`
 }
 
-export function agentEnvironmentSource(node: GraphNode, agent: WorkspaceOrigin, workspaceId: string, workflowSource: WorkspaceOrigin, mapping: AgentEnvironmentMap): WorkspaceOrigin {
-  const owner = ['set', 'if', 'assert', 'switch', 'transform', 'form', 'input', 'wait'].includes(node.type) || node.type === 'http' && node.reqMode === 'client'
-  return !owner && (node.agentEnvironment != null || Object.hasOwn(mapping, destinationKey(agent, workspaceId))) ? agent : workflowSource
-}
-
-/** 같은 이름으로 다른 공간의 환경을 추정하지 않는다. 빈 문자열은 명시적인 공통 환경. */
-export function resolveAgentEnvironment(node: GraphNode, agent: WorkspaceOrigin, workspaceId: string, owner: { origin: WorkspaceOrigin; id: string }, stage: string | null, mapping: AgentEnvironmentMap) {
-  if (node.type === 'transform') return { name: stage ?? '', source: '중앙 플러그인 · 워크플로 환경' }
+/** 빈 문자열도 실행 위치의 공통 환경을 지정한 예외다. */
+export function destinationOverride(node: GraphNode, agent: WorkspaceOrigin, workspaceId: string, mapping: AgentEnvironmentMap) {
+  if (node.type !== 'tcp' && !(node.type === 'http' && node.reqMode !== 'client')) return
   if (node.agentEnvironment != null) return { name: node.agentEnvironment, source: '노드에서 지정' }
   const key = destinationKey(agent, workspaceId)
   if (Object.hasOwn(mapping, key)) return { name: mapping[key], source: '이 PC의 연결 설정' }
-  if (agent === owner.origin && workspaceId === owner.id) return { name: stage ?? '', source: '워크플로 선택 환경' }
-  return { name: undefined, source: '미설정' }
+}
+
+export function agentEnvironmentSource(node: GraphNode, agent: WorkspaceOrigin, workspaceId: string, workflowSource: WorkspaceOrigin, mapping: AgentEnvironmentMap): WorkspaceOrigin {
+  return destinationOverride(node, agent, workspaceId, mapping) ? agent : workflowSource
+}
+
+/** 실행 위치와 관계없이 워크플로에서 선택한 출처와 이름을 함께 상속한다. */
+export function resolveAgentEnvironment(node: GraphNode, agent: WorkspaceOrigin, workspaceId: string, _owner: { origin: WorkspaceOrigin; id: string }, stage: string | null, mapping: AgentEnvironmentMap) {
+  return destinationOverride(node, agent, workspaceId, mapping) ?? {
+    name: stage ?? '', source: node.type === 'transform' ? '중앙 플러그인 · 워크플로 환경' : '워크플로 선택 환경',
+  }
 }
 
 export function targetReferenceLabel(node: GraphNode) {

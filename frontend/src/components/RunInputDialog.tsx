@@ -9,7 +9,7 @@ import { ui } from '../design/ui'
  * 같은 플로우를 다른 입력으로 반복 실행한다. 값은 플로우를 소유한 워크스페이스에 저장한다.
  */
 export function RunInputDialog({ onClose, onRun }: { onClose: () => void; onRun: () => void }) {
- const { getRunInputVars, setRunInputVars } = useRunInputActions()
+  const { getRunInputVars, setRunInputVars } = useRunInputActions()
 
   const [rows, setRows] = useState<Array<{ k: string; v: string }>>(
     () => { const e = Object.entries(getRunInputVars()); return e.length ? e.map(([k, v]) => ({ k, v })) : [{ k: '', v: '' }] },
@@ -31,15 +31,12 @@ export function RunInputDialog({ onClose, onRun }: { onClose: () => void; onRun:
           <b style={{ flex: 1, fontSize: 16 }}>입력값과 실행</b>
           <button onClick={onClose} aria-label="닫기" style={xBtn}>×</button>
         </header>
-        <p style={hint}>
-          여기 넣은 값은 실행 시 <code style={code}>{'{{ 키@input }}'}</code> 로 주입됩니다. 같은 플로우를 다른 입력으로 반복 실행할 때 쓰세요.
-          (플로우별로 저장돼 다음에 다시 채워집니다.)
-        </p>
+        <p style={hint}>입력한 값은 이 워크플로에 저장되고 다음 실행에도 사용됩니다.</p>
         <div style={{ maxHeight: 300, overflowY: 'auto', marginTop: 8 }}>
           {rows.map((r, i) => (
             <div key={i} style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
-              <input style={{ ...mono, flex: 1 }} value={r.k} placeholder="키 (예: amount)" onChange={(e) => setRow(i, { k: e.target.value })} />
-              <input style={{ ...mono, flex: 1.4 }} value={r.v} placeholder="값" onChange={(e) => setRow(i, { v: e.target.value })} />
+              <input style={{ ...mono, flex: 1 }} value={r.k} aria-label={`${i+1}번 입력 키`} placeholder="입력 키" onChange={(e) => setRow(i, { k: e.target.value })} />
+              <input style={{ ...mono, flex: 1.4 }} value={r.v} aria-label={`${i+1}번 입력값`} placeholder="값" onChange={(e) => setRow(i, { v: e.target.value })} />
               <button onClick={() => commit(rows.filter((_, j) => j !== i))} aria-label="삭제" style={delBtn}>×</button>
             </div>
           ))}
@@ -54,7 +51,6 @@ export function RunInputDialog({ onClose, onRun }: { onClose: () => void; onRun:
 }
 
 const hint: CSSProperties = { fontSize: 12, color: 'var(--fl-text-muted)', lineHeight: 1.6, margin: 0 }
-const code: CSSProperties = { fontFamily: 'var(--fl-font-mono)', fontSize: 11, background: 'var(--fl-surface-2)', padding: '1px 5px', borderRadius: 6 }
 const mono: CSSProperties = { padding: '7px 9px', border: '1px solid var(--fl-border)', borderRadius: 'var(--fl-radius-sm)', background: 'var(--fl-surface)', color: 'var(--fl-text)', fontSize: 12, fontFamily: 'var(--fl-font-mono)', minWidth: 0 }
 const xBtn: CSSProperties = { ...ui.close, width: 28, height: 28 }
 const delBtn: CSSProperties = { ...ui.icon, width: 30, flexShrink: 0 }

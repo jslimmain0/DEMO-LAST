@@ -16,7 +16,7 @@ function useTargetFolders(origin:'local'|'server', id?:string) {
   const {agentApi,remoteKey} = useWorkspace()
   return useQuery({
     queryKey:['folders','delivery',origin,id,origin==='server'?remoteKey:'pc'],
-    queryFn:()=>agentApi(origin,id).foldersApi.list(), enabled:!!id, staleTime:30000, retry:false,
+    queryFn:()=>agentApi(origin,id).foldersApi.list(), select:foldersById, enabled:!!id, staleTime:30000, retry:false,
   })
 }
 
@@ -41,7 +41,7 @@ export function MockFolderPicker({server}:{server:MockFleetServer}) {
     <select aria-label={server.name+' 폴더'} disabled={busy||!folders.data}
       value={server.folderId||''} onChange={e=>void save(e.target.value)}>
       <option value="">{folders.isError?'폴더 조회 실패':'미분류'}</option>
-      {Array.from(foldersById(folders.data??[]),([id,f])=><option key={id} value={id}>{f.label}</option>)}
+      {Array.from(folders.data??[],([id,f])=><option key={id} value={id}>{f.label}</option>)}
     </select>
     {!!error && <span role="alert">{error}</span>}
   </span>
@@ -150,7 +150,7 @@ function Delivery({folder,onClose}:{folder:FolderSummary;onClose:()=>void}) {
           <label>대상 폴더
             <select className="wk-select" value={parent} onChange={e=>{setParent(e.target.value);setApproved(false)}}>
               <option value="">최상위</option>
-              {Array.from(foldersById(folders.data??[]),([id,f])=>
+              {Array.from(folders.data??[],([id,f])=>
                 same && f.ids.has(folder.id)?null:<option key={id} value={id}>{f.label}</option>)}
             </select>
           </label>

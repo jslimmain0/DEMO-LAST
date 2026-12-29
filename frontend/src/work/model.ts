@@ -1,14 +1,16 @@
-import type { FlowGraph, FlowSummary, FolderSummary, WorkScreen, ExecutionStatus, GraphNode } from '../api/types'
+import type { FlowGraph, FlowSummary, FolderSummary, WorkScreen, ExecutionStatus, GraphNode, NodeField, Binding } from '../api/types'
+import { byName, compareNames } from '../lib/catalog'
 import type { WorkspaceRef } from '../app/WorkspaceContext'
 
 export const statusNames: Record<ExecutionStatus, string> = {
-  SUCCEEDED:'성공', FAILED:'실패', RUNNING:'실행 중', WAITING:'대기 중', CANCELLED:'취소', PENDING:'준비 중',
+  SUCCEEDED:'실행 완료', FAILED:'실행 실패', RUNNING:'실행 중', WAITING:'대기 중', CANCELLED:'취소', PENDING:'준비 중',
 }
 export const openStatus = (s?: ExecutionStatus) => s === 'RUNNING' || s === 'PENDING' || s === 'WAITING'
 export const validId = (q: string) => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(q)
 export const spaceName = (w: WorkspaceRef) => w.origin === 'local' ? '내 PC' : (w.name || '서버')
 export const at = (route:string, ws:WorkspaceRef) => route + (route.includes('?') ? '&' : '?') + 'space=' + encodeURIComponent(ws.origin + ':' + ws.id)
 export const titleOf = (flow: FlowSummary) => flow.screenTitle || flow.name
+export const byTaskTitle = (a: FlowSummary, b: FlowSummary) => compareNames(titleOf(a),titleOf(b)) || byName(a,b)
 export function foldersById(folders: FolderSummary[]) {
   const index = new Map(folders.map(f => [f.id,f]))
   return new Map(folders.map(f => {
@@ -20,8 +22,8 @@ export function foldersById(folders: FolderSummary[]) {
       names.unshift(node.name)
       node = index.get(node.parentId || '')
     }
-    return [f.id,{label:names.join(' / '),ids}]
-  }))
+    return [f.id,{label:names.join(' / '),ids}] as const
+  }).sort((a,b) => compareNames(a[1].label,b[1].label)))
 }
 const compact = (s:string) => s.normalize('NFC').toLowerCase().replace(/\s+/gu,'')
 export function matches(s:string, search:string) {
@@ -47,18 +49,93 @@ export function screenOf(graph:FlowGraph): WorkScreen | undefined {
       keys.add(f.key)
       return f.kind === 'select' && (!Array.isArray(f.options) || !f.options.length || !f.options.every(text))
     }) || (screen.results != null && (!Array.isArray(screen.results) ||
-       screen.results.some(x => !x || !text(x.label) || !text(x.node) || !keyOK(x.key))))) {
+       screen.results.some(x => !x || !text(x.label) || !text(x.node) || !resultKeyOK(x.key))))) {
     throw new Error('실행 화면의 제목과 입력 이름, 중복 키 또는 선택 목록을 확인하세요.')
   }
   return screen
 }
-export function keysFor(nodes:GraphNode[], source:'env'|'input') {
+/** 노드의 표시 이름, 설명, 메모, 응답 선언은 실행 전 입력으로 해석하지 않는다. */
+export function keysFor(nodes: GraphNode[], source: 'env' | 'input') {
   const keys = new Set<string>()
-  const content = JSON.stringify(nodes.filter(n => !['start','note','group'].includes(n.type)))
-  for (const match of content.matchAll(/\{\{\s*([^@{}\s]+)\s*@(env|input)\s*\}\}/g)) {
-    if (match[2] === source && keyOK(match[1])) keys.add(match[1])
+  const read = (value?: string | null, binding?: Binding | null) => {
+    if (binding) {
+      if (binding.sourceId === source && !binding.scope && keyOK(binding.key)) keys.add(binding.key)
+      return
+    }
+    if (typeof value !== 'string') return
+    for (const match of value.matchAll(/\{\{\s*([^@{}\s]+)@(env|input)\s*\}\}/g)) {
+      if (match[2] === source && keyOK(match[1])) keys.add(match[1])
+    }
   }
-  return Array.from(keys)
+  const rows = (fields?: NodeField[]) => fields?.forEach(f => {
+    if (f.key?.trim()) read(f.value, f.bound)
+  })
+  for (const n of nodes) {
+    switch (n.type) {
+      case 'http':
+        if (!n.agentMock || n.reqMode === 'client') read(n.baseUrl, n.baseUrlBound)
+        read(n.path)
+        if (n.paramsRaw) read(n.rawParams)
+        else rows(n.fields?.params)
+        if (n.headersRaw) read(n.rawHeaders)
+        else rows(n.fields?.headers)
+        if (!['GET', 'HEAD'].includes((n.method ?? 'GET').toUpperCase())) {
+          if (n.jsonRaw || n.bodyType === 'raw' || n.bodyType === 'xml') read(n.rawBody)
+          else rows(n.fields?.body)
+        }
+        break
+      case 'tcp':
+        if (!n.agentMock) {
+          read(n.tcpHost)
+          if (source === 'env' && n.tcpPortEnvKey && keyOK(n.tcpPortEnvKey)) keys.add(n.tcpPortEnvKey)
+        }
+        for (const v of Object.values(n.tcpValues ?? {})) read(v)
+        break
+      case 'set': rows(n.vars); break
+      case 'if': case 'assert': read(n.condition); break
+      case 'transform':
+        rows(n.fields?.body)
+        for (const v of Object.values(n.config ?? {})) read(v)
+        break
+      case 'form': case 'wait': case 'input':
+        if (n.type === 'form' || n.formAction) {
+          read(n.formAction)
+          if (n.jsonRaw) read(n.rawBody)
+          else rows(n.fields?.body)
+        } else if (n.type === 'input' || n.waitFields?.length) read(n.waitMsg)
+        break
+    }
+  }
+  return [...keys]
+}
+
+function resultKeyOK(path: string) {
+  if (typeof path !== 'string' || path.split(/[.[\]]/).some(k => ['__proto__', 'prototype', 'constructor'].includes(k))) return false
+  if (keyOK(path)) return true
+  return path.length <= 256 && /^(?:[\w가-힣-]+|\[\d+\])(?:\.[\w가-힣-]+|\[\d+\])*$/.test(path)
+}
+
+/** PC의 선택 출력은 경로 자체가 키가 될 수 있다. 서버 응답은 같은 경로를 중첩 객체에서 찾는다. */
+export function resultValue(data: unknown, path: string): unknown {
+  if (!resultKeyOK(path)) return
+  let value = Array.isArray(data) && !path.startsWith('[') ? data[0] : data
+  if (value && typeof value === 'object' && Object.hasOwn(value, path)) return (value as Record<string, unknown>)[path]
+  for (const part of path.replace(/\[(\d+)\]/g, '.$1').split('.').filter(Boolean)) {
+    if (!value || typeof value !== 'object' || !Object.hasOwn(value, part)) return
+    if (Array.isArray(value) && !/^\d+$/.test(part)) return
+    value = (value as Record<string, unknown>)[part]
+  }
+  return value
+}
+
+export function resultKeys(node: GraphNode | undefined) {
+  if (!node) return []
+  const keys = [
+    ...(node.outputs ?? []).filter(o => o.type !== 'secret').map(o => o.key),
+    ...(node.vars ?? []).filter(v => !v.secret).map(v => v.key),
+    ...(node.waitFields ?? []).map(f => f.key),
+  ]
+  return [...new Set(keys.filter(resultKeyOK))]
 }
 export function parseWorkflow(text:string): FlowGraph {
   let root

@@ -1,0 +1,98 @@
+.page-fields {
+  container-type: inline-size;
+  color: var(--fl-text);
+  font-size: 13px;
+  min-width: 0;
+}
+.page-fields section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  border-top: 1px solid var(--fl-border);
+  padding-top: 12px;
+}
+.page-fields section + section { margin-top: 18px }
+.page-fields button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  background: transparent;
+  border: 0;
+  border-radius: var(--fl-radius-sm);
+  color: var(--fl-text-soft);
+  font: inherit;
+  font-weight: 550;
+  min-height: 30px;
+  padding: 4px 7px;
+}
+.page-fields button:focus-visible { outline: 2px solid var(--fl-focus); outline-offset: 1px }
+.pf-heading, .pf-actions, .pf-chips { display: flex; align-items: center; gap: 5px; flex-wrap: wrap }
+.pf-heading { justify-content: space-between }
+.pf-heading h3 { margin: 0; font-size: 14px; font-weight: 670 }
+.pf-heading span, .page-fields small { font-size: 12px; font-weight: 500; color: var(--fl-text-muted) }
+.pf-heading span { margin-left: 3px }
+.page-fields .pf-add, .pf-chips button { color: var(--fl-primary) }
+.pf-chips { max-height: 130px; overflow: auto; padding: 3px; margin-bottom: 1px }
+.pf-chips button {
+  max-width: 100%;
+  min-height: 28px;
+  font-size: 12px;
+  background-color: color-mix(in srgb, var(--fl-primary) 8%, transparent);
+  border-radius: var(--fl-radius-pill);
+  padding: 4px 10px 4px 7px;
+  overflow-wrap: anywhere;
+}
+.pf-item {
+  border-radius: var(--fl-radius);
+  border: 1px solid var(--fl-border);
+  background-color: var(--fl-surface);
+}
+.page-fields .pf-summary {
+  width: 100%;
+  justify-content: space-between;
+  min-height: 38px;
+  padding: 7px 10px;
+  gap: 8px;
+  text-align: left;
+}
+.pf-summary strong, .pf-summary span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.pf-summary strong { flex: 1; font-weight: 600 }
+.pf-summary span { max-width: 49%; color: var(--fl-text-muted); font-weight: 450; font-size: 12px }
+.pf-summary[aria-expanded=true] { background-color: var(--fl-surface-hover) }
+.pf-summary[aria-expanded=true] svg, .pf-actions button:first-child svg { transform: rotate(180deg) }
+.pf-edit {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 10px;
+}
+.pf-edit label { display: grid; gap: 5px; min-width: 0; font-weight: 550; font-size: 12px; color: var(--fl-text-soft) }
+.page-fields :is(input:not([type=checkbox]), select, textarea) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  padding: 6px 8px;
+  font-size: 13px;
+  font-weight: 450;
+  line-height: 1.4;
+  color: var(--fl-text);
+  background-color: var(--fl-surface);
+  border-radius: var(--fl-radius-sm);
+  border: 1px solid var(--fl-control-border-soft);
+  text-overflow: ellipsis;
+}
+.pf-edit textarea { resize: vertical }
+.pf-edit .pf-required { display: flex; align-items: center; align-self: end; min-height: 34px; gap: 6px }
+.pf-required input { margin: 0; width: 15px; height: 15px }
+.pf-wide, .pf-path, .pf-actions { grid-column: 1 / -1 }
+.pf-actions button { font-size: 12px }
+.pf-actions button:last-child { margin-left: auto; color: var(--fl-fail) }
+@container (width < 250px) {
+  .pf-edit { grid-template-columns: minmax(0, 1fr) }
+}
+@container (width >= 540px) {
+  .pf-edit { grid-template-columns: 1fr 1fr 1fr auto; align-items: end }
+  .pf-path { grid-column: 3 / -1 }
+}

@@ -1,5 +1,6 @@
 package com.flowlink.mock
 
+import com.flowlink.common.error.BadRequestException
 import org.springframework.stereotype.Component
 import java.util.concurrent.ConcurrentHashMap
 
@@ -48,7 +49,9 @@ class MockSecretProvider(private val loader: MockScopeLoader) {
     fun scope(tenantId: String, environment: String?, cached: Boolean = true, workspaceId: java.util.UUID? = null, spec: MockSpec? = null): Scope {
         val env = environment?.trim().orEmpty()
         // 중앙 자원은 현재 PC 계정을 매번 검증한다. 이전 계정의 복호화 값을 캐시에서 재사용하지 않는다.
-        if (spec?.resourceWorkspaceId != null) return loader.load(tenantId, env, workspaceId, spec)
+        if (spec != null && (spec.resourceWorkspaceId != null || !spec.envSource.isNullOrBlank())) {
+            return loader.load(tenantId, env, workspaceId, spec)
+        }
         val key = "$tenantId|$workspaceId|$env"
         val now = System.currentTimeMillis()
         if (cached) cache[key]?.let { if (now - it.at < TTL_MS) return it.scope }
@@ -71,5 +74,9 @@ class MockSecretProvider(private val loader: MockScopeLoader) {
 
 fun interface MockScopeLoader {
     fun load(tenantId: String, environment: String, workspaceId: java.util.UUID?): MockSecretProvider.Scope
-    fun load(tenantId: String, environment: String, workspaceId: java.util.UUID?, spec: MockSpec): MockSecretProvider.Scope = load(tenantId, environment, workspaceId)
+    fun load(tenantId: String, environment: String, workspaceId: java.util.UUID?, spec: MockSpec): MockSecretProvider.Scope {
+        if (!spec.envSource.isNullOrBlank() && spec.envSource != "local")
+            throw BadRequestException("이 실행기에서는 선택한 환경 출처를 사용할 수 없습니다.")
+        return load(tenantId, environment, workspaceId)
+    }
 }

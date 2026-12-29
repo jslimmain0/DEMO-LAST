@@ -45,6 +45,7 @@ const text = node => Array.isArray(node) ? node.map(text).join('') : node && typ
 function render() { stateIndex = refIndex = 0; effects.length = mutationOptions.length = 0; return exported.CentralPlugins() }
 const button = (tree, label) => walk(tree, node => node.type === 'button' && text(node).trim() === label)[0]
 let tree = render()
+assert.equal(walk(tree, node => node.props?.['aria-label'] === '목록 정렬')[0].props.value, 'name')
 effects.find(effect => String(effect).includes('setDraft({ id: d.id'))()
 tree = render()
 let group = walk(tree, node => node.props?.['aria-label'] === '플러그인 작업')[0]

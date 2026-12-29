@@ -62,7 +62,7 @@ class ForceLoginSecurityTest {
     }
 
     @Test
-    fun `개인 AI는 서버에 등록하지 않고 공유 스키마만 제공하며 인증 경계를 유지한다`() {
+    fun `서버는 폐기된 대화 API를 등록하지 않고 공유 스키마의 인증 경계를 유지한다`() {
         mvc.perform(get("/api/v1/assistant/config")).andExpect(status().isUnauthorized)
         val token = appJwt.issue("alice")
         mvc.perform(get("/api/v1/assistant/config").header("Authorization", "Bearer $token")).andExpect(status().isNotFound)
@@ -93,7 +93,7 @@ class ForceLoginSecurityTest {
 
 /**
  * github + 게스트 스위치 ON(guest-enabled=true) — MCP 에이전트가 로그인 없이 쓰라고 남겨 둔 통로.
- * 무인증 API 허용(게스트 전권), assistant 만 로그인 필수.
+ * 무인증 API 허용(게스트 전권).
  */
 @SpringBootTest(classes = [com.flowlink.FlowlinkApplication::class, com.flowlink.server.ServerFeatures::class])
 @AutoConfigureMockMvc
@@ -123,8 +123,10 @@ class GuestModeEnabledTest {
     }
 
     @Test
-    fun `게스트 - assistant 는 401`() {
-        mvc.perform(get("/api/v1/assistant/config")).andExpect(status().isUnauthorized)
+    fun `게스트 모드에서도 폐기된 대화와 계정 연결 API는 없다`() {
+        mvc.perform(get("/api/v1/assistant/config")).andExpect(status().isNotFound)
+        mvc.perform(post("/api/v1/assistant/chat")).andExpect(status().isNotFound)
+        mvc.perform(post("/api/v1/assistant/oauth/device/start")).andExpect(status().isNotFound)
     }
 
     @Test

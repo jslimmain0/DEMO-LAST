@@ -4,14 +4,10 @@ import { mockCapabilities, validateProtocol, protocolPreview, mockPlanPreview, m
 const now = () => new Date().toISOString()
 export function createMockFeatures(state) {
   const { origin, scenario, flows, folders, mocks, protocols, plugins, executions, workspaces, environments, central, versions, members, version, mockSummary, fail } = state
-  const sessions = []
   const triggers = []
   const running = new Map()
   const logs = new Map()
   const tcpSessions = new Map()
-  let skills = { instructions: '프론트 테스트용 AI 응답입니다.', user: [] }
-  let oauth = false
-  let model = 'mock-model'
   const meta = { id: 'mock-transform', label: 'Mock 변환', description: 'UI 테스트용 고정 응답', kind: 'transform', inputs: [{ key: 'input', label: '입력', type: 'string' }], outputs: [{ key: 'result', label: '결과', type: 'string' }], params: [] }
   const users = [{ username: 'mock-dev', globalRole: 'ADMIN', status: 'APPROVED', lastSeenAt: now(), createdAt: now() }, { username: 'waiting-user', globalRole: 'MEMBER', status: 'PENDING', lastSeenAt: now(), createdAt: now() }]
   const scoped = (list, workspaceId) => list.filter(i => i.workspaceId === workspaceId)
@@ -193,28 +189,6 @@ export function createMockFeatures(state) {
     if (resource === 'admin') {
       if (id === 'me') return { username: 'mock-dev', admin: scenario.role !== 'viewer' && scenario.role !== 'editor' && scenario.role !== 'pending', authenticated: true, pendingCount: users.filter(u => u.status === 'PENDING').length, pendingPlugins: plugins.filter(p => p.status === 'PENDING').length, myStatus: scenario.role === 'pending' ? 'PENDING' : 'APPROVED' }
       if (id === 'users') { if (scenario.role && scenario.role !== 'admin') fail(403, 'Mock: 관리자 권한이 필요합니다.'); if (!action && method === 'GET') return users; const index = users.findIndex(u => u.username === action); if (index < 0) fail(404, '사용자가 없습니다.'); if (method === 'PUT') { Object.assign(users[index], body); return users[index] } if (method === 'DELETE') { users.splice(index, 1); return {} } }
-    }
-    if (resource === 'assistant') {
-      if (id === 'config') return { available: true, usingRealLlm: false, model, authMode: 'stub' }
-      if (id === 'skills') { if (method === 'PUT') skills.user = body.user; return skills }
-      if (id === 'instructions' && method === 'PUT') { skills.instructions = body.instructions; return skills }
-      if (['chat', 'mock', 'protocol'].includes(id) && method === 'POST') return { reply: '프론트 테스트용 고정 AI 응답입니다. 실제 모델 호출은 수행하지 않았습니다.', graph: id === 'chat' ? body.graph ?? structuredClone(flows[0].graph) : null, spec: id === 'mock' ? body.spec ?? structuredClone(mocks[0].spec) : id === 'protocol' ? body.spec ?? structuredClone(protocols[0].spec) : null, stub: true, model }
-      if (id === 'oauth') {
-        if (action === 'device') { oauth = true; return { userCode: 'MOCK-CODE', verificationUri: 'http://127.0.0.1:5174/__mock', expiresIn: 900, intervalSec: 1 } }
-        if (action === 'disconnect') { oauth = false; return {} }
-        if (action === 'status') return { connected: oauth, pending: false, error: null }
-        if (action === 'models') return { models: [{ id: 'mock-model', name: 'Mock 모델', premium: false }, { id: 'mock-premium', name: 'Mock 프리미엄', premium: true }], current: model }
-        if (action === 'model' && method === 'PUT') { model = body.model; return { current: model } }
-        if (action === 'info') return { connected: oauth, login: oauth ? 'mock-dev' : null, avatarUrl: null, plan: oauth ? 'Mock 요금제' : null, sku: 'mock', chatEnabled: oauth, agentEnabled: oauth, quotaResetDate: null, quotas: [{ id: 'premium', label: 'Mock 요청', unlimited: false, percentRemaining: 80, remaining: 80, entitlement: 100, used: 20, overagePermitted: false }], currentModel: model, tokenExpiresAt: Date.now() + 3600000 }
-      }
-      if (id === 'sessions') {
-        if (!action && method === 'GET') return sessions.map(s => ({ ...s, messageCount: s.messages.length }))
-        if (!action && method === 'POST') { const session = { id: randomUUID(), title: body.title ?? 'Mock 대화', messages: body.messages ?? [], updatedAt: now() }; sessions.unshift(session); return session }
-        const index = sessions.findIndex(s => s.id === action); if (index < 0) fail(404, '대화가 없습니다.')
-        if (method === 'DELETE') { sessions.splice(index, 1); return {} }
-        if (method === 'PUT') Object.assign(sessions[index], body, { updatedAt: now() })
-        return sessions[index]
-      }
     }
     if (resource === 'workspaces' && id) {
       const workspace = workspaces.find(w => w.id === id); if (!workspace) fail(404, '공간이 없습니다.')

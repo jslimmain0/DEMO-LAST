@@ -62,7 +62,61 @@ class AgentCentralResourcesTest {
                 verify(resources, never()).environment("dev", owner)
                 verify(resources, never()).environment("dev", null)
             }
-            if (local && source == "server") verify(resources, atLeastOnce()).centralEnvironment("dev", identity)
+            if (local && source == "server") verify(resources).centralEnvironment("dev", identity)
+        }
+    }
+
+    @Test fun `PC execution reads the server environment once per run and stops on lookup failure`() {
+        val resources = resources(true)
+        `when`(resources.centralEnvironment("dev", identity))
+            .thenReturn(mapOf("ORIGIN" to "first"), mapOf("ORIGIN" to "second"))
+            .thenThrow(IllegalStateException("offline"))
+        val rest = RestClient.builder()
+        val server = MockRestServiceServer.bindTo(rest).build()
+        for (origin in listOf("first", "second")) {
+            server.expect(requestTo("https://$origin.test")).andRespond(withSuccess("ok", MediaType.TEXT_PLAIN))
+        }
+        val n = node("""{"id":"n","type":"http","executionAgent":"local","baseUrl":"https://{{ ORIGIN@env }}.test","respType":"text"}""")
+        val request = AgentNodeRequest(UUID.randomUUID(), UUID.randomUUID(), n, workspaceId = "owner", envName = "dev",
+            resourceWorkspaceId = "public", resourceIdentity = identity, envSource = "server")
+        val executor = realExecutor(resources, rest.build())
+        try {
+            repeat(2) { assertTrue(executor.execute(request).result.ok) }
+            assertFalse(executor.execute(request).result.ok)
+            verify(resources, times(3)).centralEnvironment("dev", identity)
+            verify(resources, never()).environment("dev", owner)
+            server.verify()
+        } finally {
+            executor.closeTcpSessions()
+        }
+    }
+
+    @Test fun `explicit sources reject env in values while legacy inputs and PC snapshot seeds still work`() {
+        val resources = resources(false)
+        val rest = RestClient.builder()
+        val server = MockRestServiceServer.bindTo(rest).build()
+        for (origin in listOf("legacy", "pc")) {
+            server.expect(requestTo("https://$origin.test")).andRespond(withSuccess("ok", MediaType.TEXT_PLAIN))
+        }
+        val n = node("""{"id":"n","type":"http","executionAgent":"server","baseUrl":"https://{{ ORIGIN@env }}.test","respType":"text"}""")
+        val request = AgentNodeRequest(UUID.randomUUID(), UUID.randomUUID(), n, workspaceId = "owner", crossBoundary = false,
+            values = mapOf("env" to mapOf("ORIGIN" to "legacy")))
+        val snapshot = mapOf("env" to mapOf("ORIGIN" to "pc"))
+        val executor = realExecutor(resources, rest.build())
+        try {
+            for (cross in listOf(false, true)) for (source in listOf("server", "local")) {
+                val attempt = request.copy(envName = "dev", crossBoundary = cross, envSource = source,
+                    seeds = if (source == "local") snapshot else emptyMap())
+                val result = executor.execute(attempt).result
+                assertFalse(result.ok)
+                assertTrue(result.responseText.orEmpty().contains("환경·시크릿"))
+            }
+            `when`(resources.environmentExists(null, owner)).thenReturn(true)
+            assertTrue(executor.execute(request).result.ok)
+            assertTrue(executor.execute(request.copy(values = emptyMap(), envSource = "local", seeds = snapshot)).result.ok)
+            server.verify()
+        } finally {
+            executor.closeTcpSessions()
         }
     }
 
@@ -170,5 +224,28 @@ class AgentCentralResourcesTest {
         val local = AgentNodeExecutor(engine, resources(true), json, tokens, mock(TransformRegistry::class.java))
         assertFalse(local.execute(request.copy(node = n.copy(executionAgent = "local"), envSource = "server", resourceWorkspaceId = "public")).result.ok)
         verifyNoInteractions(engine)
+    }
+
+    @Test fun responseHintsNeverExpandTheOutputContract() {
+        val resources = resources(true)
+        val rest = RestClient.builder()
+        val server = MockRestServiceServer.bindTo(rest).build()
+        repeat(2) {
+            server.expect(requestTo("https://example.test")).andRespond(withSuccess(
+                """{"orderId":"PAY-1048","approval":{"code":"DEMO-7654"},"amount":32000}""", MediaType.APPLICATION_JSON))
+        }
+        val n = node("""{"id":"n","type":"http","executionAgent":"local","method":"GET","baseUrl":"https://example.test","respType":"json"}""")
+        val request = AgentNodeRequest(UUID.randomUUID(), UUID.randomUUID(), n, workspaceId = "owner", envName = "dev",
+            resourceWorkspaceId = "public", resourceIdentity = identity, envSource = "local", allowedOutputs = listOf("orderId", "httpStatus"))
+        val executor = realExecutor(resources, rest.build())
+        val outcome = executor.execute(request)
+        assertTrue(outcome.result.ok)
+        assertEquals(mapOf("orderId" to "string", "approval" to "object", "approval.code" to "string", "amount" to "number"), outcome.responseHints?.fields)
+        assertEquals(mapOf("orderId" to "PAY-1048", "httpStatus" to 200), outcome.result.value)
+        assertFalse(json.toJson(outcome).contains("approval"))
+        assertFalse(json.toJson(outcome).contains("DEMO-7654"))
+        val restricted = executor.execute(request.copy(node = n.copy(agentOutputs = listOf("orderId"))))
+        assertNull(restricted.responseHints)
+        server.verify()
     }
 }

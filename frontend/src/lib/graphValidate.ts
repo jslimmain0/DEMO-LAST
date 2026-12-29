@@ -1,7 +1,7 @@
 import type { FlowGraph } from '../api/types'
 
 /**
- * 캔버스에 로드하기 전 그래프 JSON 형태 검증(수동 가져오기·AI 어시스턴트 공용).
+ * 캔버스에 로드하기 전 그래프 JSON 형태 검증.
  * React Flow 키가 깨지지 않도록 nodes 배열·문자열 id·중복 없음·edges 배열을 확인.
  * @returns 오류 메시지(있으면) 또는 null(유효).
  */

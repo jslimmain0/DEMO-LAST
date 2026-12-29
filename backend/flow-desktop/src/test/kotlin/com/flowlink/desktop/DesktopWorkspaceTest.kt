@@ -32,6 +32,13 @@ class DesktopWorkspaceTest {
     @Autowired lateinit var mockRepo: MockServerRepository
     @Autowired lateinit var executions: com.flowlink.execution.ExecutionService
 
+    @Test fun `PC에는 공유 명세만 남고 대화와 계정 연결 경로가 없다`(
+        @Autowired mappings: org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping,
+    ) {
+        val paths = mappings.handlerMethods.keys.flatMap { it.patternValues }
+        assertThat(paths).contains("/api/v1/schemas").noneMatch { it.startsWith("/api/v1/assistant") }
+    }
+
     @Test fun `PC는 개인 H2 공간만 제공하고 구 미분류 데이터도 같은 개인 공간에 보존한다`() {
         val personal = workspace.listMine().single()
         assertThat(personal.kind).isEqualTo("PERSONAL")

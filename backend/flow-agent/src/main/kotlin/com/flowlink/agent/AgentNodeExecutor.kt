@@ -41,13 +41,15 @@ class AgentNodeExecutor(
         else Scopes(owner, resources.workspaceScope("public"), null, shared = true)
     }
 
-    private fun environment(scope: java.util.UUID?, name: String?, source: String?, resourceIdentity: CentralResourceIdentity?, snapshot: Map<String, Any?>?, load: Boolean = true): Map<String, Any?> {
+    private enum class EnvironmentUse { INSPECT, EXECUTE, DIAGNOSTICS }
+
+    private fun environment(scope: java.util.UUID?, name: String?, source: String?, resourceIdentity: CentralResourceIdentity?, snapshot: Map<String, Any?>?, use: EnvironmentUse): Map<String, Any?> {
         if (source != null && source !in setOf("local", "server")) throw BadRequestException("알 수 없는 환경 출처입니다.")
         if (source == "server" && runtime == "local") return resources.centralEnvironment(name, identity(resourceIdentity))
         if (source == "local" && runtime == "server") return snapshot ?: throw BadRequestException("선택한 PC 환경의 실행 값이 필요합니다.")
         val destination = if (source == "server") resources.workspaceScope("public") else scope
-        if (!load && !resources.environmentExists(name, destination)) throw BadRequestException("실행 에이전트에 선택한 환경이 없습니다: $name")
-        return if (load) resources.environment(name, destination) else emptyMap()
+        if (use != EnvironmentUse.DIAGNOSTICS && !resources.environmentExists(name, destination)) throw BadRequestException("실행 에이전트에 선택한 환경이 없습니다: $name")
+        return if (use == EnvironmentUse.INSPECT) emptyMap() else resources.environment(name, destination)
     }
 
     private fun secrets(node: GraphNode, scope: Scopes, envName: String?, envSource: String?, includeProtocol: Boolean = true): Map<String, String> {
@@ -62,7 +64,11 @@ class AgentNodeExecutor(
         if (node.nodeType() == NodeType.TRANSFORM && runtime == "local") throw BadRequestException("플러그인은 중앙 서버에서만 실행합니다.")
         if (node.nodeType() != NodeType.TRANSFORM && !ownerResources(node) && (node.executionAgent ?: runtime) != runtime) throw BadRequestException("선택한 에이전트와 실제 실행 프로세스가 다릅니다.")
         val scope = scopes(workspaceId, resourceWorkspaceId, resourceIdentity)
-        environment(scope.owner, envName, envSource, resourceIdentity, environmentSnapshot, load = false)
+        environment(scope.owner, envName, envSource, resourceIdentity, environmentSnapshot, EnvironmentUse.INSPECT)
+        return inspectDependencies(node, scope)
+    }
+
+    private fun inspectDependencies(node: GraphNode, scope: Scopes): Map<String, String> {
         if (!ownerResources(node) && !node.agentMock.isNullOrBlank()) resources.mockTarget(node.agentMock, scope.owner)
         val hashes = linkedMapOf<String, String>()
         if (node.nodeType() == NodeType.TCP) hashes["protocol"] = if (scope.shared && runtime == "local") resources.centralProtocolFingerprint(node.protocolId ?: "", identity(scope.identity))
@@ -75,7 +81,7 @@ class AgentNodeExecutor(
     fun targetDiagnostics(node: GraphNode, workspaceId: String?, envName: String?, resourceWorkspaceId: String? = null, resourceIdentity: CentralResourceIdentity? = null, envSource: String? = null, environmentSnapshot: Map<String, Any?>? = null): Map<String, Any?> {
         val node = if (node.usesWorkflowContext() || node.effectiveType() in setOf(NodeType.FORM, NodeType.INPUT, NodeType.WAIT)) node.copy(agentMock = null, executionAgent = runtime) else node
         val scope = scopes(workspaceId, resourceWorkspaceId, resourceIdentity)
-        val env = environment(scope.owner, envName, envSource, resourceIdentity, environmentSnapshot)
+        val env = environment(scope.owner, envName, envSource, resourceIdentity, environmentSnapshot, EnvironmentUse.DIAGNOSTICS)
         val secretValues = secrets(node, scope, envName, envSource, includeProtocol = false)
         val ctx = ExecutionContext().apply { this.workspaceId = scope.resource; this.resourceIdentity = scope.identity; putOutput("env", env); putSeed("secret", secretValues) }
         if (!node.agentMock.isNullOrBlank()) {
@@ -99,6 +105,7 @@ class AgentNodeExecutor(
     }
 
     fun execute(request: AgentNodeRequest, sessionOwner: List<String> = emptyList(), canSendTcp: () -> Boolean = { true }): AgentNodeResult {
+        var hints: ResponseHints? = null
         val started = System.nanoTime()
         val knownSecrets = linkedSetOf<String>()
         val result = try {
@@ -110,17 +117,18 @@ class AgentNodeExecutor(
                 throw BadRequestException("에이전트에서 독립 실행할 수 없는 노드입니다.")
             if (node.reqMode == "client") throw BadRequestException("브라우저 요청은 에이전트 작업으로 실행할 수 없습니다.")
             if (request.values.containsKey("secret") || request.seeds.containsKey("secret") ||
-                (request.crossBoundary && (request.values.containsKey("env") || request.seeds.containsKey("env")) &&
-                    !(request.envSource == "local" && runtime == "server" && !request.values.containsKey("env") && request.seeds["env"] is Map<*, *>)))
+                ((request.crossBoundary || request.envSource != null) && request.values.containsKey("env")) ||
+                (request.crossBoundary && request.seeds.containsKey("env") &&
+                    !(request.envSource == "local" && runtime == "server" && request.seeds["env"] is Map<*, *>)))
                 throw BadRequestException("환경·시크릿은 실행 에이전트에서 해석해야 합니다.")
             if (request.crossBoundary && request.envName == null && request.envSource == null) throw BadRequestException("목적지 환경을 명시적으로 선택하세요. 공통 환경은 빈 문자열로 선택합니다.")
             val scope = scopes(request.workspaceId, request.resourceWorkspaceId, request.resourceIdentity)
             @Suppress("UNCHECKED_CAST")
             val snapshot = (request.seeds["env"] as? Map<*, *>)?.takeIf { it.keys.all { key -> key is String } } as? Map<String, Any?>
-            val hashes = inspect(node, request.workspaceId, request.envName, request.resourceWorkspaceId, request.resourceIdentity, request.envSource, snapshot)
+            val env = environment(scope.owner, request.envName, request.envSource, request.resourceIdentity, snapshot, EnvironmentUse.EXECUTE)
+            val hashes = inspectDependencies(node, scope)
             if (request.dependencyHashes.any { (key, hash) -> hashes[key] != hash })
                 throw BadRequestException("전문·플러그인 버전이 실행 계획과 다릅니다. 자원을 확인한 후 다시 실행하세요.")
-            val env = environment(scope.owner, request.envName, request.envSource, request.resourceIdentity, snapshot)
             val ctx = ExecutionContext().apply {
                 tcpSessions = this@AgentNodeExecutor.tcpSessions
                 borrowedTcpSessions = true
@@ -153,6 +161,11 @@ class AgentNodeExecutor(
                 else -> value.toString().let { val safe = SecretMasker.mask(it, masks); if (safe == it) value else safe }
             }
             if (request.crossBoundary) {
+                // 공용 자원을 쓰는 같은 공간의 HTTP도 선택된 값만 반환한다. 키 제안은 원본 프로세스에서만 받는다.
+                if (request.resourceWorkspaceId == "public" && node.nodeType() == NodeType.HTTP && node.agentOutputs == null &&
+                    node.respType !in setOf("text", "binary") && raw.value != null) {
+                    hints = ResponseHints.collect(raw.value, masks)
+                }
                 fun selected(value: Any?, keys: List<String>): Map<String, Any?> {
                     val source = ExecutionContext().apply { putOutput("result", value) }
                     return keys.filterNot { it == "_tcpTransport" || it.startsWith("_tcpTransport.") }.associateWith { tokens.resolveTokenObject(it, false, "result", source) }
@@ -174,6 +187,6 @@ class AgentNodeExecutor(
             NodeResult.fail(null, "에이전트 준비 확인", SecretMasker.mask(e.message ?: "노드 실행을 준비하지 못했습니다.", SecretMasker.variants(knownSecrets)))
         }
         if (!result.ok || result.uncertain) invalidateTcpExecution(request.executionId, sessionOwner)
-        return AgentNodeResult(result, (System.nanoTime() - started) / 1_000_000)
+        return AgentNodeResult(result, (System.nanoTime() - started) / 1_000_000, hints)
     }
 }

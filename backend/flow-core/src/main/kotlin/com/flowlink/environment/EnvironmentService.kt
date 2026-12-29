@@ -70,6 +70,22 @@ class EnvironmentService(
         return repo.findByTenantIdAndWorkspaceKeyAndName(tenant(), resourceWorkspace.key(workspaceId), n).map { parseVars(it.varsJson) }.orElse(emptyMap())
     }
 
+    /** 명시적으로 고른 환경은 한 번의 조회로 읽는다. ‘선택 안 함’만 빈 환경으로 처리한다. */
+    @Transactional(readOnly = true)
+    fun requireVars(name: String?, workspaceId: UUID? = null): Map<String, String> {
+        val n = name?.trim()?.takeIf { it.isNotEmpty() } ?: return emptyMap()
+        val entry = repo.findByTenantIdAndWorkspaceKeyAndName(tenant(), resourceWorkspace.key(workspaceId), n)
+            .orElseThrow { BadRequestException("선택한 환경이 없습니다: $n. 환경을 다시 선택하세요.") }
+        return try {
+            val data = json.mapper().readTree(entry.varsJson)
+            if (data == null || !data.isObject || data.any { !it.isTextual })
+                throw BadRequestException("선택한 환경의 변수를 읽을 수 없습니다: $n")
+            data.fields().asSequence().associate { it.key to it.value.textValue() }
+        } catch (_: com.fasterxml.jackson.core.JsonProcessingException) {
+            throw BadRequestException("선택한 환경의 변수를 읽을 수 없습니다: $n")
+        }
+    }
+
     @Transactional(readOnly = true)
     fun exists(name: String?, workspaceId: UUID? = null): Boolean = name.isNullOrBlank() ||
         repo.findByTenantIdAndWorkspaceKeyAndName(tenant(), resourceWorkspace.key(workspaceId), name.trim()).isPresent

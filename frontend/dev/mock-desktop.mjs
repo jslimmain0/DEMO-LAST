@@ -115,7 +115,7 @@ export function installMockPresence(server, scenario) {
 
 export const mockControlPage = `<!doctype html><html lang="ko"><meta charset="utf-8"><title>FlowLink Mock 테스트 상태</title>
 <style>body{font:16px system-ui;max-width:760px;margin:40px auto;padding:0 24px;background:#151820;color:#eee}label{display:block;margin:18px 0}select,input,button{font:inherit;padding:8px;margin-left:12px}a{color:#8eafff}pre{white-space:pre-wrap}</style>
-<h1>데스크톱 Mock 테스트 상태</h1><p>모든 결과는 프론트 개발용 시뮬레이션입니다. 실제 설치·AI·외부 통신은 수행하지 않습니다.</p>
+<h1>데스크톱 Mock 테스트 상태</h1><p>모든 결과는 프론트 개발용 시뮬레이션입니다. 실제 설치·외부 통신은 수행하지 않습니다.</p>
 <form id="state"><label>실행 화면<select name="runtime"><option value="desktop">데스크톱 (PC + 서버)</option><option value="server">서버 브라우저</option></select></label>
 <label>서버 연결<select name="connected"><option value="true">연결됨</option><option value="false">연결 끊김</option></select></label>
 <label>권한<select name="role"><option value="admin">관리자</option><option value="editor">편집자</option><option value="viewer">읽기 전용</option><option value="pending">가입 승인 대기</option></select></label>

@@ -18,7 +18,7 @@ import javax.net.ssl.X509TrustManager
 
 /** 저장·관리 및 agent 구성만 등록한다. 중앙 서버/Windows 시작점은 각각 명시적으로 조립한다. */
 @SpringBootApplication
-@Import(com.flowlink.assistant.SchemaController::class)
+@Import(com.flowlink.schema.SchemaController::class)
 @ComponentScan(basePackages = [
     "com.flowlink.agent", "com.flowlink.codec", "com.flowlink.common",
     "com.flowlink.core", "com.flowlink.definition", "com.flowlink.environment", "com.flowlink.execution",
@@ -33,7 +33,7 @@ import javax.net.ssl.X509TrustManager
     ),
 ])
 @ConfigurationPropertiesScan(basePackages = [
-    "com.flowlink.assistant", "com.flowlink.execution", "com.flowlink.maintenance", "com.flowlink.notify",
+    "com.flowlink.execution", "com.flowlink.maintenance", "com.flowlink.notify",
     "com.flowlink.plugin", "com.flowlink.secret", "com.flowlink.security", "com.flowlink.trigger",
 ])
 class FlowlinkApplication

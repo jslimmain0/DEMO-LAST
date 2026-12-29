@@ -1,0 +1,202 @@
+{
+  "name": "카드 결제 승인 시뮬레이션",
+  "layoutDirection": "TB",
+  "resourceWorkspaceId": "public",
+  "nodes": [
+    {
+      "id": "start",
+      "name": "시작",
+      "type": "start",
+      "x": 521,
+      "y": 28,
+      "workScreen": {
+        "title": "카드 결제 테스트",
+        "description": "5만 원까지 승인되는 모의 결제입니다. 실제 청구는 없습니다.",
+        "submit": "결제 테스트",
+        "fields": [
+          {
+            "key": "orderId",
+            "label": "주문 번호",
+            "kind": "text"
+          },
+          {
+            "key": "amount",
+            "label": "결제 금액(원)",
+            "kind": "number"
+          }
+        ],
+        "results": [
+          {
+            "node": "receipt",
+            "key": "status",
+            "label": "결제 결과"
+          },
+          {
+            "node": "receipt",
+            "key": "orderId",
+            "label": "주문 번호"
+          },
+          {
+            "node": "receipt",
+            "key": "amount",
+            "label": "결제 금액"
+          },
+          {
+            "node": "receipt",
+            "key": "approvalNo",
+            "label": "승인 번호"
+          },
+          {
+            "node": "receipt",
+            "key": "code",
+            "label": "응답 코드"
+          }
+        ]
+      }
+    },
+    {
+      "id": "valid",
+      "name": "1원 이상 정수만 허용",
+      "type": "assert",
+      "x": 385,
+      "y": 158,
+      "condition": "{{ amount@input }} > 0 and {{ amount@input }} % 1 == 0"
+    },
+    {
+      "id": "limit",
+      "name": "5만 원 이하인가요?",
+      "type": "if",
+      "x": 385,
+      "y": 285,
+      "condition": "{{ amount@input }} <= 50000"
+    },
+    {
+      "id": "approve",
+      "name": "결제 승인",
+      "type": "set",
+      "x": 175,
+      "y": 438,
+      "vars": [
+        {
+          "id": "approve-status",
+          "key": "status",
+          "value": "승인"
+        },
+        {
+          "id": "approve-approvalNo",
+          "key": "approvalNo",
+          "value": "DEMO-1048"
+        },
+        {
+          "id": "approve-code",
+          "key": "code",
+          "value": "0000"
+        }
+      ]
+    },
+    {
+      "id": "decline",
+      "name": "한도 초과",
+      "type": "set",
+      "x": 595,
+      "y": 438,
+      "vars": [
+        {
+          "id": "decline-status",
+          "key": "status",
+          "value": "거절 · 한도 초과"
+        },
+        {
+          "id": "decline-approvalNo",
+          "key": "approvalNo",
+          "value": "발급 안 됨"
+        },
+        {
+          "id": "decline-code",
+          "key": "code",
+          "value": "0051"
+        }
+      ]
+    },
+    {
+      "id": "receipt",
+      "name": "결제 결과 정리",
+      "type": "set",
+      "x": 385,
+      "y": 594,
+      "vars": [
+        {
+          "id": "receipt-status",
+          "key": "status",
+          "value": "{{ status }}"
+        },
+        {
+          "id": "receipt-orderId",
+          "key": "orderId",
+          "value": "{{ orderId@input }}"
+        },
+        {
+          "id": "receipt-amount",
+          "key": "amount",
+          "value": "{{ amount@input }}원"
+        },
+        {
+          "id": "receipt-approvalNo",
+          "key": "approvalNo",
+          "value": "{{ approvalNo }}"
+        },
+        {
+          "id": "receipt-code",
+          "key": "code",
+          "value": "{{ code }}"
+        }
+      ]
+    },
+    {
+      "id": "end",
+      "type": "end",
+      "name": "완료",
+      "x": 521,
+      "y": 726
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "from": "start",
+      "to": "valid"
+    },
+    {
+      "id": "e2",
+      "from": "valid",
+      "to": "limit"
+    },
+    {
+      "id": "e3",
+      "from": "limit",
+      "to": "approve",
+      "fromPort": "true"
+    },
+    {
+      "id": "e4",
+      "from": "limit",
+      "to": "decline",
+      "fromPort": "false"
+    },
+    {
+      "id": "e5",
+      "from": "approve",
+      "to": "receipt"
+    },
+    {
+      "id": "e6",
+      "from": "decline",
+      "to": "receipt"
+    },
+    {
+      "id": "e7",
+      "from": "receipt",
+      "to": "end"
+    }
+  ]
+}

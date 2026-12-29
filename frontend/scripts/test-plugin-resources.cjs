@@ -69,13 +69,33 @@ async function previewEnvironments() {
   function find(n) {if(ts.isVariableDeclaration(n) && n.name.getText(tree) === 'run') run = n.initializer.getText(tree); ts.forEachChild(n,find)}
   find(tree)
   const calls = []
-  let result, active = 'dev'
-  const context = {signature:'same',mounted:{current:true},target:{current:'same'},resources:{available:true},config:{},inputs:{},transform:{id:'same'},activeEnvName:()=>active,prepareForRun:async()=>{},setBusy(){},setResult:v=>{result=v},transformsApi:{preview:async(id,request)=>{calls.push(request); return {ok:true,outputs:{}}}}}
+  let result
+  const envStore = { active: 'dev' }, signature = { matches: () => true }
+  const context = {signature,envStore,origin:'server',mounted:{current:true},target:{current:signature},resources:{available:true},config:{},inputs:{},transform:{id:'same'},prepareForRun:async()=>{},setBusy(){},setResult:v=>{result=v},transformsApi:{preview:async(id,request)=>{calls.push(request); return {ok:true,outputs:{}}}}}
   const exported = {}
-  vm.runInNewContext(ts.transpileModule(`exports.run = ${run}`,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports:exported,...context})
+  const sandbox = {exports:exported,...context}
+  vm.runInNewContext(ts.transpileModule(`exports.run = ${run}`,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,sandbox)
   await exported.run(); assert.equal(calls.at(-1).environment,'dev')
-  active = ''; await exported.run(); assert.equal(calls.at(-1).environment,'')
+  envStore.active = ''; await exported.run(); assert.equal(calls.at(-1).environment,'')
   context.resources.available = false; await exported.run(); assert.equal(calls.length,2); assert.match(result.error,/공용·팀 공간과 서버 로그인/)
-  console.log('PASS: transform preview uses workflow environment and blocks unavailable central plugins')
+  context.resources.available = true
+  envStore.active = 'dev'
+  sandbox.origin = 'local'
+  await exported.run()
+  assert.equal(calls.at(-1).environment, null, 'a PC name must never select same-name server variables')
+  for (const sample of ['{{ base@env }}', '{{env.base}}']) {
+    sandbox.inputs = { value: sample }
+    await exported.run()
+    assert.match(result.error, /내 PC/)
+  }
+  assert.equal(calls.length, 3)
+  sandbox.origin = 'server'
+  sandbox.prepareForRun = async () => { throw new Error('환경 저장 실패') }
+  await exported.run()
+  assert.match(result.error, /저장 실패/)
+  sandbox.prepareForRun = async () => { context.target.current = {} }
+  await exported.run()
+  assert.equal(calls.length, 3, 'a failed write or changed account blocks preview')
+  console.log('PASS: transform preview uses workflow environment and blocks unavailable central plugins, PC name collisions and stale requests')
 }
 previewEnvironments().catch(error=>{console.error(error);process.exitCode=1})

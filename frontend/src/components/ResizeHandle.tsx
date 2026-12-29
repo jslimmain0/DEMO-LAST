@@ -1,6 +1,12 @@
 import type { CSSProperties, KeyboardEvent as RKeyboardEvent, PointerEvent as RPointerEvent } from 'react'
 import { useCallback, useEffect, useRef } from 'react'
 
+type DragEventName = 'pointermove' | 'pointerup' | 'pointercancel'
+interface DragTarget {
+  addEventListener(type: DragEventName, listener: (event: PointerEvent) => void): void
+  removeEventListener(type: DragEventName, listener: (event: PointerEvent) => void): void
+}
+
 // 패널 사이에 끼우는 드래그 리사이즈 손잡이. axis='x'면 너비, 'y'면 높이를 조절한다.
 // sign: 포인터 이동 방향 대비 크기가 커지는 방향(+1=오른쪽/아래로 끌수록 커짐, -1=왼쪽/위로 끌수록 커짐).
 // setPointerCapture 로 드래그를 손잡이 요소에 고정 → 캔버스 위/창 밖/취소(pointercancel)에서도 안전하게 종료.
@@ -33,71 +39,82 @@ export function ResizeHandle({
 
   const onPointerDown = useCallback(
     (e: RPointerEvent<HTMLDivElement>) => {
-      if (e.button !== 0) return
+      if (e.button !== 0 || cleanupRef.current) return
       e.preventDefault()
       const el = e.currentTarget
+      el.focus({ preventScroll: true })
       const pointerId = e.pointerId
+      let target: DragTarget = el
       try {
         el.setPointerCapture(pointerId)
       } catch {
-        /* 캡처 미지원 환경 무시 */
+        target = window
       }
       const start = axis === 'x' ? e.clientX : e.clientY
+      const { cursor, userSelect } = document.body.style
       const startSize = size
       let last = startSize
       const move = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return
         const cur = axis === 'x' ? ev.clientX : ev.clientY
-        last = Math.min(max, Math.max(min, startSize + sign * (cur - start)))
+        const next = Math.min(max, Math.max(min, startSize + sign * (cur - start)))
+        if (next === last) return
+        last = next
         onResize(last)
       }
-      const end = () => {
-        el.removeEventListener('pointermove', move)
-        el.removeEventListener('pointerup', end)
-        el.removeEventListener('pointercancel', end)
-        try {
-          el.releasePointerCapture(pointerId)
-        } catch {
-          /* 무시 */
-        }
-        document.body.style.cursor = ''
-        document.body.style.userSelect = ''
-        cleanupRef.current = null
-        onResizeEnd?.(last)
+      const end = (ev: PointerEvent) => {
+        if (ev.pointerId === pointerId) finish()
       }
-      el.addEventListener('pointermove', move)
-      el.addEventListener('pointerup', end)
-      el.addEventListener('pointercancel', end)
-      cleanupRef.current = end
+      const finish = () => {
+        if (cleanupRef.current !== finish) return
+        cleanupRef.current = null
+        target.removeEventListener('pointermove', move)
+        target.removeEventListener('pointerup', end)
+        target.removeEventListener('pointercancel', end)
+        el.removeEventListener('lostpointercapture', end)
+        window.removeEventListener('blur', finish)
+        try {
+          if (target === el) el.releasePointerCapture(pointerId)
+        } catch {
+          /* 브라우저에서 이미 해제한 경우 */
+        }
+        document.body.style.cursor = cursor
+        document.body.style.userSelect = userSelect
+        if (last !== startSize) onResizeEnd?.(last)
+      }
+      target.addEventListener('pointermove', move)
+      target.addEventListener('pointerup', end)
+      target.addEventListener('pointercancel', end)
+      el.addEventListener('lostpointercapture', end)
+      window.addEventListener('blur', finish)
+      cleanupRef.current = finish
       document.body.style.cursor = axis === 'x' ? 'col-resize' : 'row-resize'
       document.body.style.userSelect = 'none'
     },
     [axis, sign, size, min, max, onResize, onResizeEnd],
   )
 
-  const onKeyDown = (e: RKeyboardEvent<HTMLDivElement>) => {
-    const step = e.shiftKey ? 32 : 8
-    let delta = 0
-    if (axis === 'x') {
-      if (e.key === 'ArrowLeft') delta = -step
-      else if (e.key === 'ArrowRight') delta = step
-    } else {
-      if (e.key === 'ArrowUp') delta = -step
-      else if (e.key === 'ArrowDown') delta = step
-    }
-    if (delta !== 0) {
-      e.preventDefault()
-      const next = clamp(size + sign * delta)
-      onResize(next)
-      onResizeEnd?.(next)
-    }
-  }
-
-  // 더블클릭 = 기본 크기로 리셋
-  const onDoubleClick = () => {
-    if (defaultSize == null) return
-    const next = clamp(defaultSize)
+  const resize = (value: number) => {
+    const next = clamp(value)
     onResize(next)
     onResizeEnd?.(next)
+  }
+
+  const resetSize = () => {
+    if (defaultSize != null) resize(defaultSize)
+  }
+
+  const onKeyDown = (e: RKeyboardEvent<HTMLDivElement>) => {
+    const { key } = e
+    if (!key.startsWith('Arrow') && key !== 'Home' && key !== 'End' && key !== 'Enter') return
+    e.preventDefault()
+    e.stopPropagation()
+    const step = sign * (e.shiftKey ? 32 : 8)
+    if (key === 'Home') resize(min)
+    else if (key === 'End') resize(max)
+    else if (key === 'Enter') resetSize()
+    else if (key === (axis === 'x' ? 'ArrowLeft' : 'ArrowUp')) resize(size - step)
+    else if (key === (axis === 'x' ? 'ArrowRight' : 'ArrowDown')) resize(size + step)
   }
 
   // 분할선(::before)을 캔버스쪽 가장자리에 붙여, 손잡이(=패널 표면색)가 패널과 이어져 보이게 한다.
@@ -112,13 +129,14 @@ export function ResizeHandle({
       aria-orientation={axis === 'x' ? 'vertical' : 'horizontal'}
       aria-label={ariaLabel}
       aria-valuenow={Math.round(size)}
+      aria-valuetext={`${Math.round(size)}픽셀`}
       aria-valuemin={min}
       aria-valuemax={max}
       tabIndex={0}
       title={defaultSize != null ? '드래그로 크기 조절 · 더블클릭으로 기본 크기' : undefined}
       onPointerDown={onPointerDown}
       onKeyDown={onKeyDown}
-      onDoubleClick={onDoubleClick}
+      onDoubleClick={resetSize}
       style={axis === 'x' ? handleX : handleY}
     />
   )

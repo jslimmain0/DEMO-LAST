@@ -1,8 +1,8 @@
-import { useApi } from '../app/WorkspaceContext'
+import { useWorkspace } from '../app/WorkspaceContext'
 import { PluginResourceNotice } from './PluginResources'
 import { useTransformCatalog } from '../lib/useTransformCatalog'
 import type { CSSProperties } from 'react'
-import { useMemo, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { MockCodecInput, MockCodecSpec, MockCodecStep, MockCodecStepTrace, MockCodecTarget, TransformInfo } from '../api/types'
 import { AppIcon } from './AppIcon'
 
@@ -15,21 +15,26 @@ import { CodecStepWizard } from './FieldCodecButton'
 import { TransformPicker } from './TransformPicker'
 import { ui } from '../design/ui'
 
+type CodecTrial = {
+  mockId: string
+  environment?: string | null
+  envSource: 'local' | 'server'
+  ensureSaved: () => Promise<boolean>
+}
+
 /**
  * Mock 코덱 편집(v2) — 요청이 매칭·템플릿에 들어가기 **전**(request) / 응답을 다 만든 뒤 나가기 **전**(response) 적용할 변환 플러그인 단계.
  * 단계 카드는 **한 줄 한국어 요약**으로 접혀 있고(예: "응답 후 · user.name 필드 → Base64 인코딩"), 펼치면 플러그인·범위·입력 포트·파라미터를 고친다.
  * 새 단계는 **위저드**(① 언제 ② 무엇을: 전체/필드 체크/헤더 ③ 플러그인 ④ 값)로 만든다. 필드 하나만 걸 때는 각 필드 옆 ◈ 가 더 빠르다.
- * Mock 전체(spec.codec)·라우트(route.codec)·TCP 모두 같은 컴포넌트. HTTP 는 [시험해보기]로 미저장 코덱을 해당 Mock의 실행 위치에서 바로 돌려본다.
+ * Mock 전체(spec.codec)·라우트(route.codec) 모두 저장된 Mock의 환경 출처로 시험한다.
  */
-export function MockCodecEditor({ codec, onChange, readOnly, compact, sources = [], fieldHints, mockId, environment }: {
+export function MockCodecEditor({ codec, onChange, readOnly, compact, sources = [], fieldHints, ...trial }: CodecTrial & {
   codec: MockCodecSpec | null | undefined
   onChange: (c: MockCodecSpec | null) => void
   readOnly?: boolean
   compact?: boolean // 라우트 카드 안(제목 축약)
   sources?: BindableSource[]       // 값 템플릿 데이터 삽입 소스(시크릿·요청 필드…)
   fieldHints?: { request: string[]; response: string[] } // target=fields 후보(예상 본문 키 / TCP 필드명)
-  mockId?: string                  // 있으면 [시험해보기](codec-try) 노출 — HTTP 만
-  environment?: string | null      // 시크릿 스코프(시험 시 서버에 전달)
 }) {
   const catalog = useTransformCatalog()
 
@@ -58,8 +63,8 @@ export function MockCodecEditor({ codec, onChange, readOnly, compact, sources = 
         <CodecStepWizard list={list} sources={sources} fieldHints={hints} defaultSide={wizard} onCancel={() => setWizard(null)}
           onAdd={(side, step) => { setSide(side, [...(c[side] ?? []), step]); setWizard(null) }} />
       )}
-      {mockId && (c.request?.length || c.response?.length) ? (
-        <CodecTryPanel mockId={mockId} codec={c} environment={environment} />
+      {trial.mockId && (c.request?.length || c.response?.length) ? (
+        <CodecTryPanel {...trial} codec={c} />
       ) : null}
     </div>
   )
@@ -249,9 +254,9 @@ function FieldsInput({ value, onChange, disabled, hasHints }: { value: string[];
   )
 }
 
-/** 코덱 시험 — 미저장 코덱을 샘플 전문에 Mock 실행 위치에서 적용(실제 시크릿 사용, 결과는 마스킹) → 단계별 입력/출력. */
-function CodecTryPanel({ mockId, codec, environment }: { mockId: string; codec: MockCodecSpec; environment?: string | null }) {
-  const { mocksApi } = useApi()
+/** 시험 API는 환경 이름만 받고 출처는 저장된 Mock에서 읽는다. */
+function CodecTryPanel({ mockId, codec, environment = null, envSource, ensureSaved }: CodecTrial & { codec: MockCodecSpec }) {
+  const { api: { mocksApi }, remoteKey } = useWorkspace()
   const catalog = useTransformCatalog()
 
   const [open, setOpen] = useState(false)
@@ -262,21 +267,35 @@ function CodecTryPanel({ mockId, codec, environment }: { mockId: string; codec: 
   const [result, setResult] = useState<{ result: string; headers: Record<string, string>; fields: Record<string, string>; steps: MockCodecStepTrace[] } | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const running = useRef<symbol | null>(null)
+  useLayoutEffect(() => {
+    setResult(null); setErr(null); setBusy(false)
+    return () => { running.current = null }
+  }, [mockId, environment, envSource, remoteKey])
   const headers = useMemo(() => {
     const out: Record<string, string> = {}
     for (const line of headersText.split('\n')) { const i = line.indexOf(':'); if (i > 0) out[line.slice(0, i).trim()] = line.slice(i + 1).trim() }
     return out
   }, [headersText])
   const run = async () => {
-    setBusy(true); setErr(null)
-    try { setResult(await mocksApi.codecTry(mockId, { codec, environment: environment ?? null, side, message, headers, contentType })) }
-    catch (e) { setResult(null); setErr(apiErrorMessage(e, '코덱 시험 실패')) }
-    finally { setBusy(false) }
+    if (running.current) return
+    const token = Symbol()
+    running.current = token
+    setBusy(true); setErr(null); setResult(null)
+    try {
+      if (!(await ensureSaved()) || running.current !== token) return
+      const next = await mocksApi.codecTry(mockId, { codec, environment, side, message, headers, contentType })
+      if (running.current === token) setResult(next)
+    } catch (e) {
+      if (running.current === token) setErr(apiErrorMessage(e, '코덱 시험 실패'))
+    } finally {
+      if (running.current === token) { running.current = null; setBusy(false) }
+    }
   }
   return (
     <div style={{ border: '1px solid var(--fl-border)', borderRadius: 'var(--fl-radius-sm)', padding: 10 }}>
       <button style={{ ...miniBtn, fontWeight: 700 }} onClick={() => setOpen((v) => !v)}><AppIcon name={open ? 'chevronDown' : 'chevronRight'} size={13} style={{ color: 'var(--fl-text-muted)', verticalAlign: '-2px' }} /> 코덱 시험해보기</button>
-      <span style={{ fontSize: 12, color: 'var(--fl-text-muted)', marginLeft: 8 }}>샘플 전문을 {catalog.label}에서 저장 없이 돌려 봅니다(시크릿은 결과에서 마스킹)</span>
+      <span style={{ fontSize: 12, color: 'var(--fl-text-muted)', marginLeft: 8 }}>환경 {envSource === 'local' ? '내 PC' : '서버'} · {environment || '공통만'} — 변경 사항을 저장한 뒤 {catalog.label}에서 실행합니다.</span>
       {open && (
         <div style={{ display: 'grid', gap: 6, marginTop: 8 }}>
           <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>

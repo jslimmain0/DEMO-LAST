@@ -129,7 +129,7 @@ test('데스크톱: 실행 진행, 입력·브라우저·폼·콜백 재개, 중
   assert.equal(run.status, 'CANCELLED')
 })
 
-test('데스크톱: Mock 트래픽·TCP, 트리거, AI 세션·설정, 플러그인 승인, 공간 입출력, 업데이트', async () => {
+test('데스크톱: Mock 트래픽·TCP, 트리거, 플러그인 승인, 공간 입출력, 업데이트', async () => {
   const { createMockApi } = await import('../dev/mock-api.mjs')
   const { createDesktopMock } = await import('../dev/mock-desktop.mjs')
   const api = createDesktopMock(createMockApi)
@@ -152,12 +152,9 @@ test('데스크톱: Mock 트래픽·TCP, 트리거, AI 세션·설정, 플러그
   assert.ok(trigger.webhookToken)
   api('DELETE', `${local}/flows/demo-flow/triggers/${trigger.id}`)
   assert.equal(api('GET', `${local}/flows/demo-flow/triggers`).length, 0)
-  const session = api('POST', `${remote}/assistant/sessions`, { messages: [{ role: 'user', content: '테스트' }] })
-  assert.equal(api('GET', `${remote}/assistant/sessions/${session.id}`).messages.length, 1)
-  assert.equal(api('POST', `${remote}/assistant/chat`, { messages: [] }).stub, true)
-  assert.equal(api('PUT', `${remote}/assistant/instructions`, { instructions: '테스트' }).instructions, '테스트')
-  api('POST', `${remote}/assistant/oauth/device/start`)
-  assert.equal(api('GET', `${remote}/assistant/oauth/status`).connected, true)
+  for (const [method, path] of [['GET', 'config'], ['POST', 'chat'], ['GET', 'sessions'], ['POST', 'oauth/device/start']]) {
+    assert.throws(() => api(method, `${remote}/assistant/${path}`, {}), { status: 501 })
+  }
   const plugin = api('POST', `${remote}/plugins/scripts`, { name: '새 플러그인', source: '({})' })
   assert.equal(api('POST', `${remote}/plugins/scripts/${plugin.id}/submit`).status, 'PENDING')
   assert.equal(api('POST', `${remote}/plugins/scripts/${plugin.id}/approve`).status, 'APPROVED')

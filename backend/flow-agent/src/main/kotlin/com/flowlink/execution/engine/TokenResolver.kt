@@ -3,6 +3,7 @@ package com.flowlink.execution.engine
 import com.flowlink.common.json.JsonService
 import com.flowlink.common.text.NowTokens
 import com.flowlink.core.graph.Binding
+import com.flowlink.core.graph.GraphNode
 import com.flowlink.core.graph.NodeField
 import org.springframework.stereotype.Component
 import java.util.regex.Matcher
@@ -20,27 +21,12 @@ import java.util.regex.Pattern
 class TokenResolver(private val json: JsonService) {
 
     /** Missing explicit environment/secret references must never turn into empty request fields. */
-    fun requireResourceReferences(node: com.flowlink.core.graph.GraphNode, ctx: ExecutionContext) {
-        fun check(key: String, source: String, request: Boolean = false) {
-            if (resolveTokenObject(key, request, source, ctx) == null)
+    fun requireResourceReferences(node: GraphNode, ctx: ExecutionContext) {
+        node.forEachExecutionReference { key, source, request ->
+            if ((source == "env" || source == "secret") && resolveTokenObject(key, request, source, ctx) == null) {
                 throw IllegalArgumentException("목적지 자원이 없습니다: $key@$source")
+            }
         }
-        fun visit(value: com.fasterxml.jackson.databind.JsonNode) {
-            if (value.isTextual) {
-                val matcher = TOKEN.matcher(value.asText())
-                while (matcher.find()) if (matcher.group(3) in setOf("env", "secret")) check(matcher.group(1), matcher.group(3), matcher.group(2) != null)
-            } else if (value.isObject) {
-                if (value.path("sourceId").asText() in setOf("env", "secret") && value.hasNonNull("key")) check(value["key"].asText(), value["sourceId"].asText(), value.path("scope").asText() == "req")
-                value.elements().forEachRemaining { visit(it) }
-            } else if (value.isArray) value.forEach { visit(it) }
-        }
-        val inspected: Any = when (node.effectiveType()) {
-            com.flowlink.core.graph.NodeType.FORM -> mapOf("action" to node.formAction, "body" to if (node.jsonRaw == true) node.rawBody else node.fieldsOrEmpty().bodyOrEmpty())
-            com.flowlink.core.graph.NodeType.INPUT -> mapOf("message" to node.waitMsg)
-            com.flowlink.core.graph.NodeType.WAIT, com.flowlink.core.graph.NodeType.SWITCH -> emptyMap<String, String>()
-            else -> node
-        }
-        visit(json.mapper().valueToTree(inspected))
     }
 
     /** 바인딩 값을 그대로(원형 객체로) 해석. 중첩 경로(user.name·items[0].id)도 지원. */

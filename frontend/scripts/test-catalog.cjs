@@ -27,6 +27,7 @@ assert.equal(catalogPage(2, 10, 25).page, 1)
 assert.equal(catalogPage(0, 100, 25).end, 0)
 assert.equal(catalogPage(240, 10, 25).end, 240)
 const mocks = [{ id: '2', name: '결제 10', state: 'on' }, { id: '3', name: '결제 2', state: 'off' }, { id: '1', name: '결제 2', state: 'fail' }]
+assert.deepEqual([...mocks].sort(api.byName).map(s => s.id), ['1', '3', '2'])
 assert.deepEqual([...mocks].sort(compareMocks('name', s => s.state)).map(s => s.id), ['1', '3', '2'])
 assert.deepEqual([...mocks].sort(compareMocks('state', s => s.state)).map(s => s.id), ['1', '2', '3'])
 const selected = new Set([1, 29, 239])

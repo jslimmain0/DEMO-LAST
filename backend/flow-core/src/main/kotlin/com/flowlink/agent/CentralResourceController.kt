@@ -28,10 +28,11 @@ class CentralResourceController(
         if (device.isNullOrBlank() || device.length > 100) throw BadRequestException("PC 실행기 식별자가 필요합니다.")
         if (body.secretNames.size > 200 || body.secretNames.any { it.isBlank() || it.length > 120 })
             throw BadRequestException("시크릿 참조가 올바르지 않습니다.")
-        if (!environments.exists(body.environment, null)) throw BadRequestException("서버에 선택한 환경이 없습니다: ${body.environment}")
+        val variables = if (body.variables) environments.requireVars(body.environment, null) else emptyMap()
+        if (!body.variables && !environments.exists(body.environment, null)) throw BadRequestException("서버에 선택한 환경이 없습니다: ${body.environment}")
         val values = if (body.secretNames.isEmpty()) emptyMap() else secrets.activeSecrets(body.environment, null).filterKeys { it in body.secretNames }
         if (!values.keys.containsAll(body.secretNames)) throw BadRequestException("서버 시크릿 참조를 확인하세요.")
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-            .body(Values(if (body.variables) environments.vars(body.environment, null) else emptyMap(), values))
+            .body(Values(variables, values))
     }
 }

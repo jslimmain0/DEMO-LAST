@@ -9,7 +9,7 @@ import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
 import java.net.ServerSocket
 import java.net.Socket
-import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
@@ -31,7 +31,7 @@ class ProtocolV2Test {
     private val tcp = MockSpec.MockTcp(12345, "test", rules = listOf(MockSpec.MockTcpRule("ok", then = MockSpec.MockTcpThen("mock", mapOf("result" to "00", "echoTid" to "{{req.tid}}", "body" to "fixture")))))
 
     private fun <T> withServer(spec: ProtocolSpec, block: (Int, MutableList<MockRuntimeStore.TcpLogEntry>) -> T): T {
-        val logs = Collections.synchronizedList(mutableListOf<MockRuntimeStore.TcpLogEntry>())
+        val logs = CopyOnWriteArrayList<MockRuntimeStore.TcpLogEntry>()
         val executor = Executors.newCachedThreadPool()
         ServerSocket(0).use { server ->
             val accept = executor.submit {
@@ -153,7 +153,7 @@ class ProtocolV2Test {
             transactions = listOf(ProtocolSpec.Transaction("skt", listOf(ProtocolSpec.Selection("msgType", "eq", "4"), ProtocolSpec.Selection("msgId", "eq", "130")), "skt:request", "skt:response", requestAck = requestAck, responseAck = responseAck)), ackMessages = listOf(ProtocolSpec.AckMessage("sktAck", fields = ackFields)))
         assertThat(spec.headerLen()).isEqualTo(47)
         val executor = Executors.newSingleThreadExecutor()
-        val logs = Collections.synchronizedList(mutableListOf<MockRuntimeStore.TcpLogEntry>())
+        val logs = CopyOnWriteArrayList<MockRuntimeStore.TcpLogEntry>()
         ServerSocket(0).use { server ->
             val serving = executor.submit { repeat(2) { server.accept().use { peer ->
                 peer.soTimeout = 1000

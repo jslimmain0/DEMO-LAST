@@ -1,4 +1,5 @@
 import type { Edge, Node } from '@xyflow/react'
+import type { FlowGraph } from '../api/types'
 
 // 실행은 START 노드에서 시작해 엣지를 따라 흐른다(백엔드 FlowExecutor.initialActive 와 동일 규약).
 // START 에서 도달하지 못하는 실행 노드는 실행 시 건너뜀(SKIPPED) — 실행 전에 미리 표시해 혼란을 막는다.
@@ -15,13 +16,21 @@ export interface ReachInfo {
 
 /** START 도달성 + START 존재 여부. 주석(메모/영역) 노드는 백엔드가 실행/활성화에서 제외하므로 경로에서도 뺀다. */
 export function computeReachInfo(nodes: Node[], edges: Edge[]): ReachInfo {
-  const typeById = new Map<string, string | undefined>()
+  return traverse(new Map(nodes.map(n => [n.id, nodeType(n)])), edges)
+}
+
+/** 실행하지 않을 초안 노드에서 페이지 입력이나 환경 선택을 요구하지 않는다. */
+export function reachableNodes(graph: FlowGraph) {
+  const info = traverse(
+    new Map(graph.nodes.map(n => [n.id, n.type])),
+    graph.edges.map(e => ({ source: e.from, target: e.to })),
+  )
+  return info.hasStart ? graph.nodes.filter(n => info.reachable.has(n.id)) : graph.nodes
+}
+
+function traverse(typeById: Map<string, string | undefined>, edges: Pick<Edge, 'source' | 'target'>[]): ReachInfo {
   const starts: string[] = []
-  for (const n of nodes) {
-    const t = nodeType(n)
-    typeById.set(n.id, t)
-    if (t === 'start') starts.push(n.id)
-  }
+  for (const [id, type] of typeById) if (type === 'start') starts.push(id)
   const adj = new Map<string, string[]>()
   for (const e of edges) {
     if (ANNO.has(typeById.get(e.source) ?? '') || ANNO.has(typeById.get(e.target) ?? '')) continue

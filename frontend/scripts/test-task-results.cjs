@@ -1,0 +1,68 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const vm = require('node:vm')
+const ts = require('typescript')
+const { createElement } = require('react')
+const { renderToStaticMarkup } = require('react-dom/server')
+
+function load(fileName, imports = {}) {
+  const source = fs.readFileSync(require.resolve(fileName), 'utf8')
+  const { outputText } = ts.transpileModule(source, { fileName, compilerOptions: {
+    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX,
+  } })
+  const exports = {}
+  vm.runInNewContext(outputText, { exports, require: name => imports[name] ?? require(name) })
+  return exports
+}
+
+const model = load('../src/work/model.ts', { '../lib/catalog': load('../src/lib/catalog.ts') })
+const pageDraft = load('../src/work/pageDraft.ts', { './model': model, '../lib/reachable': load('../src/lib/reachable.ts') })
+const { TaskResults } = load('../src/work/TaskResults.tsx', { './model': model, './pageDraft': pageDraft })
+
+const steps = [{
+  id: 'pay', type: 'http', outputs: [{ key: 'user.token', type: 'secret' }],
+  vars: [{ key: 'pin', secret: true }],
+}]
+const execution = {
+  status: 'SUCCEEDED',
+  nodes: [
+    { nodeId: 'removed', output: { amount: 'stale' } },
+    { nodeId: 'pay', output: {
+      amount: 0, approved: false, reason: null, receipt: { id: 7 },
+      items: [{ name: 'first' }, { name: '<second>' }],
+      user: { token: 'private', name: '홍길동' }, pin: 'private',
+    } },
+  ],
+}
+
+function render(keys, current = execution) {
+  const results = keys?.map(key => ({ node: 'pay', key, label: key }))
+  return renderToStaticMarkup(createElement(TaskResults, { results, steps, execution: current }))
+}
+
+function values(keys, current) {
+  return Array.from(render(keys, current).matchAll(/<dd>(.*?)<\/dd>/gs), match => match[1])
+}
+
+test('숫자 0과 false, 빈 값, 객체와 배열 경로를 구분해 표시한다', () => {
+  assert.deepEqual(values(['amount', 'approved', 'reason', 'receipt', 'items[1].name', 'items[2].name']),
+    ['0', 'false', '—', '{&quot;id&quot;:7}', '&lt;second&gt;', '—'])
+})
+
+test('삭제된 단계와 시크릿을 포함한 객체는 숨기고 공개 필드는 표시한다', () => {
+  const results = [{ node: 'removed', key: 'amount', label: '결제 금액' }]
+  assert.equal(renderToStaticMarkup(createElement(TaskResults, { results, steps, execution })),
+    '<dl class="wk-data"><div><dt>결제 금액</dt><dd>—</dd></div></dl>')
+  assert.deepEqual(values(['user.token', 'user', 'pin', 'user.name', 'constructor']),
+    ['—', '—', '—', '홍길동', '—'])
+})
+
+test('결과 항목이 없으면 목록을 생략하고 성공 전에는 이전 출력을 표시하지 않는다', () => {
+  assert.equal(render([]), '')
+  assert.equal(render(undefined), '')
+  for (const current of [null, { ...execution, status: 'RUNNING' }, { ...execution, status: 'FAILED' },
+    { ...execution, nodes: [] }]) {
+    assert.deepEqual(values(['amount', 'approved'], current), ['—', '—'])
+  }
+})

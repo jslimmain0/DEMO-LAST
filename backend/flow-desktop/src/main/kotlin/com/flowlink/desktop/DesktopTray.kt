@@ -325,7 +325,7 @@ class DesktopTray(
         val download = button("다운로드") { updates?.download() }
         val install = button("저장 확인 후 설치", true) {
             if (saved.isSelected && JOptionPane.showConfirmDialog(dialog,
-                "설치 중에는 PC 앱과 HTTP/TCP Mock 수신이 중단됩니다.\n진행 중인 실행과 대기 작업은 먼저 마쳐야 합니다.\n설치 완료 후 회사 계정으로 다시 로그인해야 합니다.\n개인 자료와 개인 AI 연결은 유지합니다.\n지금 설치할까요?", "업데이트 설치", JOptionPane.YES_NO_OPTION,
+                "설치 중에는 PC 앱과 HTTP/TCP Mock 수신이 중단됩니다.\n진행 중인 실행과 대기 작업은 먼저 마쳐야 합니다.\n설치 완료 후 회사 계정으로 다시 로그인해야 합니다.\n개인 자료와 서버 주소는 유지됩니다.\n지금 설치할까요?", "업데이트 설치", JOptionPane.YES_NO_OPTION,
                 JOptionPane.WARNING_MESSAGE) == JOptionPane.YES_OPTION) Thread {
                     runCatching { updates?.install() }.onFailure { error -> EventQueue.invokeLater { JOptionPane.showMessageDialog(dialog, error.message ?: "설치를 시작하지 못했습니다.", "업데이트", JOptionPane.ERROR_MESSAGE) } }
                 }.start()
@@ -374,13 +374,13 @@ class DesktopTray(
         dialog.addWindowListener(object : java.awt.event.WindowAdapter() { override fun windowClosed(event: java.awt.event.WindowEvent) { timer.stop() } })
         return dialog
     }
-    fun loginDialog() {
-        if (!EventQueue.isDispatchThread()) { EventQueue.invokeLater { guarded { loginDialog() } }; return }
+    fun loginDialog(openWorkspace: Boolean = true) {
+        if (!EventQueue.isDispatchThread()) { EventQueue.invokeLater { guarded { loginDialog(openWorkspace) } }; return }
         loginWindow?.takeIf { it.isDisplayable }?.let { bringForward(it); return }
-        show(buildLoginDialog())
+        show(buildLoginDialog(openWorkspace))
     }
 
-    private fun buildLoginDialog(): JDialog {
+    private fun buildLoginDialog(openWorkspace: Boolean): JDialog {
         val (dialog, content) = window("회사 계정", "한 번 로그인하면 이 앱이 여는 작업 화면에서 회사 공간을 사용합니다. 개인 자료는 그대로 유지됩니다.", height = 480)
         loginWindow = dialog
         val address = DesktopBrand.field(JTextField(remote.view().serverUrl)).apply { accessibleContext.accessibleName = "사내 FlowLink 서버 주소" }
@@ -409,7 +409,11 @@ class DesktopTray(
             isVisible = false
         }
         body(content, stack(serverSection, addressEditor, status, authPanel,
-            text(if (remote.view().connected) "현재 계정으로 회사 작업을 열 수 있습니다. 계정 변경은 다시 인증할 때만 필요합니다." else "로그인을 시작하면 기본 브라우저가 열립니다. 인증을 마치면 워크스페이스로 이어집니다.")))
+            text(when {
+                remote.view().connected -> "현재 계정으로 회사 작업을 열 수 있습니다. 계정 변경은 다시 인증할 때만 필요합니다."
+                openWorkspace -> "로그인을 시작하면 기본 브라우저가 열립니다. 인증을 마치면 회사 워크스페이스가 열립니다."
+                else -> "로그인을 마치면 작업하던 화면에서 서버 환경을 선택하세요."
+            })))
         val openCompany = button("회사 워크스페이스 열기", true) {
             browse(session.browserUrl("server")); dialog.dispose(); setupWindow?.dispose()
         }
@@ -442,7 +446,10 @@ class DesktopTray(
                         if (result["status"] == "ready") {
                             complete = true
                             EventQueue.invokeLater { if (dialog.isDisplayable) {
-                                dialog.dispose(); setupWindow?.dispose(); guarded { browse(session.browserUrl("server")) }
+                                dialog.dispose()
+                                setupWindow?.dispose()
+                                // 환경 선택을 위해 인증한 경우 열려 있는 PC 작업 화면에서 그대로 이어간다.
+                                if (openWorkspace) guarded { browse(session.browserUrl("server")) }
                                 tray?.displayMessage("서버 로그인 완료", "개인과 팀 워크스페이스를 함께 사용할 수 있습니다.", TrayIcon.MessageType.INFO)
                             } }
                             break

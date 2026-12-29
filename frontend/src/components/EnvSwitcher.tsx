@@ -1,18 +1,25 @@
 import { Link, useLocation } from 'react-router-dom'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useEnvStore, useEnvironment, useEnvironmentSource, useEnvironmentLoadStatus } from '../lib/environments'
 import { EnvManagerDialog } from './EnvManagerDialog'
+import { SettingsDialog } from './SettingsDialog'
 import { useAnchoredPopover } from './useAnchoredPopover'
 import { AppIcon } from './AppIcon'
 import { useWorkspace } from '../app/WorkspaceContext'
 import { useAuth } from '../auth/AuthContext'
+import { desktopApi } from '../auth/desktop'
 
-/**
- * 에디터 상단 환경 스위처 — 활성 환경을 바꾸고 관리 다이얼로그를 연다.
- * 활성 환경의 변수는 실행 시 `{{ 키@env }}` 로 주입된다([environments.ts], onRun).
- */
-export function EnvSwitcher({ disabled = false, compact = false }: { disabled?: boolean; compact?: boolean } = {}) {
+export interface EnvSwitcherProps {
+  disabled?: boolean
+  compact?: boolean
+  /** 실행 화면에서 선택 목록을 바로 열고, 선택한 출처와 이름으로 실행을 이어간다. */
+  onChoose?: (store: ReturnType<typeof useEnvironment>, name: string) => void
+}
+
+const normalize = (value: string) => value.normalize().toLocaleLowerCase()
+
+export function EnvSwitcher({ disabled = false, compact = false, onChoose }: EnvSwitcherProps = {}) {
   const location = useLocation()
   const resourceParams = new URLSearchParams(location.search)
   resourceParams.set('tab', 'environments')
@@ -25,84 +32,152 @@ export function EnvSwitcher({ disabled = false, compact = false }: { disabled?: 
   const serverStore = useEnvStore('server')
   const localStatus = useEnvironmentLoadStatus('local')
   const serverStatus = useEnvironmentLoadStatus('server')
-  const { setActiveEnv } = useEnvironment()
-  const store = useEnvStore()
-  const [manage, setManage] = useState(false)
+  const [dialog, setDialog] = useState<'manage' | 'connection' | null>(null)
   const [open, setOpen] = useState(false)
   const [filter, setFilter] = useState('')
+  const [login, setLogin] = useState<'idle' | 'pending' | 'error'>('idle')
   const trigger = useRef<HTMLButtonElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
-  const anchored = useAnchoredPopover(trigger, open && !disabled)
-  useEffect(() => { if (open && anchored.ready) searchRef.current?.focus({ preventScroll: true }) }, [open, anchored.ready])
-  useEffect(() => { if (disabled) { setOpen(false); setManage(false) } }, [disabled])
-  const groups = [
-    ...(desktop ? [{ origin: 'local' as const, label: '내 PC', store: localStore, environment: localEnvironment, available: true, status: localStatus }] : []),
-    { origin: 'server' as const, label: '서버', store: serverStore, environment: serverEnvironment, available: scope.connected, status: serverStatus },
-  ]
-  const names = groups.flatMap(group => Object.keys(group.store.envs))
-  const shownCount = names.filter(name => name.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase())).length
-  const close = () => { setOpen(false); trigger.current?.focus() }
-  // 드롭다운 열림 중 Esc = 닫기 (바깥 클릭과 같은 어휘)
+  const inline = !!onChoose
+  const visible = (inline || open) && !disabled && !dialog
+  const anchored = useAnchoredPopover(trigger, visible && !inline)
   useEffect(() => {
-    if (!open) return
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); setOpen(false); trigger.current?.focus() } }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [open])
+    if (visible && (inline || anchored.ready)) searchRef.current?.focus({ preventScroll: true })
+  }, [visible, inline, anchored.ready])
+  useEffect(() => {
+    if (disabled) { setOpen(false); setDialog(null) }
+  }, [disabled])
+  useEffect(() => {
+    // 저장 전 초안은 그대로 두고 조회 장애는 목록에서 재시도할 수 있게 한다.
+    if (visible && scope.connected) void serverEnvironment.refreshEnvStore().catch(() => {})
+  }, [visible, scope.connected, serverEnvironment])
 
+  const close = () => { setOpen(false); trigger.current?.focus() }
+  const connect = async () => {
+    if (!scope.resourceIdentity) { setDialog('connection'); return }
+    setLogin('pending')
+    try { await desktopApi.loginForEnvironment(); setLogin('idle') }
+    catch { setLogin('error') }
+  }
+  const handleKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) { event.stopPropagation(); return }
+    if (inline && (event.key === 'Tab' || event.key === 'Escape')) return
+    event.stopPropagation()
+    if (event.key === 'Escape') { event.preventDefault(); close(); return }
+    const search = event.target === searchRef.current
+    const submit = search && event.key === 'Enter'
+    if (!submit && event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+    event.preventDefault()
+    const options = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[data-env-option]:not(:disabled)'))
+    if (submit) {
+      // 같은 이름이 여러 출처에 있으면 첫 항목에 초점만 맞춘다.
+      if (filter.trim() && options.length === 1 && groups.every(group => !group.available || group.status === 'ready')) options[0].click()
+      else options[0]?.focus()
+      return
+    }
+    const index = options.indexOf(document.activeElement as HTMLButtonElement)
+    if (event.key === 'ArrowDown') options[index + 1]?.focus()
+    else if (index > 0) options[index - 1].focus()
+    else searchRef.current?.focus()
+  }
+
+  const local = { origin: 'local' as const, label: '내 PC', store: localStore, environment: localEnvironment, available: true, status: localStatus }
+  const server = { origin: 'server' as const, label: '서버', store: serverStore, environment: serverEnvironment, available: scope.connected, status: serverStatus }
+  const current = source.origin === 'local' ? local : server
+  const { active, envs } = current.store
+  const none = !active && scope.current.origin === source.origin
+  const missing = active && current.available && current.status === 'ready' && !Object.hasOwn(envs, active)
+  const selection = !current.available ? '서버 연결 필요' : missing ? `${current.label} 환경 다시 선택` : active ? `${current.label} 환경 · ${active}` : '환경 변수 선택'
+  const tokens = normalize(filter).split(/\s+/).filter(Boolean)
+  const groups = visible ? (desktop ? [server, local] : [server]).map(group => {
+    const heading = group.origin === 'local' ? '내 PC 환경' : '서버 공용 환경'
+    const names = group.available && group.status === 'ready' ? Object.keys(group.store.envs).filter(name => {
+      const target = normalize(`${heading} ${name}`)
+      return tokens.every(token => target.includes(token))
+    }).sort((a, b) => a.localeCompare(b, 'ko')) : []
+    return { ...group, heading, names }
+  }) : []
+
+  function optionsFor(group: (typeof groups)[number]) {
+    if (!group.available) return <>
+      <button type="button" className="fl-env-menu__item" disabled={login === 'pending'} onClick={connect}>
+        {login === 'pending' ? '로그인 창 여는 중…' : scope.resourceIdentity ? '서버 로그인' : '서버 주소 설정'}
+      </button>
+      {login === 'error' && <>
+        <p role="alert" className="fl-env-menu__status">로그인 창을 열지 못했습니다.</p>
+        <button type="button" className="fl-env-menu__item" onClick={() => setDialog('connection')}>서버 연결 설정</button>
+      </>}
+    </>
+    if (group.status === 'loading') return <p role="status" className="fl-env-menu__status">환경을 불러오는 중…</p>
+    if (group.status === 'error') return <>
+      <p role="alert" className="fl-env-menu__status">환경을 불러오지 못했습니다.</p>
+      <button type="button" className="fl-env-menu__item" onClick={() => void group.environment.ensureEnvLoaded().catch(() => {})}>다시 불러오기</button>
+    </>
+    if (!group.names.length) return <p className="fl-env-menu__status">환경이 없습니다.</p>
+    return group.names.map(name => {
+      const selected = source.origin === group.origin && active === name
+      return <button type="button" key={name} data-env-option aria-pressed={selected} className="fl-env-menu__item"
+        title={`${group.label} · ${name}`} aria-label={`${group.heading} · ${name}`} onClick={() => {
+          group.environment.setActiveEnv(name)
+          source.setOrigin(group.origin)
+          if (onChoose) onChoose(group.environment, name)
+          else close()
+        }}>
+        <span className="fl-env-menu__name">{name}</span>
+        {selected && <AppIcon name="check" size={16} />}
+      </button>
+    })
+  }
+
+  const menu = visible && <div id={inline ? undefined : 'execution-environment-menu'} ref={inline ? undefined : anchored.popupRef}
+    className={inline ? 'fl-env-menu fl-env-menu--inline' : 'fl-env-menu'} style={inline ? undefined : anchored.style}
+    onKeyDown={handleKey} onBlur={event => {
+      if (!inline && event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false)
+    }}>
+    <input ref={searchRef} type="search" aria-label="환경 변수 출처와 이름 검색" value={filter}
+      onChange={event => setFilter(event.target.value)} placeholder="출처 또는 환경 이름 검색" className="fl-control" />
+    <div className="fl-env-menu__options">
+      {!inline && !tokens.length && <button type="button" data-env-option aria-pressed={none} className="fl-env-menu__item"
+        onClick={() => {
+          const workspace = scope.current.origin === 'local' ? local : server
+          workspace.environment.setActiveEnv(null)
+          source.setOrigin(workspace.origin)
+          close()
+        }}>
+        <span className="fl-env-menu__name">환경 없음</span>{none && <AppIcon name="check" size={16} />}
+      </button>}
+      {groups.map(group => {
+        if (tokens.length && group.available && group.status === 'ready' && !group.names.length) return null
+        return <div key={group.origin} className="fl-env-menu__group" role="group" aria-label={group.heading}>
+          <strong className="fl-env-menu__status"><AppIcon name={group.origin === 'local' ? 'monitor' : 'server'} size={13} />{group.heading}</strong>
+          {optionsFor(group)}
+        </div>
+      })}
+      {!!tokens.length && groups.every(group => !group.names.length && (!group.available || group.status === 'ready')) &&
+        <p role="status" className="fl-env-menu__status">일치하는 환경이 없습니다.</p>}
+    </div>
+    <div className="fl-env-menu__footer">
+      <button type="button" className="fl-env-menu__item" onClick={() => { close(); setDialog('manage') }}><AppIcon name="settings" size={16} />환경 관리</button>
+    </div>
+  </div>
+
+  const modal = !disabled && (dialog === 'manage' ? <EnvManagerDialog onClose={() => setDialog(null)} />
+    : dialog === 'connection' ? <SettingsDialog initialTab="connection" onClose={() => setDialog(null)} /> : null)
+  if (inline) return <>{menu}{modal}</>
   return (
     <div className="fl-env-switcher">
-        <button ref={trigger} disabled={disabled} aria-expanded={open && !disabled} aria-controls="execution-environment-menu" onClick={() => { if (disabled) return; setOpen((v) => !v); setFilter('') }} title={disabled ? '실행 준비·실행 중에는 환경을 바꿀 수 없습니다.' : `실행 환경 · ${source.origin === 'local' ? '내 PC' : '서버'} · ${store.active ?? '선택 안 함'}`} className={`fl-action-button fl-env-trigger${store.active ? ' fl-env-trigger--active' : ''}`}>
-          <AppIcon name={source.origin === 'local' ? 'monitor' : 'server'} size={16} /><span>{store.active ? `${source.origin === 'local' ? '내 PC' : '서버'} · ${store.active}` : '실행 환경 선택'}</span><AppIcon name="chevronDown" size={14} />
-        </button>
-      {open && !disabled && createPortal(
-        <>
-          <div style={{ position: 'fixed', inset: 0, zIndex: 90 }} onClick={() => setOpen(false)} />
-          <div id="execution-environment-menu" ref={anchored.popupRef} className="fl-env-menu" style={anchored.style} onKeyDown={event => {
-            if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
-            const options = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[data-env-option]:not(:disabled)'))
-            const index = options.indexOf(document.activeElement as HTMLButtonElement)
-            event.preventDefault()
-            options[Math.max(0, Math.min(options.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)))]?.focus()
-          }} onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false) }}>
-            <input ref={searchRef} type="search" aria-label="활성 환경 검색" value={filter} onChange={event => setFilter(event.target.value)} placeholder="환경 이름 검색" className="fl-control" />
-            <span role="status" className="fl-env-menu__status">환경 {shownCount} / {names.length}개 · ↑↓ 이동</span>
-            <div className="fl-env-menu__options">
-            <button
-              data-env-option
-              aria-pressed={store.active == null}
-              className="fl-env-menu__item"
-              onClick={() => { setActiveEnv(null); close() }}
-            >
-              <span className="fl-env-menu__name">없음 (주입 안 함)</span>{store.active == null && <AppIcon name="check" size={16} />}
-            </button>
-            {groups.map(group => <div key={group.origin} className="fl-env-menu__group"><strong className="fl-env-menu__status"><AppIcon name={group.origin === 'local' ? 'monitor' : 'server'} size={13} />{group.label}</strong>
-            {!group.available ? <p role="status" className="fl-env-menu__status">서버 연결 필요</p> : group.status === 'loading' ? <p role="status" className="fl-env-menu__status">환경을 불러오는 중…</p> : group.status === 'error' ? <p role="alert" className="fl-env-menu__status">환경을 불러오지 못했습니다. <button className="fl-env-menu__item" onClick={() => void group.environment.ensureEnvLoaded().catch(() => {})}>다시 불러오기</button></p> : null}
-            {Object.keys(group.store.envs).filter(name => name.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase())).sort((a,b) => a.localeCompare(b, 'ko')).map((name) => (
-              <button
-                key={name}
-                data-env-option aria-pressed={source.origin === group.origin && store.active === name}
-                disabled={!group.available || group.status !== 'ready'}
-                className="fl-env-menu__item"
-                onClick={() => { group.environment.setActiveEnv(name); source.setOrigin(group.origin); close() }}
-                title={`${group.label} · ${name} · ${Object.keys(group.store.envs[name]).length}개 변수`}
-              >
-                <span className="fl-env-menu__name">{name}</span>
-                <span className="fl-env-menu__count">{Object.keys(group.store.envs[name]).length}</span>
-                {source.origin === group.origin && store.active === name && <AppIcon name="check" size={16} />}
-              </button>
-            ))}
-            {group.available && group.status === 'ready' && !Object.keys(group.store.envs).length && <p className="fl-env-menu__status">환경이 없습니다.</p>}
-            {group.available && group.status === 'ready' && Object.keys(group.store.envs).length > 0 && !Object.keys(group.store.envs).some(name => name.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase())) && <p className="fl-env-menu__status">일치하는 환경이 없습니다.</p>}
-            </div>)}
-            <p className="fl-env-menu__status">내 PC 또는 서버의 환경을 선택해 실행에 사용합니다.</p>
-            </div>
-            <div className="fl-env-menu__footer"><button className="fl-env-menu__item" onClick={() => { setManage(true); setOpen(false) }}><AppIcon name="settings" size={16} />환경 관리</button></div>
-          </div>
-        </>, document.body
-      )}
+      <button type="button" ref={trigger} disabled={disabled} aria-expanded={visible} aria-controls={visible ? 'execution-environment-menu' : undefined}
+        onClick={() => { if (!disabled) { setOpen(v => !v); setFilter('') } }}
+        title={disabled ? '실행 준비·실행 중에는 환경을 바꿀 수 없습니다.' : missing ? `${current.label}에 ‘${active}’ 환경이 없습니다. 다시 선택하세요.` : selection}
+        className={`fl-action-button fl-env-trigger${active ? ' fl-env-trigger--active' : ''}`}>
+        <AppIcon name={source.origin === 'local' ? 'monitor' : 'server'} size={16} /><span>{selection}</span><AppIcon name="chevronDown" size={14} />
+      </button>
+      {visible && createPortal(<>
+        <div style={{ position: 'fixed', inset: 0, zIndex: 90 }} onClick={close} />
+        {menu}
+      </>, document.body)}
       {!compact && (disabled ? <button type="button" disabled title="실행을 마친 후 환경을 관리하세요." className="fl-action-button">관리<AppIcon name="arrowRight" size={14} /></button> : <Link to={`/resources?${resourceParams}`} title="환경·시크릿 전체 관리" className="fl-action-button" style={{ textDecoration: 'none' }}>관리<AppIcon name="arrowRight" size={14} /></Link>)}
-      {manage && !disabled && <EnvManagerDialog onClose={() => setManage(false)} />}
+      {modal}
     </div>
   )
 }

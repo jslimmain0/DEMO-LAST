@@ -9,7 +9,7 @@ import javax.sql.DataSource
 /**
  * local(H2) 관용 — 기존 app_setting.setting_value 가 VARCHAR(255)로 만들어졌으면 CLOB 로 넓힌다.
  * (엔티티 columnDefinition="text" 는 신규 테이블에만 적용되고, ddl-auto:update 는 기존 컬럼 폭을 안 바꾼다.
- *  스킬 = 플로우 조각 JSON 은 255 를 넘으므로 필요.) Flyway DB(PG/Oracle)는 이미 text/clob → 실행 안 함.
+ *  긴 설정값을 저장할 때 필요하다.) Flyway DB(PG/Oracle)는 이미 text/clob → 실행 안 함.
  */
 @Component
 class AppSettingSchemaFix(private val dataSource: DataSource) {

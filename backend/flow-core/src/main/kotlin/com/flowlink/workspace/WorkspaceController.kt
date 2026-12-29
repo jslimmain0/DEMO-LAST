@@ -88,7 +88,7 @@ class AdminController(
         val username: String, val globalRole: String, val status: String,
         val lastSeenAt: String?, val createdAt: String?,
     )
-    /** myStatus: GUEST(비로그인) | PENDING(승인 대기) | APPROVED | BLOCKED — 프론트가 대기 안내/AI 게이트에 사용. */
+    /** myStatus: GUEST(비로그인) | PENDING(승인 대기) | APPROVED | BLOCKED — 프론트가 대기 안내에 사용. */
     data class MeView(
         val username: String, val admin: Boolean, val authenticated: Boolean,
         val pendingCount: Long = 0, val myStatus: String = "APPROVED",

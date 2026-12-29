@@ -36,6 +36,8 @@ class DistributionControllerTest {
                 .contains("<base href=\"$context/\">")
                 .contains("src=\"./images/download-flow.webp\"")
                 .contains("src=\"./images/download-editor.png\"")
+                .contains("카드 결제 테스트")
+                .doesNotContain("AI 어시스턴트")
         }
     }
 

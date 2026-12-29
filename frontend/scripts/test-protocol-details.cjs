@@ -6,7 +6,11 @@ let state
 const react = {
   useState(initial) { const i = state.index++; if (!(i in state.values)) state.values[i] = typeof initial === 'function' ? initial() : initial; return [state.values[i], next => { state.values[i] = typeof next === 'function' ? next(state.values[i]) : next }] },
   useRef(initial) { const i = state.index++; return state.values[i] ??= { current: initial } },
-  useMemo: make => make(), useEffect() {},
+  useMemo(make, deps) {
+    const i = state.index++, previous = state.values[i]
+    if (!previous || !deps || deps.some((d, index) => !Object.is(d, previous.deps[index]))) state.values[i] = { deps, value: make() }
+    return state.values[i].value
+  }, useEffect() {},
 }
 function renderer(component, props) {
   const own = { index: 0, values: [] }
@@ -20,11 +24,12 @@ const walk = (node, predicate, out = []) => {
 const text = node => Array.isArray(node) ? node.map(text).join('') : node && typeof node === 'object' ? text(node.props?.children) : String(node ?? '')
 const byLabel = (tree, label) => walk(tree, node => node.props?.['aria-label'] === label)[0]
 let mutation = { isPending: false }, previewCalls = []
+const envStore = {active: null, envs: {}}, getEnvStore = () => envStore
 const modules = {
   react, 'react/jsx-runtime': { jsx, jsxs: jsx }, 'react-router-dom': { useNavigate: () => () => {}, useSearchParams: () => [new URLSearchParams()] },
   '@tanstack/react-query': { useQuery: () => ({ data: [] }), useMutation: () => mutation },
   '../app/WorkspaceContext': { useWorkspace: () => ({ scopeKey: 'local:pc', current: { origin: 'local', id: 'pc' }, connected: true }), useCentralApi: () => ({ adminApi: {}, codecsApi: {}, protocolsApi: {} }) },
-  '../auth/AuthContext': { useAuth: () => ({}) }, '../lib/environments': { useEnvironment: () => ({ activeEnvName: () => null, ensureEnvLoaded: async () => {} }), useEnvStore: () => ({ envs: {} }) },
+  '../auth/AuthContext': { useAuth: () => ({}) }, '../lib/environments': { useEnvironment: () => ({ getEnvStore, prepareForRun: async () => {} }), useEnvStore: getEnvStore, useEnvironmentLoadStatus: () => 'ready' },
   '../lib/apiError': { apiErrorMessage: error => error.message }, './UnsavedNavigation': { useUnsavedNavigation: () => ({ navigateSaved() {} }) },
   '../lib/format': { relTime: () => '' },
   '../design/ui': { ui: {} }, '../lib/vaultSources': { useVaultSources: () => [] }, '../binding/TokenInput': { TokenInput: 'token-input' },

@@ -54,7 +54,7 @@ export function AdminUsers({ myName, users, teams, loading, onRefresh, onBusyCha
   const toggle = (name: string) => setSelected(previous => { const next = new Set(previous); if (next.has(name)) next.delete(name); else next.add(name); return next })
   const roleName = (value: string) => value === 'ADMIN' ? '전역 관리자' : '일반 사용자'
   return <section aria-label="사용자 관리">
-    <p className="fl-admin-note">가입 승인은 팀 생성과 AI 사용을 허용합니다. 팀 접근 권한은 멤버십에서 별도로 설정하며, 가입 대기 사용자도 팀에 추가할 수 있습니다.</p>
+    <p className="fl-admin-note">가입을 승인하면 팀을 만들 수 있습니다. 팀 접근 권한은 멤버십에서 별도로 설정하며, 가입 대기 사용자도 팀에 추가할 수 있습니다.</p>
     <div className="fl-admin-toolbar">
       <input type="search" aria-label="사용자 또는 소속 팀 검색" placeholder="사용자 또는 소속 팀 검색" value={q} onChange={event => { setQ(event.target.value); setPage(1) }} />
       <label>상태<select value={status} onChange={event => { setStatus(event.target.value); setPage(1) }}><option value="all">전체 ({users.length})</option><option value="PENDING">가입 대기 ({users.filter(user => user.status === 'PENDING').length})</option><option value="APPROVED">승인됨</option><option value="BLOCKED">차단됨</option></select></label>
@@ -78,7 +78,7 @@ export function AdminUsers({ myName, users, teams, loading, onRefresh, onBusyCha
         <td><button disabled={!membership.get(user.username)?.length} onClick={() => setMembershipUser(user.username)} aria-label={`${user.username} 소속 ${membership.get(user.username)?.length ?? 0}개 팀 보기`}>소속 {membership.get(user.username)?.length ?? 0}개 팀 보기</button></td>
         <td>{user.lastSeenAt ? relTime(user.lastSeenAt) : '접속 기록 없음'}</td>
         <td><div className="fl-admin-row-actions">{user.username !== myName && <>
-          {user.status !== 'APPROVED' && <button disabled={busy} onClick={() => confirmChange(user, { status: 'APPROVED' }, user.status === 'BLOCKED' ? '계정 차단 해제' : '가입 승인', '가입을 승인해 팀 생성과 AI 사용을 허용합니다. 팀 접근 권한은 별도입니다.')}>{user.status === 'BLOCKED' ? '차단 해제' : '승인'}</button>}
+          {user.status !== 'APPROVED' && <button disabled={busy} onClick={() => confirmChange(user, { status: 'APPROVED' }, user.status === 'BLOCKED' ? '계정 차단 해제' : '가입 승인', '가입을 승인하면 팀을 만들 수 있습니다. 팀 접근 권한은 별도입니다.')}>{user.status === 'BLOCKED' ? '차단 해제' : '승인'}</button>}
           {user.status !== 'BLOCKED' && <button disabled={busy} onClick={() => confirmChange(user, { status: 'BLOCKED' }, '계정 차단', '서버 로그인이 거부됩니다. 기존 데이터는 보존합니다.')}>차단</button>}
           <button disabled={busy} onClick={() => setAsk({ title: '사용자 삭제', message: `${user.username}의 계정과 팀 멤버십을 제거합니다. 원격 데이터는 보존됩니다. 담당 팀은 남으며 다른 전역 관리자가 관리합니다.`, danger: true, confirmLabel: '사용자 삭제', onConfirm: () => remove.mutate(user.username) })}>삭제</button>
         </>}</div></td>

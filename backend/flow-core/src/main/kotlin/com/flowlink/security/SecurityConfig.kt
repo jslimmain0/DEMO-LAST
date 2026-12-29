@@ -24,7 +24,7 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource
  *   브라우저는 무조건 GitHub 로그인해야 앱을 쓴다. [TenantClaimFilter] 가 JWT 테넌트 클레임을
  *   [com.flowlink.common.tenant.TenantContext] 에 주입.
  * - **+게스트 스위치(github-enabled=true & guest-enabled=true)**: 무인증 API 를 다시 연다 — MCP 에이전트가
- *   로그인 없이 쓰라고 남겨 둔 통로(AI 만 로그인 필수). 브라우저 UI 는 그래도 로그인 화면을 띄운다.
+ *   로그인 없이 쓰라고 남겨 둔 통로. 브라우저 UI 는 그래도 로그인 화면을 띄운다.
  * - **개발(github-enabled 미설정)**: 모든 요청 허용(permitAll) + 기본 테넌트. 로컬 개발 편의.
  *
  * 외부 시스템이 직접 때리는 경로(mock 게이트웨이·wait 콜백·웹훅)는 [externalFilterChain] 이 먼저 가져간다.
@@ -75,10 +75,7 @@ class SecurityConfig {
                 .authorizeHttpRequests { auth ->
                     if (authProps.guestEnabled) {
                         // 게스트 모드(스위치 on) — MCP 에이전트가 로그인 없이 쓰라고 남겨 둔 통로.
-                        // 무인증 API 허용(게스트 전권), AI 만 로그인 필수. 브라우저 UI 는 그래도 로그인 화면을 띄운다(프론트 강제).
-                        auth
-                            .requestMatchers("/api/v1/assistant/**").authenticated()
-                            .anyRequest().permitAll()
+                        auth.anyRequest().permitAll()
                     } else {
                         // 강제 로그인(기본) — 모든 API 가 로그인 필수. 부트스트랩(/auth/config·device)·SPA 셸·/ws 만 개방.
                         // SPA 셸(index.html·assets)을 authenticated 로 막으면 로그인 화면조차 못 뜨므로(과거 OIDC 401 버그) /api 만 게이트.
@@ -94,7 +91,7 @@ class SecurityConfig {
                 }
                 .addFilterAfter(TenantClaimFilter(),
                     BearerTokenAuthenticationFilter::class.java)
-            if (authProps.guestEnabled) log.warn("보안: GitHub 게스트 모드(FLOWLINK_AUTH_GUEST_ENABLED=true) — 무인증 API 개방(MCP 에이전트용), /api/v1/assistant/** 만 로그인 필수")
+            if (authProps.guestEnabled) log.warn("보안: GitHub 게스트 모드(FLOWLINK_AUTH_GUEST_ENABLED=true) — 무인증 API 개방(MCP 에이전트용)")
             else log.info("보안: GitHub 로그인 모드 — 모든 API 로그인 필수(부트스트랩·SPA 셸 제외)")
         } else {
             // 개발: 인증 없음 (github-enabled 미설정)

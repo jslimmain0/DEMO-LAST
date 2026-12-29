@@ -11,7 +11,10 @@ class DesktopConnectionController(private val connection: DesktopConnection, pri
     @GetMapping("/api/v1/desktop/connection") fun view() = connection.view()
     @PutMapping("/api/v1/desktop/connection") fun configure(@RequestBody req: Configure) = connection.configure(req.serverUrl)
     @PostMapping("/api/v1/desktop/login/start") fun start() = connection.start()
-    @PostMapping("/api/v1/desktop/login/native") fun nativeLogin() { tray.loginDialog() }
+    @PostMapping("/api/v1/desktop/login/native")
+    fun nativeLogin(@RequestParam("openWorkspace", defaultValue = "true") openWorkspace: Boolean) {
+        tray.loginDialog(openWorkspace)
+    }
     @GetMapping("/api/v1/desktop/login/poll") fun poll() = connection.poll()
     @PostMapping("/api/v1/desktop/logout") fun logout() { connection.logout() }
     @RequestMapping("/api/v1/remote/**") fun forward(req: HttpServletRequest) = connection.forward(req)

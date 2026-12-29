@@ -134,6 +134,65 @@ class AgentRequestBuilderTest {
         assertEquals("", builder.build(n.copy(agentEnvironment = ""), listOf(n), ExecutionContext(), run, 0).envName)
     }
 
+    private val pcEnvironment = mapOf("HOST" to "pc-only.test", "SHOP" to "pc-only-shop")
+    private val sharedRun = run.copy(
+        ownerAgent = "local", workspaceId = null, envName = "QA", envSource = "server",
+        resourceWorkspaceId = "public", serverUrl = "https://company.test", login = "alice",
+        agentEnvironments = emptyMap(),
+    )
+    private val calls = listOf(
+        node("""{"id":"http","type":"http","baseUrl":"https://{{ HOST@env }}/{{ SHOP }}"}"""),
+        node("""{"id":"tcp","type":"tcp","tcpHost":"{{ HOST@env }}","tcpValues":{"shop":"{{ SHOP }}"}}"""),
+    )
+
+    @Test fun `HTTP and TCP inherit server QA on either agent without serializing PC values`() {
+        val ctx = ExecutionContext().apply { putOutput("env", pcEnvironment) }
+        for (call in calls) for (agent in listOf("local", "server")) {
+            val n = call.copy(executionAgent = agent)
+            val request = builder.build(n, listOf(n), ctx, sharedRun, 0)
+            assertEquals(agent, request.node.executionAgent)
+            assertEquals("server", request.envSource)
+            assertEquals("QA", request.envName)
+            assertEquals("public", request.resourceWorkspaceId)
+            assertEquals(CentralResourceIdentity("https://company.test", "alice"), request.resourceIdentity)
+            assertTrue(request.seeds.isEmpty())
+            assertTrue(request.values.isEmpty())
+            assertFalse(mapper.writeValueAsString(request).contains("pc-only"))
+        }
+    }
+
+    @Test fun `HTTP and TCP only forward PC snapshots to server when no destination or node override applies`() {
+        val ctx = ExecutionContext().apply { putOutput("env", pcEnvironment) }
+        for (call in calls) for (agent in listOf("local", "server")) {
+            val destination = if (agent == "local") "local" else "server:public"
+            val workflow = sharedRun.copy(envSource = if (agent == "local") "server" else "local")
+            val n = call.copy(executionAgent = agent)
+            if (agent == "server") {
+                val inherited = builder.build(n, listOf(n), ctx, workflow, 0)
+                assertEquals("local", inherited.envSource)
+                assertEquals("QA", inherited.envName)
+                assertEquals(pcEnvironment, inherited.seeds["env"])
+                assertTrue(inherited.values.isEmpty())
+            }
+            for (name in listOf("", "QA", "destination-stage")) {
+                val options = workflow.copy(agentEnvironments = mapOf(destination to name))
+                val nodeName = if (name.isEmpty()) "node-stage" else ""
+                val overridden = n.copy(agentEnvironment = nodeName)
+                val byDestination = builder.build(n, listOf(n), ctx, options, 0)
+                val nodeOnly = builder.build(overridden, listOf(overridden), ctx, workflow, 0)
+                val byNode = builder.build(overridden, listOf(overridden), ctx, options, 0)
+                assertEquals(name, byDestination.envName)
+                assertEquals(nodeName, nodeOnly.envName)
+                assertEquals(nodeName, byNode.envName)
+                for (request in listOf(byDestination, nodeOnly, byNode)) {
+                    assertEquals(agent, request.envSource)
+                    assertTrue(request.seeds.isEmpty())
+                    assertFalse(mapper.writeValueAsString(request).contains("pc-only"))
+                }
+            }
+        }
+    }
+
     @Test fun `explicit common and node override never carry owner environment seed`() {
         val n = node("""{"id":"n","type":"http","executionAgent":"server","vars":[]}""")
         val ctx = ExecutionContext().apply { putOutput("env", mapOf("URL" to "owner-only")) }

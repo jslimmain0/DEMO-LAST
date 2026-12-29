@@ -34,6 +34,7 @@
 .wk h2,.wk-sub{font-size:21px}
 .wk-title,.wk-filters,.wk-card-top{justify-content:space-between;gap:16px;flex-wrap:wrap}
 .wk-title{margin-bottom:32px}
+.wk-title .wk-search{margin-left:auto}
 .wk-search{width:min(370px,100%);height:44px;gap:10px;color:var(--fl-text-muted);border-color:var(--fl-control-border-soft)}
 .wk-search:focus-within,.wk-fields :is(input,select):focus{border-color:var(--fl-primary);box-shadow:0 0 0 3px var(--fl-focus-ring)}
 .wk-search input{background:transparent;color:var(--fl-text);border:0;padding:0;flex:1;min-width:0;outline:0!important;font:inherit;font-size:14px}
@@ -112,7 +113,7 @@
   .wk-last{grid-column:2;grid-row:2;gap:9px;padding:0}
   .wk-row .wk-btn{grid-column:3;grid-row:1/3}
   .wk-star{grid-row:1/3}
-  .wk-log{padding:14px;grid-template-columns:74px minmax(0,1fr) 15px;gap:6px}
+  .wk-log{padding:14px;grid-template-columns:84px minmax(0,1fr) 15px;gap:6px}
   .wk-log time{grid-column:2;grid-row:2}
   .wk-log>svg{grid-column:3;grid-row:1/3}
   .wk-search{flex-grow:1}
@@ -127,7 +128,7 @@
   .wk-tools .wk-icon+.wk-icon{margin-left:0}
   .wk-tools .fl-env-trigger{max-width:min(44vw,196px);padding-inline:7px}
   .wk-tools .wk-btn{padding-inline:8px}
-  .wk-search{width:100%}
+  .wk-search{order:3;width:100%}
   .wk-main h1{font-size:25px}
   .wk-card h1{font-size:23px}
   .wk-tabs button{padding:8px}
@@ -148,16 +149,7 @@
   .wk-tools>.wk-link{display:none}
   .wk-star{width:30px}
 }
-.wk-builder-actions,.wk-buildrow,.wk-section{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.wk-builder-actions .wk-btn{font-size:13px;min-height:34px;padding:6px 9px}
-.wk-buildrow{margin:10px 0;align-items:flex-end}
-.wk-buildrow>label{flex:1 1 110px}
-.wk-build label{font-size:13px;color:var(--fl-text-soft);gap:4px}
-.wk-build small{color:var(--fl-text-muted)}
-.wk-build :is(input,select){box-sizing:border-box;min-height:38px;font-size:14px;padding:8px 10px}
-.wk-section{justify-content:space-between;margin-top:24px;padding:16px 0 4px;border-top:1px solid var(--fl-border)}
-.wk-build [role=alert]{color:var(--fl-fail)}
-@media(max-width:680px){.wk-buildrow{padding:10px 0;border-bottom:1px solid var(--fl-border)}.wk-buildrow>label{flex-basis:100%}.fl-editor-brand{display:none!important}}
+@media(max-width:680px){.fl-editor-brand{display:none!important}}
 
 .fl-folder-tile:has(.wk-deliver){flex-wrap:wrap;row-gap:8px}
 .wk-deliver,.wk-mock-folder{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--fl-text-muted)}

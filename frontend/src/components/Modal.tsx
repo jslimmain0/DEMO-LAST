@@ -34,6 +34,7 @@ export function Modal({
 }) {
   useEscapeClose(onClose)
   const cardRef = useRef<HTMLDivElement>(null)
+  const clickedHere = useRef(false)
   const previousFocus = useRef(document.activeElement as HTMLElement | null)
   useEffect(() => {
     const previous = previousFocus.current
@@ -58,7 +59,17 @@ export function Modal({
     maxHeight: bounded(card?.maxHeight ?? maxHeight, 'dvh'),
   }
   return (
-    <div role="dialog" aria-modal="true" aria-label={ariaLabel} className="fl-modal-overlay" style={{ zIndex }} onClick={closeOnBackdrop ? onClose : undefined}>
+    <div role="dialog" aria-modal="true" aria-label={ariaLabel} className="fl-modal-overlay" style={{ zIndex }}
+      onClickCapture={event => {
+        // 열기 버튼을 더블클릭한 뒷 클릭으로 새 창을 닫거나 바로 밑의 항목을 실행하지 않는다.
+        if (!clickedHere.current && event.detail > 1) {
+          event.preventDefault()
+          event.stopPropagation()
+          return
+        }
+        clickedHere.current = true
+      }}
+      onClick={closeOnBackdrop ? onClose : undefined}>
       <div ref={cardRef} tabIndex={-1} className="fl-modal-card" style={dimensions} onClick={(e) => e.stopPropagation()} onKeyDown={handleKey}>
         {children}
       </div>

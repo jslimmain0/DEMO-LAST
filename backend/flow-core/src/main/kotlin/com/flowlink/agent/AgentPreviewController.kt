@@ -23,10 +23,11 @@ class AgentPreviewController(
         val scope = workspace.resolveId(body.workspaceId)
         workspace.requireWrite(workspace.currentUsername(), scope)
         val identity = identity(body.resourceIdentity)
+        val snapshot = body.env.takeIf { body.envSource == "local" && !workspace.localRuntime }
         return try {
             mapOf("runtime" to executor.runtime, "ready" to true, "issues" to emptyList<String>(),
-                "dependencyHashes" to executor.inspect(body.node, body.workspaceId, body.envName, body.resourceWorkspaceId, identity, body.envSource, body.env),
-                "targetDiagnostics" to executor.targetDiagnostics(body.node, body.workspaceId, body.envName, body.resourceWorkspaceId, identity, body.envSource, body.env))
+                "dependencyHashes" to executor.inspect(body.node, body.workspaceId, body.envName, body.resourceWorkspaceId, identity, body.envSource, snapshot),
+                "targetDiagnostics" to executor.targetDiagnostics(body.node, body.workspaceId, body.envName, body.resourceWorkspaceId, identity, body.envSource, snapshot))
         } catch (e: IllegalArgumentException) {
             mapOf("runtime" to executor.runtime, "ready" to false, "issues" to listOf(e.message ?: "자원 준비를 확인하세요."))
         } catch (e: RuntimeException) {
@@ -47,11 +48,13 @@ class AgentPreviewController(
         if (resourceWorkspaceId != null && resourceWorkspaceId != "public") throw IllegalArgumentException("서버 공통 자원 공간을 선택하세요.")
         if (envSource != null && envSource !in setOf("local", "server")) throw IllegalArgumentException("알 수 없는 환경 출처입니다.")
         val identity = if (resourceWorkspaceId == "public" && workspace.localRuntime) identity(body.resourceIdentity) else null
-        val envScope = if (envSource == "server") null else scope
-        val vars = if (envSource == "local" && !workspace.localRuntime) body.env?.mapValues { it.value?.toString().orEmpty() }
-            ?: throw IllegalArgumentException("PC 환경 변수 묶음이 필요합니다.")
-            else if (envSource == "server" && workspace.localRuntime) central.getObject().environment(envName, identity ?: identity(null)!!)
-            else { if (!environments.exists(envName, envScope)) throw IllegalArgumentException("선택한 환경이 없습니다."); environments.vars(envName, envScope) }
+        val vars = when {
+            envSource == "local" && !workspace.localRuntime -> body.env?.mapValues { it.value?.toString().orEmpty() }
+                ?: throw IllegalArgumentException("PC 환경 변수 묶음이 필요합니다.")
+            envSource == "server" && workspace.localRuntime ->
+                central.getObject().environment(envName, identity ?: identity(body.resourceIdentity)!!)
+            else -> environments.requireVars(envName, if (envSource == "server") null else scope)
+        }
         val resourceScope = if (resourceWorkspaceId == "public") null else scope
         val secretEnvironment = if (resourceWorkspaceId == "public" && envSource == "local") null else envName
         val values = if (identity == null) secrets.activeSecrets(secretEnvironment, resourceScope) else {

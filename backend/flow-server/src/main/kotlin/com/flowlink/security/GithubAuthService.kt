@@ -3,9 +3,7 @@ package com.flowlink.security
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.flowlink.common.error.BadRequestException
-import com.flowlink.common.tenant.TenantContext
 import org.slf4j.LoggerFactory
-import org.springframework.context.ApplicationEventPublisher
 import org.springframework.stereotype.Service
 import java.net.URI
 import java.net.URLEncoder
@@ -20,7 +18,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 /**
- * GitHub 로그인(Copilot 과 동일한 디바이스 플로우) — 앱 로그인용. 사용자가 github.com/login/device 에서
+ * 앱 로그인용 GitHub 디바이스 플로우. 사용자가 github.com/login/device 에서
  * 코드를 입력해 인증하면 GitHub 신원을 확인하고 [AppJwt] 로 앱 JWT 를 발급한다.
  * 프론트는 device/start → 코드 표시 → device/poll 로 완료를 감지해 JWT 를 받는다(무인증 경로).
  */
@@ -28,7 +26,6 @@ import java.util.concurrent.Executors
 class GithubAuthService(
     private val props: AuthProperties,
     private val appJwt: AppJwt,
-    private val events: ApplicationEventPublisher,
     private val workspace: com.flowlink.workspace.WorkspaceService,
     @org.springframework.beans.factory.annotation.Value("\${flowlink.auth.mock-login:false}") private val mockLogin: Boolean = false,
     private val environment: org.springframework.core.env.Environment,
@@ -77,7 +74,7 @@ class GithubAuthService(
         val sessionId = UUID.randomUUID().toString()
         val session = Session(deadline = Instant.now().plusSeconds(expiresIn.toLong()))
         sessions[sessionId] = session
-        pollers.submit { pollLoop(sessionId, deviceCode, interval, session) }
+        pollers.submit { pollLoop(deviceCode, interval, session) }
         return DeviceStart(sessionId, userCode, verify, interval, expiresIn)
     }
 
@@ -89,7 +86,7 @@ class GithubAuthService(
         return PollResult(s.status, s.token, s.login, s.error)
     }
 
-    private fun pollLoop(sessionId: String, deviceCode: String, interval: Int, s: Session) {
+    private fun pollLoop(deviceCode: String, interval: Int, s: Session) {
         var iv = interval.coerceAtLeast(1)
         try {
             while (Instant.now().isBefore(s.deadline) && s.status == "pending") {
@@ -124,13 +121,6 @@ class GithubAuthService(
             s.token = appJwt.issue(login)
             s.status = "ready"
             log.info("GitHub 로그인 성공: {}", login)
-            // 통합: 같은 GitHub 토큰을 어시스턴트 Copilot 연결로도 재사용(같은 계정·client·scope). 로그인은 이미 성공했으니
-            // 이벤트 발행/구독 실패가 로그인을 막지 않도록 격리한다. Copilot client 로 로그인한 경우에만 채택(수신 측 판정).
-            try {
-                events.publishEvent(GithubLoginEvent(login, ghToken, TenantContext.DEFAULT_TENANT, props.clientId))
-            } catch (e: Exception) {
-                log.warn("Copilot 연결 통합 이벤트 발행 실패(로그인은 정상): {}", e.message)
-            }
         } catch (e: Exception) {
             s.status = "error"; s.error = "신원 확인 실패: ${e.message}"
         }

@@ -8,16 +8,13 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 
 import type { CodecInfo, PluginRef, ProtocolDetail, ProtocolField, ProtocolFraming, ProtocolSpec } from '../api/types'
-import { useAuth } from '../auth/AuthContext'
-import { AssistantLoginGate } from './AssistantLoginGate'
-import { ProtocolAssistantPanel } from './ProtocolAssistantPanel'
 import { fieldsOf, framingOf, lengthNumbers, parsePastedTable, previewDirection, splitPasted, tableLen, tcpOption, validateTcpSettings } from '../lib/protocolSpec'
 import { apiErrorMessage } from '../lib/apiError'
 import { AskDialog } from './AskDialog'
 import type { AskSpec } from './AskDialog'
 import { Modal } from './Modal'
 import { FieldTable, ParamsForm } from './ProtocolFieldTable'
-import { useEnvironment, useEnvStore } from '../lib/environments'
+import { useEnvironment, useEnvironmentLoadStatus, useEnvStore } from '../lib/environments'
 import { toast } from './toast'
 import { ResourceScopeNote } from './ResourceScopeNote'
 import { useUnsavedNavigation } from './UnsavedNavigation'
@@ -29,7 +26,7 @@ import { ProtocolPlanPreview, ProtocolValidationPanel } from './ProtocolPlanPrev
 const ENCODINGS = ['EUC-KR', 'MS949', 'UTF-8', 'US-ASCII']
 
 export function ProtocolEditor({ detail, canEdit, onSaved }: { detail: ProtocolDetail; canEdit: boolean; onSaved: () => void }) {
-  const { adminApi, codecsApi, protocolsApi } = useCentralApi()
+  const { codecsApi, protocolsApi } = useCentralApi()
   const scope = useWorkspace()
   const pluginsAllowed = true
 
@@ -45,12 +42,8 @@ export function ProtocolEditor({ detail, canEdit, onSaved }: { detail: ProtocolD
   const [errors, setErrors] = useState<string[]>([])
   const [ask, setAsk] = useState<AskSpec | null>(null)
   const [pasting, setPasting] = useState(false)
-  const [aiOpen, setAiOpen] = useState(false)
   const [messageSearch, setMessageSearch] = useState('')
   const previewSelect = useRef<HTMLSelectElement>(null)
-  const { isGuest, desktop } = useAuth()
-  const aiMe = useQuery({ queryKey: ['admin', 'me', 'central', scope.remoteKey], queryFn: adminApi.me, enabled: !desktop && scope.connected, staleTime: 30_000 })
-  const aiPending = !desktop && aiMe.data?.myStatus === 'PENDING'
   const ro = !canEdit
 
   const setSpec = (s: ProtocolSpec) => { setSpecRaw(s); setDirty(true) }
@@ -133,10 +126,6 @@ export function ProtocolEditor({ detail, canEdit, onSaved }: { detail: ProtocolD
 
   return (
     <div style={{ height: '100%', overflowY: 'auto', minWidth: 0, width: '100%', boxSizing: 'border-box' }}>
-      {aiOpen && (isGuest || aiPending
-        ? <AssistantLoginGate reason={isGuest ? 'guest' : 'pending'} variant="overlay" onClose={() => setAiOpen(false)} />
-        : <ProtocolAssistantPanel spec={spec} onClose={() => setAiOpen(false)}
-            onApply={(s) => { setSpec(s); if (!s.messages.some((m) => m.key === tab)) setTab(s.messages[0]?.key ?? '') }} />)}
       <div style={topBar}>
         <input aria-label="프로토콜 이름" value={name} disabled={ro}
           onChange={(e) => { setName(e.target.value); setDirty(true) }}
@@ -146,7 +135,6 @@ export function ProtocolEditor({ detail, canEdit, onSaved }: { detail: ProtocolD
         <button type="button" style={ghostBtn} disabled={!spec.messages.length} title={!spec.messages.length ? '미리볼 전문을 먼저 추가하세요.' : '미리보기 입력으로 이동합니다. 저장·전송 없이 확인하려면 아래에서 조립을 누르세요.'} onClick={() => { previewSelect.current?.scrollIntoView({ block: 'center' }); previewSelect.current?.focus({ preventScroll: true }) }}>전문 미리보기</button>
         {canEdit && <button onClick={() => save.mutate()} disabled={!dirty || save.isPending} style={{ ...primaryBtn, ...(dirty ? null : { opacity: 0.5 }) }} title="Ctrl+S">{save.isPending ? '저장 중…' : '저장'}</button>}
         {canEdit && <button onClick={() => duplicate.mutate()} disabled={duplicate.isPending} style={ghostBtn}>복제</button>}
-        {canEdit && <button onClick={() => setAiOpen((v) => !v)} style={{ ...ghostBtn, border: '1px solid var(--fl-primary)', color: 'var(--fl-primary)' }} title="명세서 표를 붙여넣거나 말로 설명하면 프로토콜을 만들어 줍니다">✨ AI</button>}
         {canEdit && (
           <button style={{ ...ghostBtn, color: 'var(--fl-fail)' }}
             onClick={() => setAsk({ title: '프로토콜 삭제', message: `"${name}" 을 삭제합니다. 이 프로토콜을 쓰는 TCP 노드·Mock 은 참조가 끊깁니다. 계속할까요?`, confirmLabel: '삭제', danger: true, onConfirm: () => remove.mutate() })}>삭제</button>
@@ -425,9 +413,10 @@ function MessagePlugins({ spec, patch, codecs, readOnly }: { spec: ProtocolSpec;
 
 /** ⑥ 백엔드 조립 미리보기 — 저장 없이 현재 편집 중 spec 으로. */
 function PreviewSection({ spec, tab, selectionRef }: { spec: ProtocolSpec; tab: string; selectionRef?: RefObject<HTMLSelectElement | null> }) {
-  const { activeEnvName, ensureEnvLoaded } = useEnvironment('server')
+  const { getEnvStore, prepareForRun } = useEnvironment('server')
+  const loading = useEnvironmentLoadStatus('server') === 'loading'
   const envStore = useEnvStore('server')
-  const { scopeKey } = useWorkspace()
+  const { scopeKey, remoteKey, connected } = useWorkspace()
 
   const { protocolsApi } = useCentralApi()
 
@@ -442,19 +431,21 @@ function PreviewSection({ spec, tab, selectionRef }: { spec: ProtocolSpec; tab: 
   useEffect(() => { setValues({}); setFieldSearch('') }, [key])
   const fields = fieldsOf(spec, key)
   // 현재 전문에 있는(길이 자동 제외) 필드만 보낸다 — 전문을 바꾸면 남아 있던 값이 따라가지 않게
-  const signature = JSON.stringify([scopeKey, spec, key, frameDirection, values, action, bytesB64, envStore.active, envStore.envs[envStore.active ?? '']])
+  const signature = useMemo(() => ({ scopeKey, remoteKey, connected, spec, key, frameDirection, values, action, bytesB64, matches: () => getEnvStore() === envStore }),
+    [scopeKey, remoteKey, connected, spec, key, frameDirection, values, action, bytesB64, getEnvStore, envStore])
   const target = useRef(signature)
   target.current = signature
   const mounted = useRef(false)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   const preview = useMutation({
-    mutationFn: async (attempt: string = signature) => {
+    mutationFn: async (attempt: typeof signature = signature) => {
       const snapshot = attempt
-      const current = () => mounted.current && target.current === snapshot
+      const current = () => mounted.current && target.current === snapshot && snapshot.matches()
+      if (!connected || !current()) return undefined
       try {
-        await ensureEnvLoaded()
+        await prepareForRun(envStore.active)
         if (!current()) return undefined
-        const result = await protocolsApi.preview({ spec, key, frameDirection, action, environment: activeEnvName(), ...(action === 'parse' ? { bytesB64 } : { values: Object.fromEntries(fields.filter((f) => f.type !== 'length').map((f) => [f.name, values[f.name] ?? ''])) }) })
+        const result = await protocolsApi.preview({ spec, key, frameDirection, action, environment: envStore.active, ...(action === 'parse' ? { bytesB64 } : { values: Object.fromEntries(fields.filter((f) => f.type !== 'length').map((f) => [f.name, values[f.name] ?? ''])) }) })
         return current() ? { signature: snapshot, result } : undefined
       } catch (error) { if (current()) throw error; return undefined }
     },
@@ -466,7 +457,7 @@ function PreviewSection({ spec, tab, selectionRef }: { spec: ProtocolSpec; tab: 
   return (
     <section style={section}>
       <div style={secTitle}>미리보기</div>
-      <form onSubmit={e => { e.preventDefault(); if (key && !preview.isPending && (action !== 'parse' || bytesB64.trim())) preview.mutate(signature) }}>
+      <form onSubmit={e => { e.preventDefault(); if (connected && !loading && key && !preview.isPending && (action !== 'parse' || bytesB64.trim())) preview.mutate(signature) }}>
       <div style={{ ...row, marginBottom: 10 }}>
         <select ref={selectionRef} aria-label="미리보기 전문" value={key} onChange={(e) => { setKey(e.target.value); setFrameDirection(previewDirection(e.target.value)) }} style={sel}>
           {spec.messages.map((m) => <option key={m.key} value={m.key}>{m.key}{m.label ? ` · ${m.label}` : ''}</option>)}
@@ -475,10 +466,10 @@ function PreviewSection({ spec, tab, selectionRef }: { spec: ProtocolSpec; tab: 
           <option value="send">요청 전문</option><option value="recv">응답 전문</option>
         </select></label>
         <select aria-label="미리보기 동작" style={sel} value={action} onChange={e => setAction(e.target.value as 'assemble' | 'parse')}><option value="assemble">필드로 조립</option><option value="parse">바이트 해석·검증</option></select>
-        <button type="submit" disabled={!key || preview.isPending || (action === 'parse' && !bytesB64.trim())} title={!key ? '조립할 전문을 먼저 선택하세요.' : '저장·전송 없이 현재 입력을 확인합니다. 입력 후 Enter로도 확인할 수 있습니다.'} style={primaryBtn}>{preview.isPending ? '확인 중…' : action === 'parse' ? '해석·검증' : '조립'}</button>
+        <button type="submit" disabled={!connected || loading || !key || preview.isPending || (action === 'parse' && !bytesB64.trim())} title={!key ? '조립할 전문을 먼저 선택하세요.' : '저장·전송 없이 현재 입력을 확인합니다. 입력 후 Enter로도 확인할 수 있습니다.'} style={primaryBtn}>{preview.isPending ? '확인 중…' : action === 'parse' ? '해석·검증' : '조립'}</button>
         {preview.isError && preview.variables === signature && <span role="alert" style={{ fontSize: 12, color: 'var(--fl-fail)' }}>⚠ {apiErrorMessage(preview.error)}</span>}
       </div>
-      <p style={{ ...hint, margin: '0 0 10px' }}>저장·전송 없이 현재 입력을 확인합니다. 선택한 방향의 경계와 저장된 서버 환경을 사용하며 환경 값도 저장하지 않습니다. 값 입력 후 Enter를 누르세요.</p>
+      <p style={{ ...hint, margin: '0 0 10px' }}>{connected ? `서버 · ${envStore.active || '공통'}` : '미리보려면 서버에 로그인하세요.'}</p>
       {action === 'parse' && <textarea aria-label="해석할 전문 Base64" value={bytesB64} onChange={e => setBytesB64(e.target.value)} rows={4} placeholder="수신한 완전한 프레임 · Base64" style={{ ...input, width: '100%', fontFamily: 'var(--fl-font-mono)', marginBottom: 12 }} />}
       {action === 'assemble' && <>
       {(fields.length > 5 || fieldSearch) && <input type="search" aria-label="미리보기 필드 검색" value={fieldSearch} onChange={e => setFieldSearch(e.target.value)} placeholder={`필드 이름 검색 · ${fields.length}개`} style={{ ...input, width: 'min(420px, 100%)', marginBottom: 8, boxSizing: 'border-box' }} />}

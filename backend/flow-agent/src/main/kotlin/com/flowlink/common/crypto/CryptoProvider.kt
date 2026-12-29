@@ -1,7 +1,7 @@
 package com.flowlink.common.crypto
 
 /**
- * 앱 저장 암호화 계약 — DB 시크릿·실행 재개 스냅샷·어시스턴트 토큰이 이 인터페이스로 암복호화한다.
+ * 앱 저장 암호화 계약 — DB 시크릿·실행 재개 스냅샷이 이 인터페이스로 암복호화한다.
  * 구현: StateCrypto(로컬 AES-GCM) · TransitCrypto(Vault Transit 위임) · RoutingCrypto(접두사 라우팅).
  */
 interface CryptoProvider {

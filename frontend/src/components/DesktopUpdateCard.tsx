@@ -47,6 +47,6 @@ export function DesktopUpdateCard() {
       {info && (info.loginRequired || ['available', 'ready'].includes(info.phase)) && <ActionButton onClick={() => { setUpdateNotice(updateNoticeKey(desktop, info), null); toast('이 버전의 업데이트 알림을 다시 표시합니다.', 'ok') }}>이 버전 알림 다시 표시</ActionButton>}
     </div>
     <p style={{ color: 'var(--fl-text-muted)' }}>새 버전은 자동으로 확인하며 설치는 직접 선택합니다. 다운로드 중에는 작업을 계속할 수 있습니다. 설치는 Windows 앱의 확인 창에서 진행하며 앱이 다시 시작됩니다. 실행·콜백 대기·Mock 수신과 모든 열린 화면의 미저장 작업을 먼저 확인하세요.</p>
-    <p style={{ color: 'var(--fl-text-muted)' }}>설치가 완료되면 회사 계정에서 로그아웃되어 다시 로그인해야 합니다. 개인 자료·서버 주소·개인 AI 연결은 유지합니다. 취소하거나 설치에 실패하면 기존 로그인을 유지합니다.</p>
+    <p style={{ color: 'var(--fl-text-muted)' }}>설치가 완료되면 회사 계정에서 로그아웃되어 다시 로그인해야 합니다. 개인 자료와 서버 주소는 유지됩니다. 취소하거나 설치에 실패하면 기존 로그인을 유지합니다.</p>
   </section>
 }

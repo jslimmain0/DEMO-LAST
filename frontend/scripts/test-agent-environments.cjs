@@ -10,28 +10,42 @@ function load(file, modules) {
   const exports = {}
   const text = fs.readFileSync(path.join(__dirname, file), 'utf8') + (file.endsWith('ExecutionPlanDialog.tsx') ? '\nexport { DestinationEnvironment };' : '')
   const code = ts.transpileModule(text, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText
-  vm.runInNewContext(code, { exports, window: { location: { origin: 'https://server-browser.test' }, addEventListener: (name, handler) => { if (name === 'beforeunload') unloadHandlers.push(handler) } }, require: name => modules[name] ?? (name.endsWith('/design/ui') ? designUi : {}) })
+  vm.runInNewContext(code, { exports, setTimeout() {}, clearTimeout() {}, window: { location: { origin: 'https://server-browser.test' }, addEventListener: (name, handler) => { if (name === 'beforeunload') unloadHandlers.push(handler) } }, require: name => modules[name] ?? (name.endsWith('/design/ui') ? designUi : {}) })
   return exports
 }
 const resolver = load('../src/lib/agentEnvironments.ts', {})
 const owner = { origin: 'server', id: 'team' }
-assert.equal(resolver.resolveAgentEnvironment({}, 'local', 'pc', owner, 'dev', {}).name, undefined)
-assert.equal(resolver.resolveAgentEnvironment({}, 'server', 'another', owner, 'dev', {}).name, undefined)
-assert.equal(resolver.resolveAgentEnvironment({}, 'server', 'team', owner, 'dev', {}).name, 'dev')
-assert.equal(resolver.resolveAgentEnvironment({}, 'local', 'pc', owner, 'dev', { local: '' }).name, '')
-assert.equal(resolver.resolveAgentEnvironment({ agentEnvironment: '' }, 'local', 'pc', owner, 'dev', { local: 'personal-dev' }).name, '')
+for (const type of ['http', 'tcp']) {
+  assert.equal(resolver.resolveAgentEnvironment({ type }, 'local', 'pc', owner, 'dev', {}).name, 'dev')
+  assert.equal(resolver.agentEnvironmentSource({ type }, 'local', 'pc', 'server', {}), 'server')
+  assert.equal(resolver.resolveAgentEnvironment({ type }, 'server', 'another', owner, 'dev', {}).name, 'dev')
+  assert.equal(resolver.resolveAgentEnvironment({ type }, 'server', 'team', owner, 'dev', {}).name, 'dev')
+  assert.equal(resolver.resolveAgentEnvironment({ type }, 'local', 'pc', owner, 'dev', { local: '' }).name, '')
+  assert.equal(resolver.resolveAgentEnvironment({ type, agentEnvironment: '' }, 'local', 'pc', owner, 'dev', { local: 'personal-dev' }).name, '')
+  assert.equal(resolver.resolveAgentEnvironment({ type, agentEnvironment: 'node' }, 'local', 'pc', owner, 'dev', { local: '' }).name, 'node')
+}
 assert.equal(resolver.agentEnvironmentSource({ type: 'http' }, 'server', 'team', 'local', {}), 'local', 'a destination without an override uses the selected workflow source')
 assert.equal(resolver.agentEnvironmentSource({ type: 'http', agentEnvironment: '' }, 'server', 'team', 'local', {}), 'server', 'an explicit common destination environment still selects that destination source')
 assert.equal(resolver.agentEnvironmentSource({ type: 'tcp' }, 'server', 'team', 'local', { 'server:team': 'dev' }), 'server')
 assert.equal(resolver.agentEnvironmentSource({ type: 'http' }, 'local', 'pc', 'server', { local: 'dev' }), 'local')
 for (const node of [{ type: 'transform', agentEnvironment: 'old' }, { type: 'set', agentEnvironment: 'old' }, { type: 'http', reqMode: 'client', agentEnvironment: 'old' }]) {
+  assert.equal(resolver.resolveAgentEnvironment(node, 'server', 'team', owner, 'workflow', { 'server:team': 'dev' }).name, 'workflow')
   assert.equal(resolver.agentEnvironmentSource(node, 'server', 'team', 'local', { 'server:team': 'dev' }), 'local', 'workflow-context nodes ignore historical destination overrides')
 }
-console.log('PASS: cross-space requires explicit choice; common is explicit; node override wins')
+console.log('PASS: cross-space inherits name and source; common is explicit; node override wins')
 const rules = load('../src/lib/executionAgentSelection.ts', {})
+const settings = []
+const pc = { origin: 'local', id: 'pc' }
+function settingsJsx(type, props) {
+  if (typeof type === 'function') return type(props)
+  settings.push({ type, props })
+}
 const nodes = load('../src/components/AgentSettings.tsx', {
+  'react/jsx-runtime': { jsx: settingsJsx, jsxs: settingsJsx },
   '../lib/executionAgentSelection': rules,
-  '../app/WorkspaceContext': {useWorkspace: () => ({current: owner})},
+  '../lib/agentEnvironments': resolver,
+  '../lib/environments': { useEnvStore: () => ({ active: 'QA' }), useEnvironmentSource: () => ({ origin: 'server' }) },
+  '../app/WorkspaceContext': {useWorkspace: () => ({current: pc, workspaces: [pc, owner]})},
   '../auth/AuthContext': {useAuth: () => ({desktop: {}})},
 })
 assert.equal(nodes.usesOwnerResources({ type: 'form', executionAgent: 'local' }), true)
@@ -49,6 +63,36 @@ for (const type of ['set', 'if', 'assert']) {
   assert.equal(nodes.AgentSettings({node, update() {}, disabled: false}), null)
 }
 console.log('PASS: calculations ignore legacy destinations and use owner resources; HTTP/TCP use destination')
+for (const type of ['http', 'tcp']) {
+  const node = { type, executionAgent: 'local', agentEnvironment: 'QA' }
+  function render(bindings = {}) {
+    settings.length = 0
+    nodes.AgentSettings({ node, update: patch => Object.assign(node, patch), disabled: false, bindings: { ready: true, bindings } })
+    assert.equal(settings.filter(s => s.type === 'select').length, 1, 'only the execution location is selectable here')
+    return Object.fromEntries(settings.map(s => [s.type, s.props]))
+  }
+  let view = render()
+  assert.equal(view.strong.children, '내 PC · QA')
+  assert.match(view.button.children, /워크플로 환경 사용 · 서버 · QA/)
+  view.select.onChange({ target: { value: 'local' } })
+  assert.equal(node.agentEnvironment, 'QA', 'keeping the same location preserves the node override')
+  view.button.onClick()
+  assert.deepEqual(node, { type, executionAgent: 'local', agentEnvironment: undefined })
+  view = render()
+  assert.equal(view.strong.children, '서버 · QA')
+  assert.equal(view.button, undefined)
+  node.agentEnvironment = ''
+  view = render({ local: 'dev' })
+  assert.equal(view.strong.children, '내 PC · 공통 환경만')
+  assert.match(view.button.children, /내 PC · dev/)
+  view.button.onClick()
+  assert.equal(render({ local: 'dev' }).strong.children, '내 PC · dev')
+  node.agentEnvironment = 'QA'
+  render().select.onChange({ target: { value: 'server' } })
+  assert.equal(node.agentEnvironment, undefined)
+  assert.equal(render().strong.children, '서버 · QA')
+}
+console.log('PASS: node override reset identifies the inherited workflow or destination, including same-name and explicit common choices')
 const inspectionQueries = [], inspectionRequests = [], destinationRequests = [], destinationQueries = []
 const planNodes = [
   { id: 'form', type: 'form', executionAgent: 'local', agentEnvironment: 'wrong-private' },
@@ -59,10 +103,27 @@ const planNodes = [
   { id: 'pc', type: 'http', executionAgent: 'local' },
 ]
 const planWorkspace = { current: { ...owner, name: '팀' }, scopeKey: 'server:team', remoteKey: 'alice', connected: true, resourceIdentity: { serverUrl: 'https://company.test', login: 'alice' }, workspaces: [{ origin: 'local', id: 'pc' }, { ...owner, name: '팀' }], agentApi: (agent, workspaceId) => ({ environmentsApi: { list: () => { destinationRequests.push({ agent, workspaceId }); return [] } }, runsApi: { inspectAgent: async (node, envName, envSource, env, resourceIdentity) => { inspectionRequests.push({ agent, workspaceId, node, envName, envSource, env, resourceIdentity }); return {} } } }) }
+let planOrigin = 'server', mapping = { local: 'personal-dev' }, result, index = 0
+const pcVars = { dev: { address: 'same-name PC' }, 'personal-dev': { address: 'PC' } }
+const states = [], effects = [], runs = []
+const ready = { isEnabled: true, isSuccess: true, data: { ready: true, issues: [], dependencyHashes: { protocol: 'checked' } } }
 const plan = load('../src/components/ExecutionPlanDialog.tsx', {
-  react: { useMemo: make => make(), useState: initial => [initial, () => {}], useRef: value => ({ current: value }), useEffect: () => {} },
+  axios: { isAxiosError: () => false },
+  react: {
+    useMemo: make => make(),
+    useState: initial => {
+      const key = index++
+      if (!(key in states)) states[key] = typeof initial === 'function' ? initial() : initial
+      return [states[key], value => { states[key] = value }]
+    },
+    useRef: value => states[index++] ??= { current: value },
+    useEffect: effect => effects.push(effect),
+  },
   'react/jsx-runtime': { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) },
-  '@tanstack/react-query': { useQuery: query => { if (query.queryKey[0] === 'destination-environments') destinationQueries.push(query); return { data: [], isSuccess: true, isFetching: false } }, useQueries: ({ queries }) => { inspectionQueries.push(...queries); return queries.map(() => ({ data: { ready: true, issues: [] } })) } },
+  '@tanstack/react-query': { useQuery: query => { if (query.queryKey[0] === 'destination-environments') destinationQueries.push(query); return { data: [{ name: 'dev' }], isSuccess: true, isFetching: false } }, useQueries: ({ queries }) => {
+    inspectionQueries.push(...queries)
+    return queries.map(query => !query.enabled ? { isPending: true, isPaused: true } : query.queryKey.at(-1).id === 'pc' ? result ?? ready : ready)
+  } },
   '../app/WorkspaceContext': { useWorkspace: () => planWorkspace },
   '../auth/AuthContext': { useAuth: () => ({ desktop: {} }) },
   '../store/editorStore': { useEditorStore: selector => selector({ nodes: planNodes.map(node => ({ id: node.id, data: node })), edges: [] }) },
@@ -70,11 +131,11 @@ const plan = load('../src/components/ExecutionPlanDialog.tsx', {
   '../canvas/nodeMeta': { typeLabel: type => type },
   '../lib/runProgress': { topoOrder: () => planNodes.map(node => node.id) },
   '../lib/reachable': { computeReachInfo: () => ({ hasStart: false }) },
-  '../lib/environments': { useEnvStore: () => ({ active: 'dev', envs: { 'personal-dev': { address: 'PC' } } }), useEnvironment: () => ({ prepareForRun: async () => {} }) },
+  '../lib/environments': { useEnvStore: () => ({ active: 'dev', envs: pcVars }), useEnvironment: () => ({ origin: planOrigin, prepareForRun: async () => {} }) },
   './AgentSettings': nodes,
   '../lib/executionAgentSelection': rules,
   '../lib/agentEnvironments': resolver,
-  '../lib/useAgentEnvironmentBindings': { useAgentEnvironmentBindings: () => ({ ready: true, bindings: { local: 'personal-dev' } }) },
+  '../lib/useAgentEnvironmentBindings': { useAgentEnvironmentBindings: () => ({ ready: true, bindings: mapping }) },
 })
 plan.ExecutionPlanDialog({ onClose: () => {}, onRun: () => {} })
 plan.DestinationEnvironment({ destination: 'server:team', target: { agent: 'server', workspaceId: 'team' }, bindings: { ready: true, bindings: {}, update() {} } })
@@ -82,6 +143,25 @@ assert.equal(destinationQueries[0].queryKey.at(-1), 'public', 'server environmen
 destinationQueries[0].queryFn()
 assert.deepEqual(destinationRequests, [{ agent: 'server', workspaceId: 'public' }])
 assert.equal(inspectionQueries[2].enabled, false, 'switch has no agent resource inspection')
+const changes = []
+for (const [destination, target] of [['local', { agent: 'local', workspaceId: 'pc' }], ['server:team', { agent: 'server', workspaceId: 'team' }]]) {
+  const bindings = { ready: true, bindings: { [destination]: 'dev' }, update: (...args) => changes.push(args) }
+  const select = plan.DestinationEnvironment({ destination, target, bindings }).props.children.find(child => child?.type === 'select')
+  const [inherit, common] = select.props.children
+  assert.match(inherit.props.children.join(''), /워크플로 환경 따르기 · 서버 · dev/)
+  assert.notEqual(select.props.value, inherit.props.value, 'same-name override remains distinct from inheritance')
+  select.props.onChange({ target: { value: common.props.value } })
+  select.props.onChange({ target: { value: inherit.props.value } })
+  assert.deepEqual(changes.splice(0), [[destination, ''], [destination, undefined]])
+}
+function quickPlan(fresh = true) {
+  if (fresh) states.length = 0
+  index = effects.length = inspectionQueries.length = 0
+  const tree = plan.ExecutionPlanDialog({ quick: true, onClose() {}, onRun: (...args) => runs.push(args) })
+  // Replaying effects must not start a second run.
+  for (const effect of effects) { effect(); effect() }
+  return tree
+}
 let stage = 'dev', login = 'alice', loadError = false, connectionReady = true, native = true, authReady = true, pending, environmentSource = 'server'
 const frontendFlag = { FRONTEND_MOCK: false }
 const cache = new Map(), writes = []
@@ -116,6 +196,37 @@ async function run() {
   assert.equal(inspectionRequests.find(request => request.node.id === 'form').envSource, 'server')
   assert.deepEqual(inspectionRequests.find(request => request.node.id === 'pc').resourceIdentity, planWorkspace.resourceIdentity)
   console.log('PASS: actual execution-plan inspect requests use owner for form/input/browser and selected destination for PC HTTP')
+  mapping = {}
+  for (result of [{ isPending: true }, { ...ready, isSuccess: false }, { isPaused: true, ...ready }, { isFetching: true, ...ready }, { isError: true, error: new Error('offline') }, { data: { ready: false } }, { isSuccess: true }]) {
+    quickPlan()
+    assert.equal(runs.length, 0, 'every enabled inspection must be ready')
+  }
+  result = ready
+  quickPlan()
+  assert.equal(runs.length, 1)
+  assert.equal(runs[0][0].pc.protocol, 'checked')
+  assert.equal(runs[0][0].switch, undefined)
+  await inspectionQueries.find(query => query.queryKey.at(-1).id === 'pc').queryFn()
+  assert.equal(inspectionRequests.at(-1).envName, 'dev')
+  assert.equal(inspectionRequests.at(-1).envSource, 'server')
+  assert.equal(inspectionRequests.at(-1).env, undefined, 'never send same-name PC values')
+  planOrigin = 'local'
+  const consent = quickPlan()
+  assert.equal(consent.props.ariaLabel, '환경 전송 확인')
+  assert.equal(inspectionQueries.some(query => query.enabled), false)
+  assert.equal(runs.length, 1)
+  const approve = modal => modal.props.children.at(-1).props.children.at(-1).props.onClick()
+  approve(consent)
+  pcVars.dev.address = 'changed'
+  const renewed = quickPlan(false)
+  assert.equal(renewed.props.ariaLabel, '환경 전송 확인')
+  assert.equal(inspectionQueries.some(query => query.enabled), false)
+  approve(renewed)
+  quickPlan(false)
+  assert.equal(runs.length, 2)
+  assert.equal(inspectionQueries[0].enabled, true)
+  console.log('PASS: destination reset, safe quick run, and one-time PC consent before inspection')
+
   let binding = hook.useAgentEnvironmentBindings()
   binding.update('local', 'pc-dev')
   const unload = () => { let blocked = false; const event = { preventDefault: () => { blocked = true } }; unloadHandlers.forEach(handler => handler(event)); return blocked }

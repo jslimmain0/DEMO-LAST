@@ -36,3 +36,60 @@
 @container (max-width: 300px) {
   .fl-node-input-identity { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* 응답을 확인하는 자리에서 출력에 추가한다. 좁은 패널에서도 전체 경로가 읽혀야 한다. */
+.fl-editor-field-row:has(> .fl-editor-field-main) { flex-wrap: wrap; }
+.fl-editor-field-row > .fl-editor-field-main { flex-basis: min(100%, 300px); }
+.fl-editor-field-main + .fl-editor-field-actions { margin-inline-start: auto; }
+
+.fl-mapping {
+  container-type: inline-size;
+  border: 1px solid var(--fl-border);
+  background: var(--fl-surface);
+  border-radius: var(--fl-radius-sm);
+  margin: 8px 0 12px;
+  overflow: hidden;
+  font-size: 12px;
+}
+.fl-map-head, .fl-map-row, .fl-map-head span, .fl-map-row b { display: flex; align-items: center; }
+.fl-map-head { flex-wrap: wrap; justify-content: space-between; padding: 5px 10px; min-height: 26px; gap: 8px; background: color-mix(in srgb, var(--fl-primary) 6%, var(--fl-surface)); }
+.fl-map-head span { gap: 6px; color: var(--fl-text); font-weight: 650; font-size: 13px; }
+.fl-map-head b { color: var(--fl-primary); font-variant-numeric: tabular-nums; }
+.fl-mapping[data-empty=true] .fl-map-head { background: var(--fl-surface-2); }
+.fl-mapping[data-empty=true] .fl-map-head span { font-weight: 500; color: var(--fl-text-muted); font-size: 12px; }
+.fl-mapping button { font: inherit; cursor: pointer; background: none; border: 0; }
+.fl-mapping .fl-map-head button { color: var(--fl-primary); font-weight: 650; min-height: 26px; padding: 2px 4px; }
+.fl-mapping .fl-map-head button:hover { text-decoration: underline; }
+.fl-mapping input[type=search] { box-sizing: border-box; padding: 8px 10px; font: inherit; border: 0; width: 100%; background: var(--fl-surface); color: var(--fl-text); }
+.fl-map-list { overflow: auto; max-height: clamp(130px, 25vh, 245px); overscroll-behavior: contain; }
+.fl-mapping .fl-map-row { gap: 12px; min-height: 36px; padding: 7px 11px; border-top: 1px solid var(--fl-border); width: 100%; text-align: left; color: var(--fl-text); box-sizing: border-box; }
+.fl-map-row code { font: 500 12px/1.5 var(--fl-font-mono); overflow-wrap: anywhere; min-width: 0; flex: 1; }
+.fl-map-row span { font-size: 11px; color: var(--fl-text-muted); }
+.fl-map-row b { gap: 2px; color: var(--fl-primary); font-weight: 600; white-space: nowrap; }
+@container (max-width: 300px) {
+  .fl-mapping .fl-map-row { flex-wrap: wrap; row-gap: 4px; justify-content: space-between; }
+  .fl-map-row code { flex-basis: 100%; }
+}
+@container (min-width: 680px) {
+  .fl-map-list:has(> :nth-child(5)) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .fl-map-list:has(> :nth-child(5)) > :nth-child(even) { border-inline-start: 1px solid var(--fl-border); }
+}
+.fl-mapping button.fl-map-row:hover { background: color-mix(in srgb, var(--fl-primary) 5%, var(--fl-surface)); }
+.fl-mapping :is(button, input, summary, span[tabindex]):focus-visible { outline: 2px solid var(--fl-focus, var(--fl-primary)); outline-offset: -2px; }
+.fl-map-note, .fl-map-other summary { padding: 7px 11px; color: var(--fl-text-muted); border-top: 1px solid var(--fl-border); line-height: 1.5; }
+.fl-map-other summary { cursor: pointer; }
+.fl-map-note { font-size: 11px; }
+
+@container (min-width: 860px) {
+  .fl-node-settings-content:has(.fl-node-request-bar) .fl-agent-settings {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 16px; align-items: center;
+    margin-bottom: 12px !important; padding-bottom: 10px !important;
+  }
+  .fl-node-settings-content .fl-agent-settings > label:first-child { display: flex !important; gap: 12px; white-space: nowrap; align-items: center; }
+  .fl-node-settings-content .fl-agent-settings > label:first-child select { width: auto !important; min-width: 130px; margin: 0 !important; }
+  .fl-node-settings-content .fl-agent-settings > p:nth-child(2), .fl-node-settings-content .fl-agent-settings > details { margin: 0 !important; }
+  .fl-node-settings-content .fl-agent-settings > :nth-child(n+4), .fl-node-settings-content .fl-agent-settings > details[open] { grid-column: 1/-1; }
+}

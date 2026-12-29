@@ -6,7 +6,7 @@ import { ServerInstallCard } from '../components/ServerInstallCard'
 import { ui } from '../design/ui'
 
 /**
- * GitHub 로그인 화면 — Copilot 과 동일한 디바이스 플로우. 코드를 표시하고 github.com/login/device 를 열어
+ * GitHub 디바이스 로그인 화면. 코드를 표시하고 github.com/login/device 를 열어
  * 사용자가 입력하면 백엔드가 신원 확인 후 앱 JWT 를 발급한다. 폴링으로 완료를 감지한다.
  */
 export function GitHubLogin({ onSuccess, onCancel }: { onSuccess: () => void; onCancel?: () => void }) {

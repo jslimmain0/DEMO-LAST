@@ -1061,10 +1061,11 @@ class ExecutionService(
                 throw BadRequestException("PC 환경은 Windows 앱에서 확인한 변수 묶음과 함께 실행하세요.")
         } else {
             val scope = if (source == "server") null else ctx.workspaceId
-            if (!environmentService.exists(req?.envName, scope)) throw BadRequestException("선택한 실행 환경이 없습니다: ${req?.envName}")
-            values.putAll(environmentService.vars(req?.envName, scope))
+            values.putAll(environmentService.requireVars(req?.envName, scope))
         }
-        req?.env?.takeIf { it.isObject }?.let { node ->
+        // 서버를 선택한 실행은 인증된 저장소의 값만 사용한다. 이전 PC 화면이 보낸
+        // 스냅샷이 계산 노드에서만 서버 값을 덮어쓰면 HTTP/TCP 실행과 결과가 달라진다.
+        req?.env?.takeIf { source != "server" && it.isObject }?.let { node ->
             @Suppress("UNCHECKED_CAST")
             values.putAll(mapper.convertValue(node, Map::class.java) as Map<String, Any?>)
         }
@@ -1122,7 +1123,8 @@ class ExecutionService(
         return NodeExecutionView(
             n.id, n.nodeId, n.nodeName, n.nodeType,
             n.seq, n.status, n.httpStatus, n.durationMs, n.isOk,
-            n.requestText, n.responseText, output, n.executionAgent
+            n.requestText, n.responseText, output, n.executionAgent,
+            if (n.nodeType == "http") agentTasks.responseHints(n.executionId, n.nodeId) else null
         )
     }
 

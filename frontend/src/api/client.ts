@@ -1,10 +1,6 @@
 import { appBase } from '../lib/appBase'
 import axios, { type AxiosInstance, type AxiosRequestConfig } from 'axios'
 import type {
-  AssistantChatRequest,
-  AssistantChatResponse,
-  AssistantConfig,
-  CopilotInfo,
   CreateFlowRequest,
   ExecutionDetail,
   ExecutionSummary,
@@ -15,18 +11,9 @@ import type {
   FolderSummary,
   GraphNode,
   ResumeRequest,
-  DeviceStart,
-  InstructionsUpdateRequest,
-  ModelsView,
-  OAuthStatus,
-  SaveSessionRequest,
-  SessionDetail,
-  SessionSummary,
   RunRequest,
   SaveVersionRequest,
   SingleNodeRunResult,
-  SkillsUpdateRequest,
-  SkillsView,
 } from './types'
 
 export interface SecretView { name: string; environment: string | null; createdAt: string | null }
@@ -110,8 +97,16 @@ const secretsApi = {
 }
 
 const suitesApi = {
-  run: (body: { flowIds?: string[]; folderId?: string }) =>
-    http.post<SuiteRunItem[]>('/suites/run', body).then(r => r.data),
+  plan: ({ flowIds, folderId }: { flowIds?: string[]; folderId?: string }) =>
+    http.post<{ id: string; name: string }[]>('/suites/plan', { flowIds, folderId }).then(r => r.data),
+  run: async ({ env, ...body }: { flowIds?: string[]; folderId?: string; versionNos?: Record<string, number> } &
+    Pick<RunRequest, 'envName' | 'envSource' | 'env' | 'resourceIdentity' | 'resourceWorkspaceId' | 'agentEnvironments'>) => {
+    // 앱 프록시는 폴더 실행 요청을 계획 조회에도 사용한다. PC 값은 승인한 ID 목록에만 붙인다.
+    const sendPc = body.envSource === 'local' && !!resourceBase
+    if (sendPc && (!expectedLogin || !body.flowIds?.length || !env))
+      throw new Error('Windows 앱에서 서버 연결과 실행할 워크플로를 확인하세요.')
+    return (await http.post<SuiteRunItem[]>('/suites/run', sendPc ? { ...body, env } : body)).data
+  },
 }
 
 const transformsApi = {
@@ -290,7 +285,7 @@ const runsApi = {
     if (!result) throw new Error(`노드 실행 결과가 없습니다 (${detail.status}). 실행 이력 ${detail.id}에서 확인하세요.`)
     let output = result.output
     if (result.outputJson != null) { try { output = JSON.parse(result.outputJson) } catch { output = result.outputJson } }
-    return { ok: result.ok, httpStatus: result.httpStatus ?? null, output, requestText: result.requestText ?? null, responseText: result.responseText ?? null, durationMs: result.durationMs, executionId: detail.id }
+    return { ok: result.ok, httpStatus: result.httpStatus ?? null, output, responseHints: result.responseHints, requestText: result.requestText ?? null, responseText: result.responseText ?? null, durationMs: result.durationMs, executionId: detail.id }
   },
   // TCP 요청 전문 미리보기(전송 없음) — 편집 중 노드를 실어 미저장 편집을 실시간 반영
   tcpPreview: (flowId: string, nodeId: string, node: GraphNode) =>
@@ -309,34 +304,6 @@ const runsApi = {
     http.post<ExecutionDetail>(`/executions/${executionId}/rerun`, {}).then((r) => r.data),
 }
 
-const assistantApi = {
-  config: () => http.get<AssistantConfig>('/assistant/config').then((r) => r.data),
-  chat: (body: AssistantChatRequest) => http.post<AssistantChatResponse>('/assistant/chat', body).then((r) => r.data),
-  skills: () => http.get<SkillsView>('/assistant/skills').then((r) => r.data),
-  updateSkills: (body: SkillsUpdateRequest) => http.put<SkillsView>('/assistant/skills', body).then((r) => r.data),
-  updateInstructions: (body: InstructionsUpdateRequest) => http.put<SkillsView>('/assistant/instructions', body).then((r) => r.data),
-  // GitHub Copilot 연결(디바이스 플로우)
-  oauthStatus: () => http.get<OAuthStatus>('/assistant/oauth/status').then((r) => r.data),
-  oauthDeviceStart: () => http.post<DeviceStart>('/assistant/oauth/device/start', {}).then((r) => r.data),
-  oauthDisconnect: () => http.post('/assistant/oauth/disconnect', {}).then(() => undefined),
-  // 모델 선택 — 사용 가능한 Copilot 모델(premium 플래그) + 현재 선택
-  models: () => http.get<ModelsView>('/assistant/oauth/models').then((r) => r.data),
-  setModel: (model: string) => http.put<{ current: string }>('/assistant/oauth/model', { model }).then((r) => r.data),
-  // VS Code 수준 종합 정보 — 계정·요금제·쿼터 사용량
-  info: () => http.get<CopilotInfo>('/assistant/oauth/info').then((r) => r.data),
-  // Mock 어시스턴트 — 자연어로 mock spec 생성/수정
-  mockChat: (body: import('./types').MockAssistantChatRequest) =>
-    http.post<import('./types').MockAssistantChatResponse>('/assistant/mock', body).then((r) => r.data),
-  // 프로토콜 어시스턴트 — 명세서 표/설명 + 현재 spec → 제안 ProtocolSpec
-  protocolChat: (body: import('./types').ProtocolAssistantChatRequest) =>
-    http.post<import('./types').ProtocolAssistantChatResponse>('/assistant/protocol', body).then((r) => r.data),
-  // 대화 세션 — 사용자별 저장·목록·이어하기
-  sessions: () => http.get<SessionSummary[]>('/assistant/sessions').then((r) => r.data),
-  getSession: (id: string) => http.get<SessionDetail>(`/assistant/sessions/${id}`).then((r) => r.data),
-  createSession: (body: SaveSessionRequest) => http.post<SessionDetail>('/assistant/sessions', body).then((r) => r.data),
-  updateSession: (id: string, body: SaveSessionRequest) => http.put<SessionDetail>(`/assistant/sessions/${id}`, body).then((r) => r.data),
-  deleteSession: (id: string) => http.delete(`/assistant/sessions/${id}`).then(() => undefined),
-}
   const resourceUrl = (path: string) => {
     if (import.meta.env.DEV && import.meta.env.VITE_FRONTEND_MOCK === 'true') return `${window.location.origin}${path}`
     const base = resourceBase ?? (import.meta.env.DEV ? `http://${window.location.hostname || 'localhost'}:18080` : `${window.location.origin}${appBase()}`)
@@ -344,6 +311,6 @@ const assistantApi = {
   }
   const mockBaseUrl = (slug: string, _tenant?: string | null, basePath?: string) => resourceUrl(basePath ?? `/mock/ws/${encodeURIComponent(workspaceId)}/${encodeURIComponent(slug)}`)
   const runtimeApi = { capabilities: () => http.get<import('./types').RuntimeCapabilities>('/runtime/capabilities').then(r => r.data) }
-  return { flowsApi, triggersApi, secretsApi, suitesApi, transformsApi, pluginsApi, foldersApi, workspacesApi, adminApi, mocksApi, protocolsApi, codecsApi, environmentsApi, runInputApi, settingsApi, runsApi, assistantApi, mockBaseUrl, resourceUrl, runtimeApi }
+  return { flowsApi, triggersApi, secretsApi, suitesApi, transformsApi, pluginsApi, foldersApi, workspacesApi, adminApi, mocksApi, protocolsApi, codecsApi, environmentsApi, runInputApi, settingsApi, runsApi, mockBaseUrl, resourceUrl, runtimeApi }
 }
 export type WorkspaceApi = ReturnType<typeof createApi>

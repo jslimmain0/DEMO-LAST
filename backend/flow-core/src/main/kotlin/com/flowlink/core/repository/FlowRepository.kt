@@ -17,6 +17,11 @@ interface FlowRepository : JpaRepository<Flow, UUID> {
     @Query("select f from Flow f where f.id = :id")
     fun locked(@Param("id") id: UUID): Flow?
 
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    fun findByTenantIdAndArchivedFalseAndWorkspaceIdAndIdInOrderByIdAsc(
+        tenantId: String, workspaceId: UUID?, ids: Collection<UUID>
+    ): List<Flow>
+
     fun findByTenantIdAndArchivedFalseOrderByUpdatedAtDesc(tenantId: String): List<Flow>
 
     @Query("""select new com.flowlink.core.repository.UsageHead(f.id, f.workspaceId, f.name, f.currentVersion)

@@ -355,6 +355,38 @@ class WorkspaceRbacTest {
     }
 
     @Test
+    fun moveSelectedFlowsTogetherWithinOneWorkspace() {
+        asUser("alice")
+        approveUser("alice")
+        val team = ws.createTeam("결제 워크플로").id
+        val other = ws.createTeam("정산 워크플로").id
+        val target = folderService.create("승인 요청", null, team)
+        val elsewhere = folderService.create("정산", null, other)
+        fun create(space: String, name: String) = flowService.create(CreateFlowRequest(name, null, null, space)).id
+        val pair = listOf(create(team, "승인"), create(team, "취소"))
+        val third = create(other, "정산 조회")
+        fun folders() = flowService.list(team).map { it.folderId }.toSet()
+        for (invalid in listOf(emptyList(), pair + pair.first(), pair + third, pair + UUID.randomUUID())) {
+            assertThrows(BadRequestException::class.java) { folderService.assignFlows(invalid, team, target.id) }
+            assertEquals(setOf<UUID?>(null), folders())
+        }
+        assertThrows(BadRequestException::class.java) { folderService.assignFlows(pair, team, elsewhere.id) }
+        folderService.assignFlows(pair.reversed(), team, target.id)
+        assertEquals(setOf(target.id), folders())
+        ws.putMember(UUID.fromString(team), "bob", WorkspaceMember.ROLE_VIEWER)
+        asUser("bob")
+        assertThrows(ForbiddenException::class.java) { folderService.assignFlows(pair, team, null) }
+        asUser("alice")
+        assertEquals(setOf(target.id), folders())
+        folderService.assignFlows(pair, team, null)
+        assertEquals(setOf<UUID?>(null), folders())
+        val common = folderService.create("공용 승인", null, "public")
+        val publicFlow = create("public", "공용 결제")
+        folderService.assignFlows(listOf(publicFlow), "public", common.id)
+        assertEquals(common.id, flowService.list("public").single { it.id == publicFlow }.folderId)
+    }
+
+    @Test
     fun moveAllMocksTogetherOrNone() {
         asUser("alice")
         approveUser("alice")

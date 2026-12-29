@@ -58,7 +58,7 @@ class FlowService(
      * 목록 요청마다 flow 당 1.7KB JSON 파싱을 반복하던 것이 지배 비용이었음(100개 목록 기준 ~15ms → ~0).
      * 버전이 바뀌면 키 불일치로 자연 무효화(별도 무효화 코드 불필요), 단일 인스턴스 스코프.
      */
-    private data class GraphDigest(val versionNo: Int, val count: Int, val types: List<String>, val cats: List<String>, val blob: String?, val title: String?, val fields: Int)
+    private data class GraphDigest(val versionNo: Int, val count: Int, val types: List<String>, val cats: List<String>, val blob: String?, val title: String?, val fields: Int, val route: FlowRoute?)
     private val summaryCache = java.util.concurrent.ConcurrentHashMap<UUID, GraphDigest>()
 
     // 목록 카드 미리보기 + 내용 검색을 위해 현재 버전 그래프에서 노드 요약을 뽑는다(그래프는 목록 쿼리에서 일괄 전달).
@@ -70,10 +70,12 @@ class FlowService(
             val text = StringBuilder()
             var count = 0
             var screen: JsonNode? = null
+            var route: FlowRoute? = null
             try {
                 val graph = if (graphJson != null) json.readTree(graphJson) else currentGraph(flow)
                 val nodes = graph.get("nodes")
                 if (nodes != null && nodes.isArray) {
+                    route = flowRoute(graph, workspace.localRuntime)
                     for (n in nodes) {
                         val t = n.get("type")?.asText() ?: continue
                         if (t == "start") screen = n.get("workScreen")
@@ -94,14 +96,15 @@ class FlowService(
             } catch (_: Exception) { /* 손상 그래프는 요약 없이 넘어감 */ }
             val d = GraphDigest(flow.currentVersion, count, types, cats, text.toString().trim().lowercase().take(700).ifBlank { null },
                 screen?.path("title")?.asText("")?.trim()?.take(120)?.ifEmpty { null },
-                screen?.path("fields")?.takeIf { it.isArray }?.size() ?: 0)
+                screen?.path("fields")?.takeIf { it.isArray }?.size() ?: 0, route)
             summaryCache[flow.id] = d
             if (summaryCache.size > 5000) summaryCache.clear() // 폭주 방지(재계산 저렴)
             d
         }
         return FlowSummary(
             flow.id, flow.name, flow.description, flow.currentVersion, flow.folderId, flow.updatedAt,
-            digest.count, digest.types, digest.cats, digest.blob, digest.title, digest.fields
+            digest.count, digest.types, digest.cats, digest.blob, digest.title, digest.fields,
+            digest.route?.requestAgents, digest.route?.inputStepCount, digest.route?.hasTask
         )
     }
 

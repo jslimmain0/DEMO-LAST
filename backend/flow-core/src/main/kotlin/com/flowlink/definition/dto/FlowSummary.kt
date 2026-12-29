@@ -20,7 +20,11 @@ data class FlowSummary(
     val nodeCats: List<String> = emptyList(), // 노드 카테고리(cat ?: type) — 미리보기 색상 보존(auth/bank/card 등)
     val nodeText: String? = null,
     val screenTitle: String? = null,
-    val inputCount: Int = 0
+    val inputCount: Int = 0,
+    /** 시작에서 이어진 경로의 HTTP/TCP 요청 위치와 입력 단계. 시작 화면의 필드 수와 구분한다. */
+    val requestAgents: List<String>? = null,
+    val inputStepCount: Int? = null,
+    val hasTask: Boolean? = null
 ) {
     companion object {
         @JvmStatic

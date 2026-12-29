@@ -45,10 +45,16 @@ class FolderController(private val service: FolderService) {
     fun assignMock(@PathVariable id: UUID, @RequestParam workspaceId: String, @RequestBody req: PickLocation) =
         service.assignMock(id, workspaceId, req.folderId)
 
-    data class MockSelection(val ids: List<UUID>, val folderId: UUID?)
+    data class FolderSelection(val ids: List<UUID>, val folderId: UUID?)
+
+    @PutMapping("/flows")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    fun assignFlows(@RequestParam workspaceId: String, @RequestBody req: FolderSelection) =
+        service.assignFlows(req.ids, workspaceId, req.folderId)
+
     @PutMapping("/mock-servers")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    fun assignMocks(@RequestParam workspaceId: String, @RequestBody req: MockSelection) =
+    fun assignMocks(@RequestParam workspaceId: String, @RequestBody req: FolderSelection) =
         service.assignMocks(req.ids, workspaceId, req.folderId)
 
     @DeleteMapping("/{id}")

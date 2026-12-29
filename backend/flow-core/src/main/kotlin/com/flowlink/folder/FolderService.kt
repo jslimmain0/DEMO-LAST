@@ -116,6 +116,22 @@ class FolderService(
         mock.folderId = folderId
     }
 
+    /** 선택한 워크플로 중 하나라도 이동할 수 없으면 전체를 원래 폴더에 남긴다. */
+    @Transactional
+    fun assignFlows(ids: List<UUID>, workspaceId: String, folderId: UUID?) {
+        if (ids.isEmpty() || ids.toSet().size != ids.size) throw BadRequestException("이동할 워크플로를 중복 없이 선택하세요.")
+        val ws = workspace.resolveId(workspaceId)
+        workspace.requireWrite(workspace.currentUsername(), ws)
+        if (folderId != null && load(folderId).workspaceId != ws) throw BadRequestException("같은 공간 안의 폴더를 선택하세요.")
+        // Oracle의 IN 절 상한을 지키고 사용자별 선택 순서와 무관하게 동일 순서로 잠근다.
+        val selected = ids.sortedBy { it.toString() }.chunked(500).flatMap {
+            flowRepo.findByTenantIdAndArchivedFalseAndWorkspaceIdAndIdInOrderByIdAsc(tenant(), ws, it)
+        }
+        if (selected.size != ids.size)
+            throw BadRequestException("이동할 워크플로를 모두 찾을 수 없습니다. 목록을 새로고침하세요.")
+        selected.forEach { it.folderId = folderId }
+    }
+
     /** 여러 Mock을 옮길 때 대상 공간과 모든 원본을 먼저 확인한다. 한 건이라도 달라지면 전체를 취소한다. */
     @Transactional
     fun assignMocks(ids: List<UUID>, workspaceId: String, folderId: UUID?) {

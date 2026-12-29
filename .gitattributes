@@ -2,3 +2,5 @@
 /infra/ec2/runner/*.sh text eol=lf
 /infra/ec2/*Dockerfile text eol=lf
 /infra/ec2/runner/Dockerfile text eol=lf
+/Start-Local.cmd text eol=crlf
+/start-local.sh text eol=lf

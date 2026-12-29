@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <title>FlowLink r7 · 달라진 화면</title>
+    <link rel="icon" href="./icon.png" />
+    <link rel="stylesheet" href="./guide.css" />
+  </head>
+  <body>
+    <header>
+      <div class="bar">
+        <div class="brand"><img src="./icon.png" alt="" />FlowLink <span class="tag">r7</span></div>
+        <nav id="nav" aria-label="변경된 기능"></nav>
+        <div class="links">
+          <button class="film" id="watch">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="9.5" />
+              <path fill="currentColor" d="m10 8 6 4-6 4z" /></svg
+            >38초 영상
+          </button>
+        </div>
+      </div>
+    </header>
+    <main>
+      <div class="row">
+        <div aria-live="polite">
+          <div class="eyebrow">FlowLink &nbsp; / &nbsp; 버전 비교</div>
+          <h1 id="compareTitle">워크플로 목록에서 업무 홈으로</h1>
+          <p id="titletext"></p>
+        </div>
+      </div>
+      <section class="compare" aria-label="버전별 화면">
+        <article>
+          <div class="topline">
+            <h2 id="baseline">최초 시안<span>896b76b</span></h2>
+            <div class="options" id="base" role="group" aria-label="비교 기준">
+              <button id="first" type="button" aria-pressed="true">최초</button>
+              <button id="prior" type="button" aria-pressed="false">작업 직전</button>
+            </div>
+          </div>
+          <button id="oldImage" class="cardshot" aria-label="이전 화면 확대">
+            <img src="./first-home.jpg" alt="최초 워크플로 목록" />
+            <span class="expand"
+              ><svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4M4 4l6 6m10-6-6 6M4 20l6-6m10 6-6-6" /></svg
+            ></span>
+          </button>
+          <p class="explain" id="oldText"></p>
+        </article>
+        <article>
+          <div class="topline">
+            <h2 id="latest">현재<span>b0dbc3b</span></h2>
+            <div class="options" id="options" role="group" aria-label="최신 화면"></div>
+          </div>
+          <button id="newImage" class="cardshot" aria-label="현재 화면 확대">
+            <img src="./home.png" alt="현재 업무 홈" />
+            <span class="expand"
+              ><svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4M4 4l6 6m10-6-6 6M4 20l6-6m10 6-6-6" /></svg
+            ></span>
+          </button>
+          <p class="explain" aria-live="polite" id="newText"></p>
+        </article>
+      </section>
+      <div class="caption">
+        <span class="meta"><span class="dot"></span><span id="source"></span></span>
+        <div class="tools">
+          <button class="navbtn" id="next">
+            <span>다음</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" /></svg>
+          </button>
+        </div>
+      </div>
+      <noscript
+        ><a href="./first-home.jpg">최초</a> · <a href="./base-home.png">작업 직전</a> ·
+        <a href="./home.png">현재</a> · <a href="./FlowLink-Page.mp4">38초 영상</a></noscript
+      >
+    </main>
+    <dialog id="focus" aria-label="화면 확대">
+      <div class="actions">
+        <span id="focusName"></span><a id="fullLink" target="_blank" rel="noopener">원본 보기 ↗</a
+        ><button type="button" aria-label="확대 닫기" id="closeFocus">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+        </button>
+      </div>
+      <img id="full" alt="" />
+    </dialog>
+
+    <dialog aria-label="워크플로에서 결제 페이지 만들기" id="movie">
+      <div class="actions">
+        결제 페이지 만들기<button type="button" aria-label="영상 닫기" id="close">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+        </button>
+      </div>
+      <video playsinline controls preload="none" poster="./wide.png" src="./FlowLink-Page.mp4"></video>
+    </dialog>
+    <script src="./guide.js"></script>
+  </body>
+</html>

@@ -1,15 +1,18 @@
 import type { WorkspaceApi } from '../api/client'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { parseFolderFile, readJsonFile, type FolderFile } from '../work/folderFile'
 import { reportImport } from '../work/reportImport'
 import { FolderFileSummary } from '../work/FolderFileSummary'
 import { MockFolderSelect } from '../work/MockFolders'
-import type { MockServerDetail, MockServerSpec } from '../api/types'
+import { useQuery } from '@tanstack/react-query'
+import { useWorkspace } from '../app/WorkspaceContext'
+import { mockLocation } from '../lib/mockCatalog'
+import type { MockFleetServer, MockServerDetail, MockServerSpec } from '../api/types'
 import { AppIcon } from './AppIcon'
 
 import { apiErrorMessage } from '../lib/apiError'
-import { isValidSlug, nextSlugCandidate, parseMockBundle, prepareImportedSpec, serializeMockBundle, toMockBundle } from '../lib/mockTransfer'
+import { isValidSlug, nextSlugCandidate, parseMockBundle, prepareImportedSpec, prepareMockCopy, serializeMockBundle, toMockBundle } from '../lib/mockTransfer'
 import type { MockBundle } from '../lib/mockTransfer'
 import { Modal } from './Modal'
 import { toast } from './toast'
@@ -47,7 +50,38 @@ export function MockExportDialog({ mock, spec, onClose }: { mock: MockServerDeta
   )
 }
 
-export function MockImportDialog({ api, workspaceId, destination, spaces, selectSpace, folderId, selectFolder, onClose, onImported, onFolder }: {
+/** Read from the source once. A destination switch must never retarget the source request. */
+export function MockCopyDialog({ source, spaces, onClose, onCopied }: {
+  source: MockFleetServer
+  spaces: { id:string; name:string }[]
+  onClose: () => void
+  onCopied: (id:string, space:string) => void
+}) {
+  const { agentApi, remoteKey } = useWorkspace()
+  const [destination, setDestination] = useState(source.workspaceId)
+  const [folderId, setFolderId] = useState('')
+  const target = mockLocation(destination)
+  const api = useMemo(() => agentApi(target.origin, target.id), [agentApi, target.origin, target.id])
+  const from = mockLocation(source.workspaceId)
+  const detail = useQuery({
+    queryKey: ['mock-copy', remoteKey, source.workspaceId, source.id],
+    queryFn: () => agentApi(from.origin, from.id).mocksApi.get(mockLocation(source.id).id),
+    gcTime: 0, retry: false, refetchOnWindowFocus: false,
+  })
+  if (!detail.data) return <Modal ariaLabel="Mock 복사" onClose={onClose} width={460}>
+    <div style={{padding:24}}>
+      {detail.isError ? <p role="alert">{apiErrorMessage(detail.error)}</p> : <p role="status">Mock 확인 중…</p>}
+      <button type="button" style={miniBtn} onClick={onClose}>닫기</button>
+    </div>
+  </Modal>
+  const destinations = spaces.map(w => ({id:w.id, name:w.id.startsWith('server:') ? '서버 · ' + w.name : w.name}))
+  return <MockImportDialog copyFrom={{detail:detail.data, space:source.workspaceId}} api={api} workspaceId={target.id} destination={destination}
+    spaces={destinations} selectSpace={id=>{setDestination(id);setFolderId('')}} folderId={folderId}
+    selectFolder={setFolderId} onClose={onClose} onImported={id=>onCopied(id,destination)} onFolder={onClose}/>
+}
+
+export function MockImportDialog({ copyFrom, api, workspaceId, destination, spaces, selectSpace, folderId, selectFolder, onClose, onImported, onFolder }: {
+  copyFrom?: { detail: MockServerDetail; space: string }
   api: WorkspaceApi
   workspaceId: string
   destination: string
@@ -68,9 +102,10 @@ export function MockImportDialog({ api, workspaceId, destination, spaces, select
   const locked = useRef(false)
   const allowed = spaces.some(w => w.id === destination)
   const [text, setText] = useState('')
-  const [bundle, setBundle] = useState<MockBundle | null>(null)
+  const [bundle, setBundle] = useState<MockBundle | null>(() => copyFrom ? toMockBundle(copyFrom.detail) : null)
+  const copy = copyFrom && bundle ? prepareMockCopy(bundle.spec, copyFrom.space, destination) : undefined
   const [error, setError] = useState<string | null>(null)
-  const [name, setName] = useState('')
+  const [name, setName] = useState(copyFrom?.detail.name ?? '')
   const [customSlug, setCustomSlug] = useState<string>()
   const [suffix, setSuffix] = useState(1)
   const original = bundle?.slug ?? ''
@@ -137,20 +172,26 @@ export function MockImportDialog({ api, workspaceId, destination, spaces, select
         return
       }
       if (!bundle) return
-      const created = await mocksApi.create({ name: name.trim() || slug, slug, type: bundle.type, workspaceId, folderId: folderId || null })
-      const prepared = prepareImportedSpec(bundle.spec, { disableTcp: true })
+      const inactive = !!copyFrom || !!bundle.spec.tcp
+      const created = await mocksApi.create({ name: name.trim() || slug, slug, type: bundle.type, workspaceId,
+        folderId: folderId || null, ...(inactive ? {enabled:false} : {}) })
+      const prepared = copy ?? prepareImportedSpec(bundle.spec, { disableTcp: true })
       try {
+        // 이전 서버가 생성 요청의 enabled를 무시하면 정의를 쓰기 전에 꺼 둔다.
+        if (inactive && created.enabled !== false) await mocksApi.update(created.id, { enabled: false })
         await mocksApi.updateSpec(created.id, prepared.spec)
       } catch (e) {
         // spec 저장 실패(포트 충돌 등)면 빈 mock 이 남지 않게 정리
-        await mocksApi.remove(created.id).catch(() => {})
+        try { await mocksApi.remove(created.id) }
+        catch { throw new Error(`${apiErrorMessage(e)} · 생성한 Mock(${slug})을 정리하지 못했습니다. 대상 목록에서 확인하세요.`) }
         throw e
       }
-      toast(`Mock '${name.trim() || slug}' 을 가져왔습니다.${prepared.warnings.length ? ' ' + prepared.warnings.join(' ') : ''}`, prepared.warnings.length ? 'info' : 'ok')
+      const message = copyFrom ? 'Mock을 복사했습니다. 확인 후 켜세요.' : `Mock '${name.trim() || slug}'을 가져왔습니다.`
+      toast(message + (prepared.warnings.length ? ' ' + prepared.warnings.join(' ') : ''), prepared.warnings.length ? 'info' : 'ok')
       onImported(created.id)
       onClose()
     } catch (e) {
-      setError(apiErrorMessage(e, '가져오기에 실패했습니다'))
+      setError(apiErrorMessage(e, copyFrom ? '복사하지 못했습니다.' : '가져오기에 실패했습니다'))
     } finally {
       locked.current = false
       setBusy(false)
@@ -158,10 +199,10 @@ export function MockImportDialog({ api, workspaceId, destination, spaces, select
   }
 
   return (
-    <Modal onClose={() => { if (!locked.current) onClose() }} ariaLabel="Mock 가져오기" width={570} closeOnBackdrop={false}>
+    <Modal onClose={() => { if (!locked.current) onClose() }} ariaLabel={copyFrom ? 'Mock 복사' : 'Mock 가져오기'} width={570} closeOnBackdrop={false}>
       <div style={{ padding: 24, display: 'grid', gap: 14 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <h3 style={h3}>{folder ? '폴더 가져오기' : 'Mock 가져오기'}</h3>
+          <h3 style={h3}>{copyFrom ? 'Mock 복사' : folder ? '폴더 가져오기' : 'Mock 가져오기'}</h3>
           <button style={{ ...ui.close, marginLeft: 'auto' }} disabled={busy} onClick={onClose} aria-label="닫기" title="닫기"><AppIcon name="close" size={16} /></button>
         </div>
         {!bundle && !folder ? <>
@@ -178,15 +219,16 @@ export function MockImportDialog({ api, workspaceId, destination, spaces, select
           {!!text.trim() && <button style={miniBtn} disabled={reading} onClick={()=>parse(text)}>붙여넣은 내용 확인</button>}
         </> : <>
           <div className="mf-import-target">
-            <label>저장 위치<select className="mf-select" aria-label="가져올 워크스페이스" disabled={busy || spaces.length===1} value={destination} onChange={e=>{setSlugTaken(null); setSuffix(1); selectSpace(e.target.value)}}>
+            <label>저장 위치<select className="mf-select" aria-label={copyFrom?'복사할 워크스페이스':'가져올 워크스페이스'} disabled={busy || spaces.length===1} value={destination} onChange={e=>{setSlugTaken(null); setSuffix(1); selectSpace(e.target.value)}}>
               {spaces.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}
             </select></label>
-            <label>{folder?'상위 폴더':'폴더'}<MockFolderSelect label="가져올 폴더" workspace={destination} disabled={busy} value={folderId} onChange={selectFolder} rootLabel={folder?'최상위':'미분류'}/></label>
+            <label>{folder?'상위 폴더':'폴더'}<MockFolderSelect label={copyFrom?'복사할 폴더':'가져올 폴더'} workspace={destination} disabled={busy} value={folderId} onChange={selectFolder} rootLabel={folder?'최상위':'미분류'}/></label>
           </div>
           {folder ? <FolderFileSummary data={folder}/> : bundle && <>
             <div style={{ fontSize: 13, color: 'var(--fl-text-muted)' }}>
               {bundle.type} · 라우트 {bundle.spec.routes?.length ?? 0}{bundle.spec.tcp ? ` · TCP :${bundle.spec.tcp.port ?? '?'}(꺼진 상태로 가져옴)` : ''}{bundle.spec.codec ? ' · 코덱 포함' : ''}
             </div>
+            {copy?.warnings.map(w => <small key={w} role="status">{w}</small>)}
             <label style={lbl}>이름<input style={input} disabled={busy} value={name} onChange={(e) => setName(e.target.value)} /></label>
             <label style={lbl}>slug
               <span style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', flex: 1 }}>
@@ -201,9 +243,10 @@ export function MockImportDialog({ api, workspaceId, destination, spaces, select
             {checkError && <button style={miniBtn} onClick={()=>setRetry(n=>n+1)}>주소 확인 실패 · 다시 확인</button>}
           </>}
           <div className="wk-actions">
-            <button style={miniBtn} disabled={busy} onClick={()=>{reset();setText('')}}>다시 선택</button>
+            {copyFrom ? <small>직접 입력한 값이 포함됩니다. 복사본은 꺼진 상태로 저장됩니다.</small> :
+              <button style={miniBtn} disabled={busy} onClick={()=>{reset();setText('')}}>다시 선택</button>}
             <button style={primaryBtn} disabled={busy || !allowed || (!folder && (!slugFormatOk || slugTaken !== false))} onClick={()=>void doImport()}>
-              {busy ? '가져오는 중…' : folder ? '폴더 가져오기' : '가져오기'}
+              {busy ? (copyFrom ? '복사 중…' : '가져오는 중…') : copyFrom ? '복사하기' : folder ? '폴더 가져오기' : '가져오기'}
             </button>
           </div>
         </>}

@@ -124,7 +124,7 @@ export function ExecutionPlanDialog({ onClose, onRun, graph, quick = false }: { 
     <dl className="fl-execution-plan-summary" aria-label="실행 요약">
       <div><dt>워크플로 저장 위치</dt><dd>{scope.current.origin === 'local' ? '내 PC' : `서버 · ${scope.current.name}`}</dd></div>
       <div><dt>실행 위치</dt><dd>{locations.join(' · ') || '워크플로 내부 계산'}</dd></div>
-      <div><dt>워크플로 환경</dt><dd>{environment.active ? `${environmentSource === 'local' ? '내 PC' : '서버'} · ${environment.active}` : '선택 안 함 · 공통 환경만'}</dd></div>
+      <div><dt>워크플로 환경</dt><dd>{environmentSource === 'local' ? '내 PC' : '서버'} · {environment.active || '공통 환경'}</dd></div>
       <div><dt>공통 자원</dt><dd>서버 · 공용 시크릿·프로토콜·플러그인</dd></div>
     </dl>
     <p role="status" className={`fl-execution-plan-status${blocked ? ' is-pending' : ''}`}>{paused ? '연결이 끊겨 실행을 멈췄습니다. 연결을 확인하세요.' : checking ? '환경과 자원을 확인하고 있습니다…' : blocked ? '아래의 연결·환경 설정을 확인하세요.' : '실행 준비가 끝났습니다.'}</p>

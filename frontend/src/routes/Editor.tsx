@@ -1,5 +1,5 @@
 import { StepComposer } from '../canvas/StepComposer'
-import { missingHttpAddress, missingRequiredHttpAddress } from '../lib/httpAddress'
+import { addressPrompt, invalidSchemeHint, missingHttpAddress, missingRequiredHttpAddress } from '../lib/httpAddress'
 import { useApi, useWorkspace } from '../app/WorkspaceContext'
 import './editor.css'
 import { usePageDesigner } from '../work/usePageDesigner'
@@ -195,6 +195,7 @@ export function Editor() {
   const [autosave, setAutosave] = useState(() => localStorage.getItem('fl:editor:autosave') === '1')
   const autoLayout = useEditorStore((s) => s.autoLayout)
   const [layoutTick, setLayoutTick] = useState(0)
+  const arrangeCanvas = () => { autoLayout(); setLayoutTick(tick => tick + 1); setToolsOpen(false) }
   const [canvasLocked,setCanvasLocked] = useState(false)
   useEffect(()=>{ setCanvasLocked(false) }, [flowId])
   const setAllCollapsed = useEditorStore((s) => s.setAllCollapsed)
@@ -505,7 +506,7 @@ export function Editor() {
     if (!node) return true
     if (showingPage) changeView(false)
     focusAddress(node.id)
-    toast((node.name || 'API 호출') + (node.reqMode==='client' ? '에 요청 URL을 입력하세요.' : '에 요청 URL을 입력하거나 Mock을 연결하세요.'),'info')
+    toast((node.name || 'API 호출') + ' · ' + addressPrompt(node),'info')
     return false
   }
   const startPlan = (input?: RunRequest['input'], answer?: FirstAnswer) => {
@@ -933,7 +934,7 @@ export function Editor() {
               <div style={{ position: 'fixed', inset: 0, zIndex: 90 }} onClick={() => setToolsOpen(false)} />
               <div style={toolsMenu}>
                 <div style={{ ...toolItem, color: 'var(--fl-text-muted)' }}>노드 {nodeCount}개 · {scope.current.origin === 'local' ? '내 PC' : '서버'}에 저장</div>
-                <button style={toolItem} disabled={!canEdit || canvasLocked} onClick={() => { autoLayout(); setLayoutTick(tick => tick + 1); setToolsOpen(false) }}>자동 정렬</button>
+                <button style={toolItem} disabled={!canEdit || canvasLocked} onClick={arrangeCanvas}>자동 정렬</button>
                 <div role="separator" style={toolSep} />
                 <button style={toolItem} disabled={!canEdit || canvasLocked} onClick={() => { setImportTab('workflow'); setToolsOpen(false) }}>가져오기 · 워크플로 / API / cURL</button>
                 <button style={toolItem} onClick={() => { setWorkflowIO('export'); setToolsOpen(false) }}>내보내기</button>
@@ -963,9 +964,9 @@ export function Editor() {
         </div>
         <div className="fl-editor-primary-actions">
           {running && (!showingPage || (!pendingInput && !generated)) && <button onClick={onStop} style={stopBtn} title="실행 중단 — 대기 중이면 즉시 해제됩니다"><AppIcon name="stop" size={14} /> 중단</button>}
-          <button onClick={manualSave} disabled={save.isPending || planOpen || (showingPage && running) || (!dirty && !newPage) || !canEdit} title={canEdit ? '현재 변경 저장 (Ctrl+S)' : 'viewer 역할은 저장할 수 없습니다'} style={saveBtn}>{save.isPending ? '저장 중…' : save.isError && dirty ? '다시 저장' : newPage ? '페이지 저장' : '저장'}</button>
-          {!showingPage && pendingInput && <button type="button" style={runBtn} onClick={() => changeView(true)}>입력 계속</button>}
-          {!showingPage && !pendingInput && <button onClick={() => onRun()} disabled={running || planOpen || !canEdit || !hasTask} title={!hasTask ? '시작 노드에 실행할 노드를 연결하세요.' : !canEdit ? '읽기 전용입니다' : needsPageInput ? '필요한 값을 입력합니다' : '선택한 환경에서 실행합니다'} style={runBtn}><AppIcon name={running ? 'pause' : 'play'} size={16} />{running ? execution ? '실행 중…' : '준비 중…' : needsPageInput ? '입력 후 실행' : dirty ? '저장 후 실행' : '실행'}</button>}
+          <button className="fl-editor-save" onClick={manualSave} disabled={save.isPending || planOpen || (showingPage && running) || (!dirty && !newPage) || !canEdit} title={canEdit ? '현재 변경 저장 (Ctrl+S)' : 'viewer 역할은 저장할 수 없습니다'} style={saveBtn}>{save.isPending ? '저장 중…' : save.isError && dirty ? '다시 저장' : newPage ? '페이지 저장' : '저장'}</button>
+          {!showingPage && pendingInput && <button className="fl-editor-execute" type="button" style={runBtn} onClick={() => changeView(true)}>입력 계속</button>}
+          {!showingPage && !pendingInput && <button className="fl-editor-execute" onClick={() => onRun()} disabled={running || planOpen || !canEdit || !hasTask} title={!hasTask ? '시작 노드에 실행할 노드를 연결하세요.' : !canEdit ? '읽기 전용입니다' : needsPageInput ? '필요한 값을 입력합니다' : '선택한 환경에서 실행합니다'} style={runBtn}><AppIcon name={running ? 'pause' : 'play'} size={16} />{running ? execution ? '실행 중…' : '준비 중…' : needsPageInput ? '입력 후 실행' : dirty ? '저장 후 실행' : '실행'}</button>}
         </div>
       </header>}
 
@@ -987,7 +988,7 @@ export function Editor() {
             )}
             <div style={{ flex: 1, minWidth: 0 }}>
               <InputPageContext.Provider value={canEdit ? { open: id => changeView(true, id), running, pending: pendingInput?.nodeId } : null}>
-                <FlowCanvas inactive={showingPage} onInteractiveChange={value=>setCanvasLocked(!value)} layoutTick={layoutTick} onExpandProps={() => { setPropCollapsed(false); setPropModal(true) }} />
+                <FlowCanvas onArrange={canEdit && !canvasLocked ? arrangeCanvas : undefined} inactive={showingPage} onInteractiveChange={value=>setCanvasLocked(!value)} layoutTick={layoutTick} onExpandProps={() => { setPropCollapsed(false); setPropModal(true) }} />
               </InputPageContext.Provider>
             </div>
             {selectedId && (propCollapsed ? (
@@ -1185,13 +1186,14 @@ function IssueBadge({onAddress}: {onAddress?: (nodeId:string)=>void}) {
     return () => { setOpen(false); onAddress(id) }
   }
   const onlyAddress = issues.length === 1 && openAddress(issues[0].nodeId)
+  const wrongScheme = onlyAddress && issues[0].detail === invalidSchemeHint
   const errs = issues.filter((i) => i.severity === 'error').length
   const color = errs ? 'var(--fl-fail)' : 'var(--fl-put)'
   return (
     <div style={{ position: 'relative' }}>
-      <button onClick={onlyAddress || (() => setOpen((o) => !o))} title={onlyAddress ? '요청 URL 입력 또는 Mock 연결' : '편집 문제 — 클릭해 목록 보기'}
+      <button onClick={onlyAddress || (() => setOpen((o) => !o))} title={wrongScheme ? invalidSchemeHint : onlyAddress ? '요청 URL 입력 또는 Mock 연결' : '편집 문제 — 클릭해 목록 보기'}
         style={{ fontSize: 12, fontWeight: 700, color, border: `1px solid ${color}`, borderRadius: 'var(--fl-radius-pill)', padding: '2px 9px', background: 'transparent', cursor: 'pointer' }}>
-        {onlyAddress ? 'URL 입력 필요' : '⚠ '+issues.length}
+        {wrongScheme ? 'URL 확인' : onlyAddress ? 'URL 입력 필요' : '⚠ '+issues.length}
       </button>
       {open && (
         <>

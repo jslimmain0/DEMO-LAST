@@ -6,14 +6,17 @@ import { AppIcon } from '../components/AppIcon'
 import { EnvSwitcher } from '../components/EnvSwitcher'
 import { SettingsDialog } from '../components/SettingsDialog'
 import { toggleTheme, getTheme } from '../design/theme'
+import { catalogReturnLink } from '../lib/catalogNavigation'
 import { at, spaceName } from './model'
 import { Activity, Result, Task } from './Views'
 import './work.css'
 
 export function Work() {
-  const {current, workspaces, connected, select, loading, refresh} = useWorkspace()
+  const scope = useWorkspace()
+  const {current, workspaces, connected, select, loading, refresh} = scope
   const {desktop}=useAuth()
-  const {pathname,key}=useLocation()
+  const {pathname,key,state}=useLocation()
+  const listing = catalogReturnLink(state,'flows',scope)
   const [settings,setSettings]=useState(false)
   const [theme,setTheme]=useState(getTheme)
   const isHistory=pathname==='/activity'
@@ -22,14 +25,14 @@ export function Work() {
   return <div className={isHistory ? 'wk' : 'wk wk-shared'}>
     <a className="wk-skip" href="#main">본문 바로가기</a>
     <header className="wk-top"><div className="wk-bar">
-      <Link to={at('/flows',current)} className="wk-brand"><span><AppIcon name="flow" size={21}/></span>FlowLink</Link>
+      <Link {...listing} className="wk-brand"><span><AppIcon name="flow" size={21}/></span>FlowLink</Link>
       <div className="wk-ws"><AppIcon name={current.origin==='local'?'monitor':'workspace'} size={16}/>
         <select aria-label="워크스페이스" value={current.origin+':'+current.id} onChange={e=>{
           const w=workspaces.find(s=>s.origin+':'+s.id===e.target.value); if(w) select(w.id,w.origin)
         }}>{workspaces.map(w=><option key={w.origin+w.id} value={w.origin+':'+w.id}>{spaceName(w)}{w.myRole==='VIEWER'?' · 조회':''}</option>)}</select>
       </div>
       <nav aria-label="공유 링크">
-        <Link to={at('/flows',current)}>제작실</Link>
+        <Link {...listing}>제작실</Link>
         <Link to={at('/activity',current)} aria-current={isHistory?'page':undefined}>실행 기록</Link>
       </nav>
       <div className="wk-tools">

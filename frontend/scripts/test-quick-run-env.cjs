@@ -353,7 +353,7 @@ test('실행 버튼을 더블클릭해도 두 번째 클릭이 막 열린 창을
 
 test('제작실 빠른 실행은 입력 취소 시 요청하지 않고 같은 제출을 한 번만 처리한다', async () => {
   const started = []
-  const f = fixture((flowId, runId) => started.push([flowId, runId]))
+  const f = fixture((...args) => started.push(args))
   const screen = {title:'주문',fields:[{key:'method',kind:'select'}]}
   f.scope.api.flowsApi = {get: async () => ({...flow, graph: {...flow.graph,screen}})}
   f.scope.api.runInputApi = {get: async () => ({vars:{}})}
@@ -378,7 +378,7 @@ test('제작실 빠른 실행은 입력 취소 시 요청하지 않고 같은 �
   await f.render()
   assert.equal(f.runs.length,1)
   assert.equal(f.runs[0].body.input.method,'01')
-  assert.deepEqual(started,[['order','receipt']])
+  assert.deepEqual(started,[['order','receipt',false]])
   assert.deepEqual(f.paths,[])
 })
 
@@ -394,6 +394,22 @@ test('제작실 목록의 버전이 바뀌면 실행하지 않고, 입력이 없
   await f.render()
   assert.ok(f.props('plan'))
   assert.equal(f.props('fields'),undefined)
+})
+
+test('브라우저의 요청과 결제창은 실행을 새로 만들지 않고 편집기에서 이어간다', async () => {
+  for (const node of [{ type:'form', formAction:'about:blank' }, { type:'http', reqMode:'client', baseUrl:'https://example.test' }]) {
+    const started = []
+    const f = fixture((...args) => started.push(args))
+    f.scope.api.flowsApi = { get:async () => ({...flow, graph:{ nodes:[node] }}) }
+    await (await f.render()).start(flow)
+    await f.render()
+    const plan = f.props('plan')
+    plan.onClose()
+    plan.onRun({}, {})
+    await f.render()
+    assert.equal(f.runs.length,1)
+    assert.deepEqual(started,[['order','receipt',true]])
+  }
 })
 
 test('바로 입력 가능한 질문은 확인 전에 실행하지 않고, 선행 요청과 앱 스킴은 생성된 실행으로 연결한다', async () => {

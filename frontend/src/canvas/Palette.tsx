@@ -78,7 +78,7 @@ export function Palette({ width = 200, onCollapse }: { width?: number; onCollaps
             style={{ width: 24, height: 24, border: '1px solid var(--fl-border)', borderRadius: 6, background: 'var(--fl-surface)', color: 'var(--fl-text-muted)', cursor: 'pointer', fontSize: 13 }}>«</button>
         )}
       </div>
-      <input aria-label="추가할 노드 검색" value={q} onChange={(e) => setQ(e.target.value)} placeholder="노드 검색…"
+      <input aria-label="추가할 노드 검색" value={q} onChange={(e) => setQ(e.target.value)} placeholder="추가할 노드 검색…"
         onKeyDown={e=>{
           if (e.nativeEvent.isComposing || e.nativeEvent.keyCode===229) return
           if (e.key==='Escape') { e.stopPropagation(); if (q) setQ(''); else onCollapse?.() }

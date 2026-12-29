@@ -87,7 +87,6 @@ function NodeSettings({ step, disabled, onNode, sources, selected, open, uses, f
       <textarea ref={message} id="ip-wait-message" rows={2} value={node.waitMsg ?? ''} placeholder="선택 사항"
         onChange={e => patch({ waitMsg: e.target.value })}/>
     </div>
-    <div className="ip-fields-caption">입력 항목 <span>{node.waitFields?.length ?? 0}</span></div>
     <WaitFieldsEditor compact={{ selected, open, uses, follow }} fields={node.waitFields ?? []} readOnly={disabled} onChange={waitFields => patch({ waitFields })}/>
   </div>
 }
@@ -314,10 +313,11 @@ export function InputPages({ screen, designer, nodes, executedNodes, edges, page
       {running ? <LiveOutline initial={initial} done={done} pending={pending}/> :
         <fieldset disabled={disabled} className="fl-page-body">
           {metaOpen && meta}
+          {pages.steps.length > 1 && <span className="ip-step-source"><AppIcon name="flow" size={14}/>워크플로의 연결 순서</span>}
           <StepNavigator items={items} selected={active.id} pick={select}
             result={active.id === 'results' && ended && execution ? execution : undefined}/>
           {add && <button type="button" className="ip-add-step" onClick={add}>
-            <AppIcon name="plus" size={15}/>이 단계 뒤에 입력 추가
+            <AppIcon name="plus" size={15}/>다음 입력 페이지 추가
           </button>}
           {designer.dirty && <button type="button" className="wk-link ip-discard" onClick={designer.discard}>페이지 설정 취소</button>}
           {issue && <p className="fl-step-error ip-field-error" role="alert">{issue.message}</p>}

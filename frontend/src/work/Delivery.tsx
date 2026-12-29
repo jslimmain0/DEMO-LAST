@@ -15,21 +15,24 @@ import { useTargetFolders } from './targetFolders'
 const keyOf = (w: WorkspaceRef) => w.origin + ':' + w.id
 type DeliveryProps = {folder:FolderSummary; source?:WorkspaceRef; onRemoved?:()=>void}
 
-export function DeliveryButton({folder,source,onRemoved}:DeliveryProps) {
+export function DeliveryButton({folder,source,onRemoved,showExport}:DeliveryProps & {showExport?:boolean}) {
   const {current:activeSpace,remoteKey}=useWorkspace()
   const current=source ?? activeSpace
-  const [open,setOpen]=useState(false)
+  const [open,setOpen]=useState<'transfer'|'export'|null>(null)
   const label=current.origin==='local'?'서버로 보내기':'복사·이동'
   return <>
-    <button type="button" className="wk-deliver" aria-label={folder.name+' '+label} onClick={()=>setOpen(true)}>
+    <button type="button" className="wk-deliver" aria-label={folder.name+' '+label} onClick={()=>setOpen('transfer')}>
       <AppIcon name={current.origin==='local'?'upload':'folder'} size={14}/>{label}
     </button>
-    {open && createPortal(<Delivery key={remoteKey+keyOf(current)+folder.id} folder={folder} source={source} onRemoved={onRemoved} onClose={()=>setOpen(false)}/>,document.body)}
+    {showExport && <button type="button" className="wk-deliver" aria-label={folder.name+' 폴더 내보내기'} title="워크플로와 Mock을 한 파일로 저장" onClick={()=>setOpen('export')}>
+      <AppIcon name="download" size={14}/>내보내기
+    </button>}
+    {open && createPortal(<Delivery exporting={open==='export'} key={remoteKey+keyOf(current)+folder.id} folder={folder} source={source} onRemoved={onRemoved} onClose={()=>setOpen(null)}/>,document.body)}
   </>
 }
 
-function Delivery({folder,onClose,source,onRemoved}:DeliveryProps & {onClose:()=>void}) {
-  const {current:activeSpace,workspaces,remoteLoading,agentApi,connected}=useWorkspace()
+function Delivery({folder,onClose,source,onRemoved,exporting}:DeliveryProps & {onClose:()=>void;exporting:boolean}) {
+  const {current:activeSpace,workspaces,remoteLoading,agentApi,connected,remoteKey}=useWorkspace()
   const current=source ?? activeSpace
   const api=agentApi(current.origin,current.id)
   const folderUrl=(id:string,dest:WorkspaceRef)=>at(source ? '/mocks?mockFolder='+encodeURIComponent(keyOf(dest)+':'+id) : '/flows?folder='+id,dest)
@@ -44,14 +47,14 @@ function Delivery({folder,onClose,source,onRemoved}:DeliveryProps & {onClose:()=
   const [settings,setSettings]=useState(false)
   const [busy,setBusy]=useState('')
   const [error,setError]=useState('')
-  const [result,setResult]=useState<{to:string;message:string;notes:string[];removed?:boolean}>()
+  const [result,setResult]=useState<{to:string;destination:string;message:string;notes:string[];removed?:boolean}>()
   const locked=useRef(false)
   const active=useRef(true)
   useEffect(()=>{active.current=true;return ()=>{active.current=false}},[])
-  const pack=useQuery({queryKey:['delivery',keyOf(current),folder.id],queryFn:()=>api.workspacesApi.pack(folder.id),
+  const pack=useQuery({queryKey:['delivery',keyOf(current),folder.id,remoteKey],queryFn:()=>api.workspacesApi.pack(folder.id),
     staleTime:Infinity, gcTime:0, retry:false, enabled:!result && !busy && !error})
   const data=pack.data?.data
-  const folders=useTargetFolders(target?.origin??'server',target?.id)
+  const folders=useTargetFolders(target?.origin??'server',exporting ? undefined : target?.id)
   const selectedSameParent=same && move && (folder.parentId||'')===parent
   const finish=()=> {
     if (result || error) {
@@ -73,10 +76,11 @@ function Delivery({folder,onClose,source,onRemoved}:DeliveryProps & {onClose:()=
     let cleaning=false
     try {
       const dest=agentApi(target.origin,target.id)
+      const destination = spaceName(target) + ' / ' + (folders.data?.get(parent)?.label ?? '최상위')
       if (same && move) {
         setBusy('이동 중…')
         await dest.foldersApi.move(folder.id,parent||null)
-        setResult({to:folderUrl(folder.id,target),message:'폴더를 이동했습니다.',notes:[]})
+        setResult({destination,to:folderUrl(folder.id,target),message:'폴더를 이동했습니다.',notes:[]})
         return
       }
       setBusy('복사 중…')
@@ -102,16 +106,32 @@ function Delivery({folder,onClose,source,onRemoved}:DeliveryProps & {onClose:()=
           notes.push(apiErrorMessage(e), '원본 폴더의 상태를 확인하세요.')
         }
       } else if (move) notes.unshift('연결 확인이 필요해 원본을 유지했습니다.')
-      setResult({to:folderUrl(receipt.id,target),message,notes,removed})
+      setResult({destination,to:folderUrl(receipt.id,target),message,notes,removed})
     } catch(e) {
       setError(apiErrorMessage(e)+' '+(cleaning || same && move?'원본과 대상을 확인하세요.':'원본을 유지했습니다. 다시 보내기 전에 대상 폴더를 확인하세요.'))
     } finally {setBusy('');locked.current=false}
   }
+  if(exporting) return <Modal ariaLabel="폴더 내보내기" onClose={finish} card={{padding:24,overflowY:'auto'}}>
+    <div className="wk-delivery">
+      <h2 className="wk-sub">{folder.name} 내보내기</h2>
+      {pack.isPending && <p role="status">폴더를 확인하는 중…</p>}
+      {pack.error && <div role="alert">{apiErrorMessage(pack.error)}</div>}
+      {data && <>
+        <p>{spaceName(current)} · 폴더 {data.folders.length}개 · 워크플로 {data.flows.length}개 · Mock {data.mocks.length}개</p>
+        <div>직접 입력한 값은 파일에 포함됩니다. 환경 변수와 시크릿 저장소는 제외됩니다.</div>
+      </>}
+      <div className="wk-actions">
+        <button type="button" className="wk-btn" onClick={finish}>취소</button>
+        {pack.error ? <button type="button" className="wk-btn" onClick={()=>void pack.refetch()}>다시 시도</button> :
+          <button type="button" className="wk-btn primary" disabled={!data} onClick={()=>{if(data){downloadFolder(data);finish()}}}>JSON 저장</button>}
+      </div>
+    </div>
+  </Modal>
   if(settings) return <SettingsDialog initialTab="connection" onClose={onClose}/>
   return <Modal ariaLabel="폴더 전송" onClose={dismiss} card={{padding:26,overflowY:'auto'}}>
     <div className="wk-delivery">
       <h2 className="wk-sub">{result?result.message:folder.name}</h2>
-      {data && <p>{spaceName(current)} · 폴더 {data.folders.length}개 · 워크플로 {data.flows.length}개 · Mock {data.mocks.length}개</p>}
+      {data && <p>{result ? result.destination : spaceName(current)} · 폴더 {data.folders.length}개 · 워크플로 {data.flows.length}개 · Mock {data.mocks.length}개</p>}
       {data && !result && <div className="wk-export-folder">
         <button type="button" className="wk-btn" disabled={!!busy} onClick={()=>downloadFolder(data)}>JSON 저장</button>
         <small>직접 입력한 값도 파일에 포함됩니다.</small>

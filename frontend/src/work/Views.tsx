@@ -1,3 +1,4 @@
+import { catalogReturnLink } from '../lib/catalogNavigation'
 import { reachableNodes } from '../lib/reachable'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useParams } from 'react-router-dom'
@@ -124,7 +125,9 @@ export function Activity() {
 export function Result() {
   const {id=''}=useParams()
   const {state}=useLocation()
-  const {api,current}=useWorkspace()
+  const scope = useWorkspace()
+  const {api,current}=scope
+  const listing = catalogReturnLink(state,'flows',scope)
   const qc=useQueryClient()
   const can=usePermissions().canEdit && current.myRole!=='VIEWER'
   const [cutoff,setCutoff]=useState(()=>Date.now()+900000)
@@ -167,7 +170,8 @@ export function Result() {
     const timer=setTimeout(()=>setPaused(true),Math.max(0,until-Date.now()))
     return ()=>clearTimeout(timer)
   },[working,x?.id,x?.waitDeadline,cutoff,qc,awaiting,paused,refetch])
-  const goBack=state?.from === 'history' ? <Back history/> : null
+  const goBack=state?.from === 'history' ? <Back history/> : state?.from === 'catalog'
+    ? <Link className="wk-back" {...listing}><AppIcon name="arrowLeft" size={16}/>워크플로 목록</Link> : null
   if(!validId(id) || check.isError || (check.isSuccess && check.data?.[0]?.id!==id) || (!x && record.isError))return <>{goBack}<p role="alert">이 공간에서 기록을 확인할 수 없습니다.</p>
     {validId(id) && <button className="wk-btn" onClick={()=>void (check.data?.length?record:check).refetch()}>다시 시도</button>}</>
   if(!x || check.isPending)return <p role="status">실행 결과 확인 중…</p>
@@ -217,8 +221,8 @@ export function Result() {
       {working && <p role="status">{node?.nodeName || '실행 중'} {x.waitDeadline && ' · '+stamp(x.waitDeadline)+'까지'}</p>}
       {pageFailure(x) && <p role="alert">{pageFailure(x)}</p>}
       <AppHandoff nodes={flow.data?.graph.nodes ?? []} execution={x}/>
-      {passed && screen && <TaskResults results={screen.results} steps={flow.data?.graph.nodes ?? []} execution={x}/>}
-      {!screen && <div className="wk-data">{x.nodes.filter(n=>!['start','end'].includes(n.nodeType||'')).map(n=><div key={n.id}>
+      {passed && screen?.results?.length ? <TaskResults results={screen.results} steps={flow.data?.graph.nodes ?? []} execution={x}/> :
+        <div className="wk-data">{x.nodes.filter(n=>!['start','end'].includes(n.nodeType||'')).map(n=><div key={n.id}>
         <b>{n.nodeName || n.nodeId}</b><span>{n.httpStatus ? 'HTTP '+n.httpStatus+' · ':''}{n.status==='SUCCEEDED'?'성공':n.status==='FAILED'?'실패':n.status==='SKIPPED'?'건너뜀':'대기 중'}</span></div>)}</div>}
       {(paused || record.isError || problem) && working && <p role="alert">{problem || '자동 조회가 중단됐습니다.'} <button className="wk-link" disabled={record.isFetching} onClick={async ()=>{
         const fresh = await record.refetch()
@@ -233,7 +237,10 @@ export function Result() {
         : (run.source === 'server' ? '서버' : '내 PC') + ' · 공통 환경'}</p>}
       <div className="wk-actions">
         <Link className="wk-link" to={at('/activity?flow='+x.flowId,current)}>실행 기록 보기</Link>
-        <Link className="wk-btn" to={at('/flows',current)}>제작실<AppIcon name="arrowRight" size={15}/></Link>
+        {state?.from === 'catalog' && can
+          ? <Link className="wk-btn" to={at('/flows/'+encodeURIComponent(x.flowId)+'?execution='+encodeURIComponent(x.id),current)}
+            state={state} title="워크플로에서 단계별 실행 로그 확인">실행 로그 보기<AppIcon name="arrowRight" size={15}/></Link>
+          : <Link className="wk-btn" {...listing}>제작실<AppIcon name="arrowRight" size={15}/></Link>}
       </div>
       <details className="wk-meta"><summary>상세 정보</summary><p>실행 ID　{id}</p>
         <p>실행자　{x.triggeredBy||'—'}</p>

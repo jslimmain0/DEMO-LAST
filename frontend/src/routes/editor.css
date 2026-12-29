@@ -20,6 +20,9 @@
 .fl-editor-heading > span:first-of-type { max-width:140px !important; }
 .fl-editor-primary-actions { display:flex; align-items:center; gap:8px; margin-left:auto; flex-shrink:0; }
 .fl-editor-primary-actions button { min-height:34px; padding:7px 12px !important; font-weight:650; white-space:nowrap; }
+/* 편집 직후 '실행'이 '저장 후 실행'으로 바뀌어도 저장 자리를 침범하지 않는다. */
+.fl-editor-save { min-inline-size:calc(4.5em + 26px); }
+.fl-editor-execute { min-inline-size:calc(5.75em + 46px); }
 .fl-editor-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-width:0; }
 .fl-editor-tools { min-width:max-content; }
 .fl-editor-tools > div:last-of-type { max-height:60dvh; overflow:auto; }
@@ -105,6 +108,8 @@
   .fl-editor-tools { grid-row:3; justify-self:end; }
   .fl-editor-primary-actions { padding:0; border:0; gap:4px; flex-wrap:wrap; justify-content:end; }
   .fl-editor-primary-actions button { padding-inline:7px !important; }
+  .fl-editor-save { min-inline-size:calc(4.5em + 16px); }
+  .fl-editor-execute { min-inline-size:calc(5.75em + 36px); }
 }
 
 /* 속성 패널 목록 행 — 좁은 패널에서도 한 줄: [키][타입][보조 동작]. 보조 동작은 행에 올렸을 때만 */

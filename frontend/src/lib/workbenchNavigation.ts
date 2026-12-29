@@ -44,6 +44,12 @@ export function rememberWorkbenchLocation(location: Location, scope: CatalogScop
 
 export function workbenchMenuLink(section: Section, location: Location, scope: CatalogScope, storage: Storage, localId?: string): Link {
   if (sectionOf(location) === section) return currentLink(section, location, scope)
+  // The environment belongs to the active workflow space. Preserve the current source
+  // when entering its manager, even if a different space was managed on the last visit.
+  if (section === 'resources' && sectionOf(location) === 'flows') {
+    const params = new URLSearchParams({ tab: 'environments', space: scope.current.origin + ':' + scope.current.id })
+    return { to: '/resources?' + params }
+  }
   const saved = read(storage, accountKey(section, scope))
   const remote = section === 'mocks' ? readLink(saved?.link, section, 'server') ?? readLink(saved?.link, section, 'local') : saved?.origin === 'server' ? readLink(saved.link, section, 'server') : null
   const local = section !== 'mocks' && localId ? readLink(read(storage, localKey(section)), section, 'local') : null

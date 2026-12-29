@@ -1,7 +1,24 @@
-import type { FlowGraph, GraphEdge, GraphNode } from '../api/types'
+import type { FlowGraph, GraphEdge, GraphNode, MockFleet } from '../api/types'
 import { toRF } from '../canvas/graphAdapter'
 import { topoOrder } from './runProgress'
 import { bindingToToken, segmentValue, tokenRegex } from './tokenGrammar'
+
+// Only flag literal schemes. Relative browser requests and late-bound addresses stay valid.
+export function invalidHttpScheme(node: Partial<GraphNode>): boolean {
+  if (node.type !== 'http' || node.baseUrlBound) return false
+  const browser = typeof node.reqMode === 'string' && node.reqMode.toLowerCase() === 'client'
+  if (!browser && typeof node.agentMock === 'string' && node.agentMock.trim()) return false
+  const base = typeof node.baseUrl === 'string' ? node.baseUrl.trim() : ''
+  const address = base || (typeof node.path === 'string' ? node.path.trim() : '')
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(address) && !/^https?:\/\//i.test(address)
+}
+
+export const invalidSchemeHint = '요청 URL은 http:// 또는 https://로 시작해야 합니다.'
+
+export function addressPrompt(node: Partial<GraphNode>) {
+  if (invalidHttpScheme(node)) return invalidSchemeHint
+  return node.reqMode?.toLowerCase() === 'client' ? '요청 URL을 입력하세요.' : '요청 URL을 입력하거나 Mock을 연결하세요.'
+}
 
 /** 실행기는 기본 주소와 별도 경로를 그대로 붙인다. 경로에 전체 URL을 둔 이전 요청도 허용한다. */
 export function missingHttpAddress(node: Partial<GraphNode>) {
@@ -11,6 +28,7 @@ export function missingHttpAddress(node: Partial<GraphNode>) {
   if (!browser && node.agentMock?.trim()) return false
   const base = node.baseUrl?.trim()
   const path = node.path?.trim()
+  if (invalidHttpScheme(node)) return true
   if (base) return /^[?#]/.test(base)
   if (!path || /^[?#]/.test(path)) return true
   // 브라우저는 실행기 Mock을 무시하며 현재 사이트를 기준으로 상대 경로를 해석한다.
@@ -101,4 +119,17 @@ export function requestUrlTemplate(address: string, node: GraphNode) {
       return encode(f.key) + '=' + template
     }).join('&')
   return query ? address + (address.includes('?') ? '&' : '?') + query : address
+}
+
+// Mirror the executing agent's loopback URL. The UI origin may be a proxy or a
+// different computer. Never guess a port, follow another workspace, or expand secrets.
+export function mockRuntimeAddress(fleet: MockFleet | undefined, origin: 'server' | 'local', workspace: string,
+  node: GraphNode): string | undefined {
+  if (!fleet || !Number.isInteger(fleet.httpPort) || fleet.httpPort < 1 || fleet.httpPort > 65535 || !node.agentMock) return
+  const target = fleet.servers.find(s => s.readable && s.kind !== 'TCP' && s.workspaceId === workspace && s.slug === node.agentMock)
+  if (!target) return
+  const host = origin === 'local' ? 'localhost' : '127.0.0.1'
+  const context = (fleet.contextPath ?? '').replace(/\/+$/, '')
+  const path = target.basePath || '/mock/ws/' + encodeURIComponent(workspace) + '/' + encodeURIComponent(target.slug)
+  return requestUrlTemplate('http://' + host + ':' + fleet.httpPort + context + path + (node.path ?? ''), node)
 }

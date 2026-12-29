@@ -66,7 +66,10 @@
 /* 단계 오류가 생길 때 중첩된 inline-size 컨테이너의 높이가 0으로 접히지 않게 한다. */
 .ip-edit-node .fl-node-input-fields { gap: 7px; grid-template-columns: minmax(0,1fr); container-type: normal; }
 .ip-edit-node .fl-node-input-field { grid-template-columns: minmax(0,1fr); }
-.ip-fields-caption { font-size: 13px; font-weight: 650; margin: 5px 0 -3px; }
+.ip-step-source { display:flex; align-items:center; gap:5px; font-size:12px; color:var(--fl-text-muted) }
+.ip-fields-caption { display:flex; flex-wrap:wrap; gap:6px; align-items:center; justify-content:space-between; font-size:13px; font-weight:650; margin:5px 0 1px; }
+.ip-fields-caption button { padding:6px 10px; font:inherit; font-weight:600; color:var(--fl-primary); background:var(--fl-surface); border:1px solid var(--fl-border); border-radius:7px; cursor:pointer }
+.ip-fields-caption button:hover:not(:disabled) { background:var(--fl-surface-hover); border-color:var(--fl-primary) }
 .ip-fields-caption span { color: var(--fl-text-muted); font-weight: 450; margin-left: 3px; }
 .wk-fields .fl-step-error { color: var(--fl-fail); font-size: 13px; font-weight: 500; }
 .wk-fields input[aria-invalid=true], .wk-fields textarea[aria-invalid=true] { border-color: var(--fl-fail); }

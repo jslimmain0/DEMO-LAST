@@ -148,17 +148,22 @@ test('TCP Mock 세션: Mock 전환 중 대기하던 연장은 전송하지 않�
   g.unmount()
 })
 
-test('TCP Mock 세션: 프론트 mock fixture도 로컬/서버 격리, 연장 상한·처리중 실패·중지 후 제거를 지킨다', async () => {
+test('TCP Mock 세션: 프론트 mock fixture도 로컬/서버 격리, 연장 상한·처리중 실패·중지 후 제거를 지킨다', async t => {
   const { createMockApi } = await import('../dev/mock-api.mjs')
   const { createDesktopMock } = await import('../dev/mock-desktop.mjs')
+  // 실제 실행 속도에 의존하지 않고 조회 2초 뒤의 연장 요청을 검증한다.
+  let clock = Date.now()
+  t.mock.method(Date, 'now', () => clock)
   const api = createDesktopMock(createMockApi)
   const local = '/api/v1/mock-servers/demo-tcp-mock', remote = '/api/v1/remote/mock-servers/demo-tcp-mock'
   api('PATCH', local, { enabled: true }); api('PATCH', remote, { enabled: true })
   const pc = api('GET', `${local}/tcp-sessions`), server = api('GET', `${remote}/tcp-sessions`)
   assert.notEqual(pc[0].id, server[0].id)
+  clock += 2000
   const extended = api('POST', `${local}/tcp-sessions/${pc[0].id}/extend`, { extendMs: 60000 })
-  assert.ok(extended.remainingMs >= pc[0].remainingMs + 59950)
-  assert.ok(api('GET', `${remote}/tcp-sessions`)[0].remainingMs <= server[0].remainingMs)
+  assert.equal(Date.parse(extended.expiresAt) - Date.parse(pc[0].expiresAt), 60000)
+  assert.equal(extended.remainingMs, pc[0].remainingMs + 58000)
+  assert.equal(api('GET', `${remote}/tcp-sessions`)[0].remainingMs, server[0].remainingMs - 2000)
   assert.throws(() => api('POST', `${local}/tcp-sessions/${pc[0].id}/extend`, { extendMs: 3600000 }), { status: 400 })
   assert.throws(() => api('POST', `${local}/tcp-sessions/${pc[1].id}/extend`, { extendMs: 60000 }), { status: 400 })
   assert.throws(() => api('POST', `${local}/tcp-sessions/${server[0].id}/extend`, { extendMs: 60000 }), { status: 404 })

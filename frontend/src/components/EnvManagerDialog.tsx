@@ -70,7 +70,7 @@ export function EnvironmentManagement({ onDraftChange }: { onDraftChange?: (dirt
           {serverStatus === 'error' ? <b>저장 실패</b> : serverDirty && <b>미적용</b>}
         </button>
       </div> : <strong><AppIcon name="server" size={16} /> 서버 공용</strong>}
-      <span role="status">실행 환경 <b>{source.origin === 'local' ? '내 PC' : '서버'} · {active ?? '선택 안 함'}</b>{warning && ` · ${warning}`}</span>
+      <span role="status">실행 환경 <b>{source.origin === 'local' ? '내 PC' : '서버'} · {active ?? '공통 환경'}</b>{warning && ` · ${warning}`}</span>
     </header>
     {/* 위치를 전환해도 양쪽 편집기의 미적용 입력은 유지한다. */}
     {desktop && <section hidden={editing !== 'local'} className="fl-environment-location" aria-label="내 PC 환경 변수">

@@ -395,6 +395,7 @@ class MockServerService(
         // (toDetail 이 이를 읽으므로 flush 전 접근하면 UninitializedPropertyAccessException). FlowService.createInternal 과 동일.
         val entity = MockServer.create(tenant(), req.name, slug, kind, spec)
         entity.workspaceId = wsId
+        req.enabled?.let { entity.isEnabled = it }
         // 생성과 폴더 지정을 한 트랜잭션에서 검증해 미분류에 일부만 남는 경우를 막는다.
         req.folderId?.let { id ->
             val folder = folders.findByIdAndTenantId(id, tenant()).orElse(null)

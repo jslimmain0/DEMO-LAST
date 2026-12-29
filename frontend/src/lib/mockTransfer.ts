@@ -52,6 +52,29 @@ export function parseMockBundle(text: string): ParsedMockBundle {
 /** slug 형식(생성 폼과 동일 규칙). */
 export const isValidSlug = (s: string): boolean => /^[a-z0-9-]{3,40}$/.test(s)
 
+/** 위치 키는 호스트까지 포함한다. 원본의 환경 값이나 로그인 정보는 사본에 넣지 않는다. */
+export function prepareMockCopy(input: MockServerSpec, from: string, to: string) {
+  const spec = { ...input }
+  const warnings: string[] = []
+  delete spec.resourceIdentity
+  if (from !== to) {
+    // PC 전용 환경은 서버에서 조회할 수 없다. 공용 환경 참조만 공간을 넘겨 유지한다.
+    const fromPC = from.startsWith('local:')
+    const pcEnv = spec.envSource === 'local' || (fromPC && !spec.envSource)
+    if ((pcEnv && to.startsWith('server:')) || (!spec.resourceWorkspaceId && (spec.environment || spec.envSource))) {
+      delete spec.environment
+      delete spec.envSource
+      warnings.push(`복사본은 ${to.startsWith('server:') ? '서버' : '내 PC'} 공통 환경을 사용합니다.`)
+    }
+    // 이전 버전에서 공간별로 만든 전문은 다른 공간의 같은 ID와 연결하면 안 된다.
+    if (spec.tcp?.protocolId && !spec.resourceWorkspaceId) {
+      spec.tcp = { ...spec.tcp, protocolId: null }
+      warnings.push('TCP 규칙은 유지됩니다. 켜기 전에 대상을 위한 전문을 선택하세요.')
+    }
+  }
+  return { spec, warnings }
+}
+
 /** 충돌 시 -2, -3 … 접미사 후보(40자 제한 안에서). */
 export function nextSlugCandidate(slug: string, n: number): string {
   // 숫자가 주문 번호나 연도일 수 있어 원래 주소에 그대로 접미사를 붙인다.

@@ -13,9 +13,9 @@ export function createMockApi({ origin = 'server', scenario = {}, central } = {}
   const graph = {
     nodes: [
       { id: 'start', type: 'start', name: '시작', x: 80, y: 160 },
-      { id: 'input', type: 'set', name: '주문 정보', x: 340, y: 160, vars: [{ id: 'order', key: 'orderId', value: 'ORDER-2026-001' }, { id: 'amount', key: 'amount', value: '15000' }] },
-      { id: 'request', type: 'http', name: '결제 요청', x: 600, y: 160, method: 'POST', baseUrl: 'https://example.test', path: '/payments', bodyType: 'json', respType: 'json', reqMode: 'server', fields: { params: [], headers: [], body: [{ id: 'amount', key: 'amount', value: '15000', type: 'number' }] }, outputs: [{ key: 'paymentId' }, { key: 'status' }] },
-      { id: 'end', type: 'end', name: '완료', x: 860, y: 160 },
+      { id: 'input', type: 'set', name: '주문 정보', x: 236, y: 160, vars: [{ id: 'order', key: 'orderId', value: 'ORDER-2026-001' }, { id: 'amount', key: 'amount', value: '15000' }] },
+      { id: 'request', type: 'http', name: '결제 요청', x: 680, y: 160, method: 'POST', baseUrl: 'https://example.test', path: '/payments', bodyType: 'json', respType: 'json', reqMode: 'server', fields: { params: [], headers: [], body: [{ id: 'amount', key: 'amount', value: '15000', type: 'number' }] }, outputs: [{ key: 'paymentId' }, { key: 'status' }] },
+      { id: 'end', type: 'end', name: '완료', x: 1124, y: 160 },
       { id: 'note', type: 'note', name: '안내', noteText: '프론트 개발용 샘플입니다. 실제 요청은 전송되지 않습니다.', x: 340, y: 400 },
     ],
     edges: [{ id: 'e1', from: 'start', to: 'input' }, { id: 'e2', from: 'input', to: 'request' }, { id: 'e3', from: 'request', to: 'end' }],
@@ -28,9 +28,9 @@ export function createMockApi({ origin = 'server', scenario = {}, central } = {}
   const secrets = []
   const plugins = []
   const executions = ['SUCCEEDED', 'FAILED'].map((status, index) => ({
-    id: `demo-execution-${index}`, flowId: 'demo-flow', flowName: flows[0].name, workspaceId: 'public', flowVersionId: 'demo-flow-v1', status, trigger: 'MANUAL', triggeredBy: 'mock-dev', startedAt: timestamp, finishedAt: timestamp,
+    id: randomUUID(), flowId: 'demo-flow', flowName: flows[0].name, workspaceId: 'public', flowVersionId: 'demo-flow-v1', status, trigger: 'MANUAL', triggeredBy: 'mock-dev', startedAt: timestamp, finishedAt: timestamp,
     error: index ? '샘플 오류: 결제 API 응답 시간 초과' : null,
-    nodes: graph.nodes.filter(n => !['note', 'group'].includes(n.type)).map((n, seq) => ({ id: `result-${index}-${n.id}`, nodeId: n.id, nodeName: n.name, nodeType: n.type, seq, status: index && n.type === 'http' ? 'FAILED' : 'SUCCEEDED', ok: !(index && n.type === 'http'), durationMs: 120, httpStatus: n.type === 'http' ? (index ? 504 : 200) : null, outputJson: JSON.stringify(n.type === 'http' ? { paymentId: 'PAY-001', status: 'APPROVED' } : {}), responseText: n.type === 'http' ? '프론트 개발용 샘플 응답' : null })),
+    nodes: graph.nodes.filter(n => !['note', 'group'].includes(n.type)).map((n, seq) => ({ id: `result-${index}-${n.id}`, nodeId: n.id, nodeName: n.name, nodeType: n.type, seq, status: index && n.type === 'http' ? 'FAILED' : 'SUCCEEDED', ok: !(index && n.type === 'http'), durationMs: 120, httpStatus: n.type === 'http' ? (index ? 504 : 200) : null, outputJson: JSON.stringify(n.type === 'http' ? (index ? { status: 'TIMEOUT' } : { paymentId: 'PAY-001', status: 'APPROVED' }) : {}), responseText: n.type === 'http' ? '프론트 개발용 샘플 응답' : null })),
   }))
   const versions = new Map()
   const inputs = new Map()
@@ -53,6 +53,7 @@ export function createMockApi({ origin = 'server', scenario = {}, central } = {}
     workspaces.splice(0, 1, { id: 'local', name: '내 PC (Mock)', kind: 'PERSONAL', myRole: 'OWNER', canManage: true })
     for (const list of [flows, folders, mocks, protocols, environments, executions]) for (const item of list) item.workspaceId = 'local'
     flows[0].name = '내 PC 결제 샘플'
+    for (const execution of executions) execution.flowName = flows[0].name
   } else workspaces.push({ id: 'demo-team', name: '개발 팀 (Mock)', kind: 'TEAM', myRole: 'OWNER', canManage: true })
   const version = (item, value, body = {}) => ({ id: randomUUID(), versionNo: item.currentVersion, name: item.name, note: body.note ?? '프론트 Mock 샘플', pinned: body.pinned ?? false, createdBy: 'mock-dev', createdAt: now(), value: structuredClone(value) })
   for (const item of [...flows, ...mocks]) versions.set(item.id, [version(item, item.graph ?? item.spec)])
@@ -96,7 +97,7 @@ export function createMockApi({ origin = 'server', scenario = {}, central } = {}
     if (method === 'GET' && ['/transforms', '/codecs', '/plugins/api'].includes(path)) return []
     if (resource === 'executions' && method === 'GET') {
       if (id) return found(executions)
-      const list = scoped(executions).filter(e => (!url.searchParams.get('status') || e.status === url.searchParams.get('status')) && (!url.searchParams.get('flowId') || e.flowId === url.searchParams.get('flowId')) && (!url.searchParams.get('from') || Date.parse(e.startedAt) >= Number(url.searchParams.get('from'))) && (!url.searchParams.get('to') || Date.parse(e.startedAt) <= Number(url.searchParams.get('to'))))
+      const list = scoped(executions).filter(e => (!url.searchParams.get('executionId') || e.id === url.searchParams.get('executionId')) && (!url.searchParams.get('status') || e.status === url.searchParams.get('status')) && (!url.searchParams.get('flowId') || e.flowId === url.searchParams.get('flowId')) && (!url.searchParams.get('from') || Date.parse(e.startedAt) >= Number(url.searchParams.get('from'))) && (!url.searchParams.get('to') || Date.parse(e.startedAt) <= Number(url.searchParams.get('to'))))
       const offset = Number(url.searchParams.get('offset') ?? 0)
       return list.slice(offset, offset + Number(url.searchParams.get('limit') ?? 50))
     }
@@ -173,6 +174,10 @@ export function createMockApi({ origin = 'server', scenario = {}, central } = {}
         if ((!no || operation === 'restore') && method === 'POST') {
           const value = no ? v.value : body.graph
           if (resource === 'flows' && (!Array.isArray(value?.nodes) || !Array.isArray(value?.edges))) fail(400, 'nodes와 edges 배열이 필요합니다.')
+          if (resource === 'flows') {
+            const name = no ? v.name : value.name
+            if (typeof name === 'string' && name.trim()) item.name = name
+          }
           item.currentVersion++; item.updatedAt = now(); item[resource === 'flows' ? 'graph' : 'spec'] = structuredClone(value)
           const saved = version(item, value, body); history.unshift(saved); const { value: _value, ...summary } = saved; return summary
         }

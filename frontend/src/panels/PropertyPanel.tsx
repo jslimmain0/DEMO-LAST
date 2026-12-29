@@ -36,7 +36,7 @@ import { appUrl } from '../lib/appBase'
 import { fieldsToRaw, rawToFields, headersToRaw, rawToHeaders } from '../lib/bodyConvert'
 import { duplicateKeys, parseOutputKeys } from '../lib/bulkPaste'
 import { parseCurl, toCurl } from '../lib/curl'
-import { addressQuery, missingHttpAddress, queryFields, requestUrlTemplate } from '../lib/httpAddress'
+import { addressPrompt, addressQuery, invalidHttpScheme, invalidSchemeHint, missingHttpAddress, mockRuntimeAddress, queryFields, requestUrlTemplate } from '../lib/httpAddress'
 import { computeReachInfo, isUnreachableExecutable } from '../lib/reachable'
 import { useEnvStore, useEnvironment } from '../lib/environments'
 import { useRunInput, useRunInputActions } from '../lib/runInput'
@@ -154,6 +154,12 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
   const resources = useNodeResources(node)
   const agentBindings = useAgentEnvironmentBindings()
   const { secretsApi } = resources.api
+  const mockFleet = useQuery({
+    queryKey: ['mock-fleet', resources.agent, resources.agent === 'server' ? scope.remoteKey : resources.workspaceId],
+    queryFn: () => resources.api.mocksApi.fleet(),
+    enabled: !!node?.agentMock && node.type === 'http' && !isBrowserRequest(node) && resources.available,
+    staleTime: 30_000, retry: false,
+  })
   const edges = useEditorStore((s) => s.edges)
   const flowId = useEditorStore((s) => s.flowId)
   const updateNodeData = useEditorStore((s) => s.updateNodeData)
@@ -311,7 +317,7 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
     if (!flowId || !selectedId || !node || !canEdit) return
     if (singleRunning || singleBusy.current === targetKey) return
     if (missingHttpAddress(node)) {
-      toast(isBrowserRequest(node) ? '요청 URL을 입력하세요.' : '요청 URL을 입력하거나 Mock을 연결하세요.', 'error')
+      toast(addressPrompt(node), 'error')
       addressInput(firstFieldRoot.current)?.focus()
       return
     }
@@ -523,6 +529,8 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
   // Base URL 과 Path 는 분리 입력(백엔드 build() 가 base+path 를 이어붙임). 각각 토큰({{ 키@노드 }}) 혼합 가능.
   // baseUrlValue = base 부분만(토큰화 가능한 구 bound 는 토큰 문자열로 표시). mergedUrl = base+path 파생값(cURL·미리보기·쿼리분리용).
   const usesMock = !!node.agentMock?.trim() && !isBrowserRequest(node)
+  const mockAddress = usesMock && resources.available && !mockFleet.isError
+    ? mockRuntimeAddress(mockFleet.data, resources.agent, resources.workspaceId, node) : undefined
   const baseUrlValue = usesMock ? '' : node.baseUrlBound ? bindingToToken(node.baseUrlBound) : (node.baseUrl ?? '')
   const mergedUrl = baseUrlValue + (node.path ?? '')
 
@@ -631,7 +639,7 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
 
   // 요청 미리보기 — 보이는 것 = 보내는 것 (쿼리는 URL 에 붙이고, 백엔드가 자동 붙이는 Content-Type 도 포함)
   const requestUrl = previewOpen ? requestUrlTemplate(mergedUrl, node) : ''
-  const previewUrl = usesMock ? `Mock · ${node.agentMock}${requestUrl} (주소는 실행 계획에서 확인)` : requestUrl
+  const previewUrl = usesMock ? mockAddress ?? `Mock · ${node.agentMock}${requestUrl}` : requestUrl
   const copyCurl = () => copyText(toCurl({ method, url: requestUrlTemplate(mergedUrl, node), headers: headerList(), body: hasBody ? currentBody() : '' }), 'cURL을 복사했습니다.')
   const previewHeaders = (() => {
     const hs = headerList().map((h) => ({ ...h }))
@@ -1167,6 +1175,11 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
           )
           const urlExtras = (
           <>
+            {usesMock && <div className="fl-http-address-note" title="실행기가 직접 호출하는 주소입니다. Mock 목록에서 복사한 접속 주소와 다를 수 있습니다.">
+              <span>{resources.agent === 'local' ? '내 PC' : '서버'} 실행기 내부 URL</span>
+              {mockAddress ? <code>{mockAddress}</code> : <span>{resources.available && mockFleet.isPending ? '주소 확인 중…' : '실행 위치와 Mock 연결을 확인하세요.'}</span>}
+            </div>}
+            {invalidHttpScheme(node) && <div role="alert" style={{color:'var(--fl-fail)',fontSize:12}}>{invalidSchemeHint}</div>}
             {!usesMock && !!node.path && (
               <div className="fl-http-address-note">
                 {missing ? <span>기본 주소 뒤에 경로가 붙습니다.</span> : <>
@@ -1863,6 +1876,10 @@ export function WaitFieldsEditor({ fields, onChange, readOnly = false, compact }
   }, [fields.length, selected, isCompact])
   return (
     <div ref={box} className="fl-node-input-fields">
+      {isCompact && <div className="ip-fields-caption">
+        <div>이 페이지의 입력 항목 <span>{fields.length}</span></div>
+        <button type="button" disabled={readOnly} onClick={add}>+ 입력 필드</button>
+      </div>}
       {duplicate.size > 0 && <p role="alert" style={{ ...hintP, color: 'var(--fl-put)', marginTop: 0 }}>중복된 출력 키가 있습니다: {[...duplicate].join(', ')}. 필드마다 다른 키를 사용하세요.</p>}
       {fields.map((f, i) => {
         const id = f.id || String(i)
@@ -1929,7 +1946,7 @@ export function WaitFieldsEditor({ fields, onChange, readOnly = false, compact }
           </>}
         </div>
       })}
-      <button type="button" disabled={readOnly} onClick={add} style={addDashed}>+ 입력 필드</button>
+      {!isCompact && <button type="button" disabled={readOnly} onClick={add} style={addDashed}>+ 입력 필드</button>}
     </div>
   )
 }

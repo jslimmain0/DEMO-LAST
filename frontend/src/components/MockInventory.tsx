@@ -14,7 +14,7 @@ import { catalogPage, compareMocks, type MockSort } from '../lib/catalog'
 import { ui } from '../design/ui'
 import { mockLocation, type MockCatalogFleet, type MockCatalogPort } from '../lib/mockCatalog'
 
-export type ServerAction = 'toggle' | 'rename' | 'duplicate' | 'export' | 'delete' | 'fav' | 'copyUrl' | 'move' | 'goFlow'
+export type ServerAction = 'toggle' | 'rename' | 'duplicate' | 'copyTo' | 'export' | 'delete' | 'fav' | 'copyUrl' | 'move' | 'goFlow'
 export type FleetFilter = 'all' | 'on' | 'off' | 'fail' | 'live' | 'unmatched' | 'fav'
 export type ServerState = 'on' | 'off' | 'fail'
 export function serverState(s: MockFleetServer): ServerState {
@@ -267,6 +267,7 @@ function InventoryRow({ s, tenant, selected, selectMode, fav, editable, wsOption
             {editable && <button role="menuitem" style={menuItem} onClick={() => act('toggle')}>{s.enabled ? '○ 끄기' : '● 켜기'}</button>}
             {editable && <button role="menuitem" style={menuItem} onClick={() => act('rename')}>✎ 이름 바꾸기</button>}
             {editable && <button role="menuitem" style={menuItem} onClick={() => act('duplicate')}>⧉ 복제</button>}
+            {editable && <button role="menuitem" style={menuItem} onClick={() => act('copyTo')}><AppIcon name="copy" size={14}/> 다른 위치로 복사…</button>}
             <button role="menuitem" style={menuItem} onClick={() => act('export')}>⬆ 내보내기</button>
             {usedBy.length > 0 && (
               <>

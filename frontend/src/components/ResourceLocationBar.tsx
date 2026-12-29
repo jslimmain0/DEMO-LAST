@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { useWorkspace } from '../app/WorkspaceContext'
 import { useAuth } from '../auth/AuthContext'
@@ -5,6 +6,7 @@ import { AppIcon } from './AppIcon'
 import { readWorkspaceNavigation, visitWorkspace, workspaceIdentity, workspaceStorageKey } from '../lib/workspaceNavigation'
 
 interface Props {
+  actions?: ReactNode
   label?: string
   combined?: boolean
   serverWorkspaceId?: string
@@ -12,7 +14,7 @@ interface Props {
 }
 
 /** combined 목록에서는 서버 필터만 바꾸고 내 PC 목록은 계속 표시한다. */
-export function ResourceLocationBar({ label = '저장 위치', combined = false, serverWorkspaceId = '', onServerWorkspaceChange }: Props) {
+export function ResourceLocationBar({ label = '저장 위치', actions, combined = false, serverWorkspaceId = '', onServerWorkspaceChange }: Props) {
   const scope = useWorkspace()
   const { desktop } = useAuth()
   const local = scope.workspaces.find(workspace => workspace.origin === 'local' && workspace.kind === 'PERSONAL')
@@ -40,6 +42,7 @@ export function ResourceLocationBar({ label = '저장 위치', combined = false,
       </select>
     </div>
     {!scope.connected && <small className="fl-location-connection">서버 로그인 필요</small>}
+    {actions}
     <Link to="/workspaces" className="fl-location-browse">공간 탐색<AppIcon name="arrowRight" size={14} /></Link>
   </div>
 }

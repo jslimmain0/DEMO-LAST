@@ -12,13 +12,16 @@ test('프론트 mock: 인증, 공간 격리, CRUD, 버전 보존·복원, 실행
   assert.equal(api('GET', url('/flows?workspaceId=other')).length, 0)
   const flow = api('POST', url('/flows'), { name: '새 흐름' })
   const original = structuredClone(flow.graph)
-  const graph = { nodes: [{ id: 'new', type: 'start' }], edges: [] }
+  const graph = { name: '결제 승인 확인', nodes: [{ id: 'new', type: 'start' }], edges: [] }
   const saved = api('POST', url(`/flows/${flow.id}/versions`), { graph, pinned: true })
   graph.nodes[0].id = 'mutated'
   assert.equal(saved.versionNo, 2)
   assert.equal(saved.pinned, true)
+  assert.equal(saved.name, '결제 승인 확인')
+  assert.equal(api('GET', url('/flows')).find(f => f.id === flow.id).name, saved.name)
   assert.equal(api('GET', url(`/flows/${flow.id}`)).graph.nodes[0].id, 'new')
   api('POST', url(`/flows/${flow.id}/versions/1/restore`))
+  assert.equal(api('GET', url(`/flows/${flow.id}`)).name, '새 흐름')
   assert.deepEqual(api('GET', url(`/flows/${flow.id}`)).graph, original)
   assert.equal(api('POST', url(`/flows/${flow.id}/runs`)).status, 'RUNNING')
   assert.throws(() => api('GET', url(`/flows/${flow.id}?workspaceId=other`)), { status: 404 })

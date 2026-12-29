@@ -158,6 +158,8 @@ object MockDtos {
         /** 소속 워크스페이스 — 'public'/null=공용, UUID=팀/개인. */
         val workspaceId: String? = null,
         val folderId: UUID? = null,
+        /** 복사본은 최초 저장부터 꺼 둔다. 기존 생성 요청은 켜짐 상태를 유지한다. */
+        val enabled: Boolean? = null,
     )
 
     data class UpdateMockServerRequest(

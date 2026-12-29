@@ -409,6 +409,21 @@ class WorkspaceRbacTest {
     }
 
     @Test
+    fun aCopiedMockCanStartDisabledBeforeItsRoutesAreSaved() {
+        asUser("alice")
+        approveUser("alice")
+        val team = ws.createTeam("결제 검증").id
+        val req = com.flowlink.mock.MockDtos.CreateMockServerRequest("원본", "pay-check", "HTTP", team)
+        val source = mockService.create(req)
+        assertTrue(source.enabled)
+        val copy = mockService.create(req.copy(name = "복사본", slug = "pay-copy", enabled = false))
+        assertFalse(copy.enabled)
+        assertFalse(mockService.updateSpec(copy.id, source.spec).enabled)
+        assertFalse(mockService.get(copy.id).enabled)
+        assertTrue(mockService.get(source.id).enabled)
+    }
+
+    @Test
     fun mockLinksFollowLatestSavedWorkflowAndStayInTheirOwnWorkspace() {
         asUser("alice")
         approveUser("alice")

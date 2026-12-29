@@ -17,7 +17,7 @@ import { canBypass } from './stepEdit'
 import { PALETTE } from './nodeFactory'
 import { useStepConnections } from './useStepConnections'
 import { edgeOption, firstStepSource, isTask } from './stepTargets'
-import { stepBounds, stepSize } from './arrangeSteps'
+import { hasStepOverlap, stepBounds, stepSize } from './arrangeSteps'
 import { NodeCard } from './NodeCard'
 import { NoteNode } from './NoteNode'
 import { PresenceOverlay } from './PresenceOverlay'
@@ -61,7 +61,7 @@ function reclaimCanvasFocus() {
   if (sel && !sel.isCollapsed) sel.removeAllRanges()
 }
 
-export function FlowCanvas({ onExpandProps, inactive = false, layoutTick=0, onInteractiveChange }: { onInteractiveChange?: (value:boolean)=>void; onExpandProps?: () => void; inactive?: boolean; layoutTick?:number } = {}) {
+export function FlowCanvas({ onArrange, onExpandProps, inactive = false, layoutTick=0, onInteractiveChange }: { onArrange?: () => void; onInteractiveChange?: (value:boolean)=>void; onExpandProps?: () => void; inactive?: boolean; layoutTick?:number } = {}) {
   const scope = useWorkspace()
 
   const nodes = useEditorStore((s) => s.nodes)
@@ -89,6 +89,7 @@ export function FlowCanvas({ onExpandProps, inactive = false, layoutTick=0, onIn
   const onConnect = useEditorStore((s) => s.onConnect)
   const selectNode = useEditorStore((s) => s.selectNode)
   const steps = useStepActions()
+  const overlapping = useMemo(() => steps.enabled && hasStepOverlap(nodes), [nodes, steps.enabled])
   const deleteNode = useEditorStore((s) => s.deleteNode)
   const duplicateSelection = useEditorStore((s) => s.duplicateSelection)
   const copySelection = useEditorStore(s => s.copySelection)
@@ -336,6 +337,11 @@ export function FlowCanvas({ onExpandProps, inactive = false, layoutTick=0, onIn
           const {left,bottom}=e.currentTarget.getBoundingClientRect()
           steps.open({x:left,y:bottom},{target:{kind:'free'},title:'시작 추가'},'start')
         }}><AppIcon name="plus" size={16}/>시작 추가</button>}
+      {overlapping && onArrange && !connections.connecting && !connections.clickPort && selectedCount < 2 &&
+        nodes.some(n => n.data.type === 'start') &&
+        <button type="button" className="fl-add-start fl-fix-overlap" onClick={onArrange} title="전체 흐름을 정렬합니다. Ctrl+Z로 되돌릴 수 있습니다.">
+          <AppIcon name="flow" size={15}/>겹친 노드 정렬
+        </button>}
       {connections.clickPort && <button type="button" className="fl-pick-note" onClick={connections.cancel}>
         {connections.clickPort.type==='source' ? '이어질 노드를 선택하세요' : '앞 노드를 선택하세요'}<span>취소 · Esc</span>
       </button>}

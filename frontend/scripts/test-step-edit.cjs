@@ -881,3 +881,18 @@ test('imports are separate even if a node ID and type are reused', () => {
   state().redo()
   assert.equal(find('a').data.name,'edited import')
 })
+
+test('old card sizes get a non-mutating arrange option, ignoring notes, groups and movement', () => {
+  const { hasStepOverlap } = load(path.join(__dirname, '../src/canvas/arrangeSteps.ts'))
+  reset([node('s','start',80,160), node('a','set',340,160), node('b','http',600,160), node('e','end',860,160),
+    node('note','note',0,0), node('group','group',0,0)], [edge('sa','s','a'), edge('ab','a','b'), edge('be','b','e')])
+  const original = state().getGraph()
+  assert.equal(hasStepOverlap(state().nodes), true)
+  assert.equal(hasStepOverlap(state().nodes.map(n => ({...n, dragging:true}))), false)
+  assert.deepEqual(state().getGraph(), original)
+  state().autoLayout()
+  assert.equal(hasStepOverlap(state().nodes), false)
+  state().undo()
+  assert.deepEqual(state().getGraph(), original)
+  assert.equal(hasStepOverlap(state().nodes), true)
+})

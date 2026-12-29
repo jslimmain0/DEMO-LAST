@@ -117,10 +117,10 @@ async function testHttpAddress() {
   assert.equal(fresh.outputs.length, 0)
   const { missingHttpAddress, addressQuery, queryFields, requestUrlTemplate } = modules['../lib/httpAddress']
   const missing = patch => missingHttpAddress({ ...fresh, ...patch })
-  for (const patch of [{}, { path: '/' }, { path: '?q=1' }, { baseUrl: '?q=1' }, { agentMock: '  ' }, { agentMock: 'pay', reqMode: 'client' }]) {
+  for (const patch of [{}, { baseUrl: 'htps://pay.test' }, { path: 'ftp://pay.test', reqMode: 'client' }, { path: '/' }, { path: '?q=1' }, { baseUrl: '?q=1' }, { agentMock: '  ' }, { agentMock: 'pay', reqMode: 'client' }]) {
     assert.equal(missing(patch), true)
   }
-  for (const patch of [{ agentMock: 'pay' }, { baseUrlBound: { key: 'base', sourceId: 'env' } }, { path: 'https://example.test/' },
+  for (const patch of [{baseUrl:'https://{{ host@env }}/pay'}, { baseUrl:'{{ address@env }}' }, {baseUrl:'HTTPS://gateway.test'}, { agentMock: 'pay', baseUrl:'htps://unused' }, { agentMock: 'pay' }, { baseUrlBound: { key: 'base', sourceId: 'env' } }, { path: 'https://example.test/' },
     { path: '{{ base@env }}/v1/' }, { reqMode: 'client', path: '/orders' }, { type: 'tcp' }]) assert.equal(missing(patch), false)
   assert.equal(addressQuery({ baseUrl: 'https://example.test/?q=1', path: '/keep' }), undefined)
   assert.equal(addressQuery({ baseUrl: '{{ now:HH?mm }}' }), undefined)
@@ -128,6 +128,14 @@ async function testHttpAddress() {
   assert.equal(requestUrlTemplate('https://api.test/?existing=1', { fields: { params: [
     { key: 'A+B', value: 'a&{{ key@one }}' }, { key: 'id', bound: { key: 'ref', sourceId: 'two' } },
   ] } }), 'https://api.test/?existing=1&A%2BB=a%26{{ key@one }}&id={{ ref@two }}')
+  const { mockRuntimeAddress } = modules['../lib/httpAddress']
+  const target = { readable:true, workspaceId:'qa', slug:'pay', kind:'HTTP', basePath:'/mock/ws/qa/pay' }
+  const selectedMock = {agentMock:'pay', path:'/begin', fields:{params:[{key:'ref',value:'A+B'}]}}
+  const fleet = {httpPort:18080,contextPath:'/flow/',servers:[target]}
+  assert.equal(mockRuntimeAddress(fleet,'local','qa',selectedMock), 'http://localhost:18080/flow/mock/ws/qa/pay/begin?ref=A%2BB')
+  assert.equal(mockRuntimeAddress(fleet,'server','qa',selectedMock), 'http://127.0.0.1:18080/flow/mock/ws/qa/pay/begin?ref=A%2BB')
+  assert.equal(mockRuntimeAddress(fleet,'server','public',selectedMock), undefined)
+  assert.equal(mockRuntimeAddress({...fleet,servers:[{...target,readable:false}]},'server','qa',selectedMock), undefined)
   const select = (data, added = false) => {
     node = data
     Object.assign(store, { selectedId: node.id, nodes: [{ id: node.id, data: node }], newNodeFocusId: added ? node.id : null })

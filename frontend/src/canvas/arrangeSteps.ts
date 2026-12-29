@@ -124,3 +124,29 @@ export function arrangeSteps(nodes: Node[], edges: Edge[], direction?: 'TB' | 'L
       { ...n, position: p, data: { ...n.data, ...p } }
   })
 }
+
+// Older flows were laid out with narrower cards. Offer a reversible layout command only
+// when task cards actually overlap, without changing the file when a flow is opened.
+export function hasStepOverlap(nodes: Node[]): boolean {
+  if (nodes.some(n => n.dragging)) return false
+  const cards = nodes
+    .filter(n => !n.hidden && n.data.type !== 'group' && n.data.type !== 'note')
+    .map(n => {
+      const { x, y } = n.position
+      const size = stepSize(n)
+      return { x, y, right: x + size.width, bottom: y + size.height }
+    })
+  // Scan along the longer axis so tall flows don't compare every pair of steps.
+  const bounds = stepBounds(nodes)
+  const vertical = bounds.height > bounds.width
+  cards.sort((a,b) => vertical ? a.y - b.y : a.x - b.x)
+  for (let i = 0; i < cards.length; i++) {
+    const a = cards[i]
+    for (let j = i + 1; j < cards.length; j++) {
+      const b = cards[j]
+      if (vertical ? b.y >= a.bottom - 3 : b.x >= a.right - 3) break
+      if (a.x < b.right - 3 && b.x < a.right - 3 && a.y < b.bottom - 3 && b.y < a.bottom - 3) return true
+    }
+  }
+  return false
+}

@@ -1,6 +1,6 @@
 import type { Edge, Node } from '@xyflow/react'
 import type { GraphNode } from '../api/types'
-import { missingHttpAddress } from './httpAddress'
+import { invalidHttpScheme, invalidSchemeHint, missingHttpAddress } from './httpAddress'
 import { computeReachInfo } from './reachable'
 
 // 저장·실행 전에 잡을 만한 편집 문제를 한데 모은다 — 미연결(START 미도달) + 필수값 공백.
@@ -31,7 +31,7 @@ export function collectIssues(nodes: Node[], edges: Edge[]): FlowIssue[] {
     if (info.hasStart && t !== 'start' && !info.reachable.has(n.id)) {
       out.push({ nodeId: n.id, label, detail: '시작(START)에 연결 안 됨 — 실행 시 건너뜀', severity: 'warn' })
     }
-    if (missingHttpAddress(nd)) out.push({ nodeId: n.id, label, detail: 'URL 이 비어 있음', severity: 'error' })
+    if (missingHttpAddress(nd)) out.push({ nodeId: n.id, label, detail: invalidHttpScheme(nd) ? invalidSchemeHint : 'URL 이 비어 있음', severity: 'error' })
     else if ((t === 'if' || t === 'assert') && blank(nd.condition)) out.push({ nodeId: n.id, label, detail: '조건식이 비어 있음', severity: 'error' })
     else if (t === 'form' && blank(nd.formAction)) out.push({ nodeId: n.id, label, detail: '열기 URL 이 비어 있음', severity: 'error' })
     else if (t === 'transform' && blank(nd.transformId)) out.push({ nodeId: n.id, label, detail: '변환 미선택', severity: 'error' })

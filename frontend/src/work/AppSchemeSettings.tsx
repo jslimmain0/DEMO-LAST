@@ -37,10 +37,10 @@ export function AppSchemeSettings({ nodes, disabled, compact }: { nodes: GraphNo
         {http.map(n => <option key={n.id} value={n.id}>{usesApp(n) ? '✓ ' : ''}{n.name || n.path || n.id}</option>)}
       </select> : !compact && <span title={node.name || node.path}>{node.name || node.path || 'HTTP'}</span>}
       {app && <button type="button" aria-expanded={editing} disabled={disabled} onClick={() => setEditing(!editing)}
-        aria-label="User-Agent 설정">{preset}<AppIcon name="chevronDown" size={14}/></button>}
+        aria-label="User-Agent 설정">User-Agent · {preset}<AppIcon name="chevronDown" size={14}/></button>}
     </div>
     {browser && !app && <small>앱 스킴은 내 PC 또는 서버 실행기에서 사용할 수 있습니다.</small>}
-    {app && editing && <div className="fl-app-fields">
+    {app && editing && <div key={node.id} className="fl-app-fields">
       <label>User-Agent
         <select aria-label="User-Agent 종류" value={preset} disabled={disabled}
           onChange={e => patch({ ...app, userAgent: e.target.value === 'Android' ? undefined : e.target.value === 'iPhone' ? iphoneUA : '' })}>

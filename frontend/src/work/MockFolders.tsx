@@ -81,7 +81,7 @@ export function MockFolders({ picker, servers, canEdit, select, onCollect }: {
     {current && source && <Link className="mf-action" to={at('/flows?folder='+current.id, source)} title="이 폴더의 워크플로 보기"><AppIcon name="flow" size={14}/>워크플로 보기</Link>}
     {chosen && <button className="mf-action" type="button" onClick={() => setCreating(true)}><AppIcon name="plus" size={15}/>새 폴더</button>}
     {current && source && canManage && <>
-      <DeliveryButton folder={current} source={source} onRemoved={()=>select(current.parentId && group ? group.ws.id + ':' + current.parentId : '')}/>
+      <DeliveryButton showExport folder={current} source={source} onRemoved={()=>select(current.parentId && group ? group.ws.id + ':' + current.parentId : '')}/>
       <button type="button" className="mf-action" aria-label="폴더 관리" title="폴더 관리" aria-expanded={more} onClick={() => setMore(!more)}><AppIcon name="more" size={16}/></button>
       {more && <>
         {onCollect && <button type="button" className="mf-action" onClick={()=>{setMore(false);onCollect()}}>기존 Mock 가져오기</button>}

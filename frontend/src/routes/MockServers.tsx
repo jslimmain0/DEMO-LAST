@@ -14,7 +14,7 @@ import { AppShellTier1 } from '../app/AppShell'
 import { useAuth, usePermissions } from '../auth/AuthContext'
 import { AskDialog } from '../components/AskDialog'
 import type { AskSpec } from '../components/AskDialog'
-import { MockExportDialog, MockImportDialog } from '../components/MockTransferDialog'
+import { MockCopyDialog, MockExportDialog, MockImportDialog } from '../components/MockTransferDialog'
 import { MockInventory, serverState } from '../components/MockInventory'
 import type { FleetFilter, ServerAction } from '../components/MockInventory'
 import { toast } from '../components/toast'
@@ -78,7 +78,12 @@ export function MockServers() {
   const servers = useMemo(() => f?.servers ?? [], [f])
   const host = new URL(mockBaseUrl('')).hostname
   const wsWritable = useMemo(() => (f?.workspaces ?? []).filter((w) => w.myRole === 'OWNER' || w.myRole === 'EDITOR'), [f])
-  const wsDestinations = useMemo(() => (combined?.workspaces ?? []).filter(w => w.myRole === 'OWNER' || w.myRole === 'EDITOR').sort((a, b) => a.name.localeCompare(b.name, 'ko')), [combined])
+  // 표시 범위는 목록에만 적용한다. 다른 공간을 선택해도 복사·이동 대상은 유지한다.
+  const wsDestinations = useMemo(() => [
+    ...(desktop && pcFleet.data ? locatedFleet(pcFleet.data, 'local').workspaces : []),
+    ...(scope.connected && fleet.data ? locatedFleet(fleet.data, 'server').workspaces : []),
+  ].filter(w => w.myRole === 'OWNER' || w.myRole === 'EDITOR')
+    .sort((a, b) => a.name.localeCompare(b.name, 'ko')), [desktop, pcFleet.data, scope.connected, fleet.data])
   const wsName = (id: string) => f?.workspaces.find((w) => w.id === id)?.name ?? '공용'
 
   // 만들기/가져오기 대상 워크스페이스 — 대시보드와 같은 마지막 선택(fl:workspace) 기억
@@ -118,6 +123,7 @@ export function MockServers() {
   const [error, setError] = useState<string | null>(null)
   const [importing, setImporting] = useState(false)
   const [collecting, setCollecting] = useState('')
+  const [copySource, setCopySource] = useState<{ id:string; remoteKey:string }>()
   const [exporting, setExporting] = useState<MockServerDetail | null>(null)
   const [ask, setAsk] = useState<AskSpec | null>(null)
 
@@ -258,6 +264,7 @@ export function MockServers() {
       case 'copyUrl': { const location = mockLocation(s.workspaceId); void navigator.clipboard?.writeText(scope.agentApi(location.origin, location.id).mockBaseUrl(s.slug, me?.tenant, s.basePath)).then(() => toast('주소를 복사했습니다.', 'ok')).catch(() => toast('주소를 복사하지 못했습니다.', 'error')); break }
       case 'rename': setAsk({ title: '이름 바꾸기', input: { label: '이름', initial: s.name }, confirmLabel: '변경', onConfirm: (v) => rename.mutate({ id: s.id, name: v }) }); break
       case 'duplicate': duplicate.mutate(s); break
+      case 'copyTo': setCopySource({ id: s.id, remoteKey:scope.remoteKey }); break
       case 'export': apiFor(s).get(mockLocation(s.id).id).then(setExporting).catch((e) => toast(apiErrorMessage(e, '불러오기 실패'), 'error')); break
       case 'move': if (arg && arg !== s.workspaceId) move.mutate({ id: s.id, workspaceId: arg }); break
       case 'goFlow': {
@@ -270,7 +277,7 @@ export function MockServers() {
       case 'delete': setAsk({ title: 'Mock 서버 삭제', danger: true, confirmLabel: '삭제', message: `'${s.name}' Mock 서버를 삭제할까요? 되돌릴 수 없습니다.${(s.usedBy?.length ?? 0) ? ` 이 Mock 을 쓰는 워크플로 ${s.usedBy!.length}개가 호출에 실패하게 됩니다.` : ''}`, onConfirm: () => remove.mutate(s.id) }); break
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [me?.tenant, scope.agentApi, servers, favs])
+  }, [me?.tenant, scope.agentApi, scope.remoteKey, servers, favs])
   const onToggleSelect = useCallback((s: MockFleetServer) => {
     setSelectMode(true)
     setSelected((p) => { const n = new Set(p); if (n.has(s.id)) n.delete(s.id); else n.add(s.id); return n })
@@ -295,6 +302,8 @@ export function MockServers() {
   const selectedOrigins = new Set(selectedServers.map(s => mockLocation(s.id).origin))
   const canMoveSelection = selectedOrigins.size === 1
   const from = selectedServers[0]?.workspaceId
+  const copying = copySource && copySource.remoteKey === scope.remoteKey && canEditGlobal
+    ? servers.find(s => s.id === copySource.id && s.readable && s.myRole !== 'VIEWER') : undefined
   const sameWorkspace = from && selectedServers.every(s => s.workspaceId === from)
 
   return (
@@ -316,7 +325,9 @@ export function MockServers() {
                 <option key={w.id} value={w.id}>{w.kind === 'PERSONAL' ? '개인 ·' : w.kind === 'TEAM' ? '팀 ·' : '공용 ·'} {w.name}</option>
               ))}
             </select>
-            <MockFolderSelect workspace={createWs} label="만들 Mock 폴더" value={createFolder} onChange={setCreateFolder}/>
+            <label style={{display:'inline-flex',alignItems:'center',gap:7,fontSize:13}}>폴더
+              <MockFolderSelect workspace={createWs} label="만들 Mock 폴더" value={createFolder} onChange={setCreateFolder}/>
+            </label>
             <input style={input} placeholder={creating === 'TCP' ? '이름 (예: 코어뱅킹 잔액조회)' : '이름 (예: 결제 게이트웨이)'} value={name} onChange={(e) => setName(e.target.value)} autoFocus aria-label="이름" />
             <span style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
               <input style={{ ...input, fontFamily: 'var(--fl-font-mono)', paddingRight: 84, borderColor: slugTaken === true ? 'var(--fl-fail)' : 'var(--fl-border)' }} aria-label="slug"
@@ -428,6 +439,13 @@ export function MockServers() {
         <CollectMocks group={folder.group} target={folder.current.id} items={candidates} busy={bulk.isPending}
           onMove={ids => bulk.mutate({kind:'folder', ids, workspaceId:folder.group!.ws.id, folderId:folder.current!.id},
             {onSuccess:()=>setCollecting('')})} onClose={()=>setCollecting('')}/>}
+      {copying && <MockCopyDialog key={copying.id} source={copying} spaces={wsDestinations}
+        onClose={()=>setCopySource(undefined)}
+        onCopied={(id, target)=>{
+          invalidate()
+          const link = catalog.detail(id, mockLocation(target))
+          navigate(link.to, {state:link.state})
+        }}/>}
       {importing && <MockImportDialog workspaceId={createLocation.id} api={createApi}
         destination={createWs} spaces={wsWritable} selectSpace={id=>{setCreateWs(id);setCreateFolder('')}}
         folderId={createFolder} selectFolder={setCreateFolder} onClose={()=>setImporting(false)}

@@ -51,9 +51,15 @@ export function Dashboard() {
   const qc = useQueryClient()
   const navigate = useNavigate()
   const catalog = useCatalogNavigation('flows')
-  const launch = useLaunch((flowId, executionId) => {
+  const scope = useWorkspace()
+  const launch = useLaunch((flowId, executionId, browserStep) => {
     const link = catalog.detail(flowId)
-    navigate(link.to + '&execution=' + encodeURIComponent(executionId), { state: link.state })
+    // Browser/form steps keep the existing handoff in the editor. Ordinary runs
+    // open on the result, preserving the list, search, filter and folder on return.
+    if (browserStep) navigate(link.to + '&execution=' + encodeURIComponent(executionId), { state: link.state })
+    else navigate(at('/result/' + encodeURIComponent(executionId), scope.current), {
+      state: { ...link.state, from: 'catalog' },
+    })
   }, (flowId, executionId) => {
     const link = catalog.detail(flowId)
     const next = executionId ? '&execution=' + encodeURIComponent(executionId) : ''
@@ -61,7 +67,6 @@ export function Dashboard() {
   })
   const { canEdit: canEditGlobal } = usePermissions()
   const { desktop } = useAuth()
-  const scope = useWorkspace()
   const runtime = { kind: scope.current.origin }
   const wsId = scope.current.id
 
@@ -85,7 +90,16 @@ export function Dashboard() {
   // 보고 있던 폴더가 유지된다. 폴더 이동은 history 를 쌓아 탐색기처럼 뒤로가기로 상위 복귀 가능.
   const [params] = useSearchParams()
   const sel: Sel = params.get('folder') ?? 'all'
-  const setSel = (s: Sel) => {
+  const workspace = useRef<HTMLDivElement>(null)
+  const keyboardFolder = useRef<Sel | null>(null)
+  useLayoutEffect(() => {
+    if (keyboardFolder.current !== sel || !workspace.current || flows.isLoading || folders.isLoading) return
+    keyboardFolder.current = null
+    const first = workspace.current.querySelector<HTMLElement>('.fl-folder-open, .fl-flow-open')
+    ;(first ?? workspace.current.querySelector<HTMLElement>('[data-create-flow]'))?.focus()
+  }, [sel, flows.isLoading, folders.isLoading])
+  const setSel = (s: Sel, keyboard = false) => {
+    keyboardFolder.current = keyboard && sel !== s ? s : null
     const next = new URLSearchParams(params)
     if (s === 'all') next.delete('folder'); else next.set('folder', s)
     catalog.update({ page: 1 }, next.toString(), false)
@@ -256,8 +270,9 @@ export function Dashboard() {
   })
   const newTeamWs = () => setAsk({ title: '새 팀 워크스페이스', input: { label: '워크스페이스 이름', placeholder: '예: 결제팀' }, confirmLabel: '만들기', onConfirm: (name) => createWs.mutate(name, { onSuccess: ws => scope.select(ws.id, 'server') }) })
 
+  const currentFolder = folderPath.at(-1)
   const newFolderIn = (parentId: string | null) => {
-    setAsk({ title: parentId ? '새 하위 폴더' : '새 폴더', input: { label: '폴더 이름', placeholder: '폴더 이름' }, confirmLabel: '만들기', onConfirm: (name) => createFolder.mutate({ name, parentId }) })
+    setAsk({ title: parentId ? '새 하위 폴더' : '새 폴더', message: parentId ? folderPaths.get(parentId)?.label : undefined, input: { label: '폴더 이름', placeholder: '폴더 이름' }, confirmLabel: '만들기', onConfirm: (name) => createFolder.mutate({ name, parentId }) })
   }
   const askRenameFolder = (f: FolderSummary) => setAsk({ title: '폴더 이름 변경', input: { label: '폴더 이름', initial: f.name }, onConfirm: (name) => renameFolder.mutate({ id: f.id, name }) })
   const askRenameFlow = (f: FlowSummary) => setAsk({ title: '워크플로 이름 변경', input: { label: '이름', initial: f.name }, onConfirm: (name) => renameFlow.mutate({ id: f.id, name }) })
@@ -404,7 +419,7 @@ export function Dashboard() {
           label={f.name}
           count={f.flowCount}
           active={sel === f.id}
-          onClick={() => setSel(f.id)}
+          onClick={keyboard => setSel(f.id, keyboard)}
           glyph={<AppIcon name="folder" size={15} />}
           indent={depth}
           title={folderPaths.get(f.id)?.label}
@@ -426,13 +441,13 @@ export function Dashboard() {
       <SidebarItem label="홈" count={noneCount} active={sel === 'all'} onClick={() => setSel('all')} glyph={<AppIcon name="flow" size={15} />} drop={dropTo(null)} />
       <div style={sidebarLabel}>폴더</div>
       {renderFolderTree(null, 0)}
-      {canEdit && <button onClick={() => newFolderIn(null)} style={newFolderBtn}>+ 새 폴더</button>}
+      {canEdit && <button disabled={!scopeReady} onClick={() => newFolderIn(currentFolder?.id ?? null)} style={newFolderBtn}>+ {currentFolder ? '새 하위 폴더' : '새 폴더'}</button>}
     </>
   )
 
   return (
     <AppShellTier1 sidebarExtra={folderNav}>
-      <div className="fl-flow-workspace">
+      <div ref={workspace} className="fl-flow-workspace">
           <header className="fl-workbench-title">
             <div><h1>제작실</h1></div>
             <div className="fl-library-header-actions">
@@ -443,11 +458,14 @@ export function Dashboard() {
               </div>
               <EnvSwitcher compact/>
               {canEdit && scopeReady && <ImportButton folderId={isFolderId(sel)?sel:undefined}/>}
-              {canEdit && <button onClick={newFlow} disabled={createFlow.isPending || !scopeReady} style={primaryBtn}><AppIcon name="plus" size={17} /> 새 워크플로</button>}
+              {canEdit && <button data-create-flow onClick={newFlow} disabled={createFlow.isPending || !scopeReady} style={primaryBtn}><AppIcon name="plus" size={17} /> 새 워크플로</button>}
             </div>
           </header>
 
-          <ResourceLocationBar label="목록 위치" />
+          <ResourceLocationBar label="목록 위치" actions={<>
+            {canCreateWs && <button onClick={newTeamWs} className="fl-workbench-button"><AppIcon name="plus" size={14} /> 팀 공간</button>}
+            <button onClick={() => setWsDialog(true)} aria-label="현재 공간 관리" title="현재 공간 관리" className="fl-workbench-button"><AppIcon name="settings" size={16} /></button>
+          </>} />
 
           {/* 툴바 — 폴더 안이면 브레드크럼(전체 › 부모 › 현재)으로 위로 이동 */}
           <div className="fl-flow-toolbar" style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
@@ -469,7 +487,11 @@ export function Dashboard() {
               ) : (
                 <h2 style={{ fontFamily: 'var(--fl-font-head)', fontSize: 14, fontWeight: 600, letterSpacing: '-.01em', margin: 0 }}>{scopeName}</h2>
               )}
-              <span style={{ fontSize: 'var(--fl-fs-xs)', color: 'var(--fl-text-muted)', fontVariantNumeric: 'tabular-nums' }}>{visible.length}</span>
+              <span style={{ fontSize: 'var(--fl-fs-xs)', color: 'var(--fl-text-muted)', fontVariantNumeric: 'tabular-nums' }}>워크플로 {visible.length}개</span>
+              {currentFolder && canEdit && scopeReady && <div className="fl-current-folder-tools">
+                {!scopeFolders.length && !search.trim() && <button className="wk-deliver" onClick={() => newFolderIn(currentFolder.id)}><AppIcon name="plus" size={14} />새 하위 폴더</button>}
+                <DeliveryButton folder={currentFolder} showExport onRemoved={() => setSel(currentFolder.parentId ?? 'all')}/>
+              </div>}
               {isFolderId(sel) && <Link className="fl-folder-mocks" to={mockFolderHref(sel)}
                 title="이 폴더의 Mock 보기"><AppIcon name="server" size={14}/>Mock 보기</Link>}
             </div>
@@ -482,17 +504,15 @@ export function Dashboard() {
                 <button onClick={() => setLayout('cards')} aria-pressed={layout === 'cards'} style={segBtn(layout === 'cards')}><AppIcon name="workspace" size={15} /> 카드</button>
                 <button onClick={() => setLayout('list')} aria-pressed={layout === 'list'} style={segBtn(layout === 'list')}><AppIcon name="list" size={15} /> 목록</button>
               </div>
-              {canEdit && sel !== 'all' && sel !== 'none' && !selectMode && (
-                <button onClick={() => runSuite.mutate({ folderId: sel })} disabled={suiteDisabled} title="이 폴더의 워크플로를 한 번에 실행하고 성공/실패를 봅니다" style={selectToggleBtn(false)}>▶ 폴더 실행</button>
+              {canEdit && isFolderId(sel) && !selectMode && !search.trim() && visible.length > 0 && (
+                <button onClick={() => runSuite.mutate({ folderId: sel })} disabled={suiteDisabled} title="이 폴더의 워크플로를 한 번에 실행하고 성공/실패를 봅니다" style={selectToggleBtn(false)}><AppIcon name="play" size={14} />폴더 실행</button>
               )}
               {canEdit && (visible.length > 0 || selectMode) && (
-                <button onClick={toggleSelectMode} aria-pressed={selectMode} style={selectToggleBtn(selectMode)}>{selectMode ? '선택 완료' : '☑ 선택'}</button>
+                <button onClick={toggleSelectMode} aria-pressed={selectMode} style={selectToggleBtn(selectMode)}><AppIcon name="check" size={15} />{selectMode ? '선택 완료' : '선택'}</button>
               )}
               {canEdit && !!bindings.error && (selectMode || isFolderId(sel)) && (
                 <button onClick={() => void bindings.reload()} style={ghostBtn}>환경 연결 다시 확인</button>
               )}
-              {canCreateWs && <button onClick={newTeamWs} className="fl-workbench-button"><AppIcon name="plus" size={14} /> 팀 공간</button>}
-              <button onClick={() => setWsDialog(true)} aria-label="현재 공간 관리" title="현재 공간 관리" className="fl-workbench-button"><AppIcon name="settings" size={16} /></button>
             </div>
           </div>
 
@@ -521,21 +541,20 @@ export function Dashboard() {
                   <option key={fo.id} value={fo.id}>{'  '.repeat(depth) + (depth > 0 ? '└ ' : '') + fo.name}</option>
                 ))}
               </select>
-              <button onClick={() => runSuite.mutate({ flowIds: [...selectedIds] })} disabled={selectedIds.size === 0 || suiteDisabled} style={{ ...selectToggleBtn(false), marginLeft: 'auto' }}>▶ 선택 실행 ({selectedIds.size})</button>
+              <button onClick={() => runSuite.mutate({ flowIds: [...selectedIds] })} disabled={selectedIds.size === 0 || suiteDisabled} style={{ ...selectToggleBtn(false), marginLeft: 'auto' }}><AppIcon name="play" size={14} />선택 실행 ({selectedIds.size})</button>
               <button onClick={bulkDelete} disabled={selectedIds.size === 0} style={dangerBtn(selectedIds.size === 0)}>선택 삭제 ({selectedIds.size})</button>
             </div>
           )}
 
-          {/* 하위 폴더가 없으면 섹션을 숨긴다 — 폴더 만들기는 사이드바의 '+ 새 폴더'. */}
           {sel !== 'none' && !search.trim() && (folders.isLoading || folders.isError || scopeFolders.length > 0) && (
             <section className="fl-folder-section" aria-label="하위 폴더">
               <div className="fl-folder-heading">
                 <h3>폴더 <span>{scopeFolders.length}</span></h3>
-                {canEdit && <button onClick={() => newFolderIn(isFolderId(sel) ? sel : null)} disabled={!scopeReady} style={ghostBtn}><AppIcon name="plus" size={14} /> 새 폴더</button>}
+                {canEdit && <button onClick={() => newFolderIn(isFolderId(sel) ? sel : null)} disabled={!scopeReady} style={ghostBtn}><AppIcon name="plus" size={14} /> {currentFolder ? '새 하위 폴더' : '새 폴더'}</button>}
               </div>
               {folders.isLoading ? <p className="fl-folder-hint">폴더를 불러오는 중…</p>
                 : folders.isError ? <p className="fl-folder-hint">폴더를 불러오지 못했습니다. <button onClick={() => folders.refetch()} style={ghostBtn}>다시 시도</button></p>
-                : scopeFolders.length === 0 ? <p className="fl-folder-hint">{canEdit ? '폴더를 만들어 워크플로를 묶고, 카드를 끌어 정리하세요.' : '현재 위치에 하위 폴더가 없습니다.'}</p> : null}
+                : null}
               <div className="fl-folder-strip">
                 {shownFolders.map((f) => (
                   <FolderTile
@@ -544,7 +563,7 @@ export function Dashboard() {
                     subCount={childFolders(f.id).length}
                     mockCount={mockCounts.get(f.id) ?? 0}
                     mockHref={mockFolderHref(f.id)}
-                    onOpen={() => setSel(f.id)}
+                    onOpen={keyboard => setSel(f.id, keyboard)}
                     drop={dropTo(f.id)}
                     onDragStartSelf={() => startFolderDrag(f.id)}
                     onDragEndSelf={endDrag}
@@ -626,7 +645,7 @@ export function Dashboard() {
                 />
               ))}
             </Grid>
-            <CatalogPagination label="워크플로" total={visible.length} page={page.page} size={flowPageSize} onPage={setFlowPage} onSize={setFlowPageSize} />
+            {visible.length > Math.min(25,flowPageSize) && <CatalogPagination label="워크플로" total={visible.length} page={page.page} size={flowPageSize} onPage={setFlowPage} onSize={setFlowPageSize} />}
             </div>
           )}
         </div>
@@ -784,7 +803,7 @@ function FolderTile({ folder, subCount, mockCount, mockHref, onOpen, drop, onDra
   subCount: number
   mockCount: number
   mockHref: string
-  onOpen: () => void
+  onOpen: (keyboard: boolean) => void
   drop: DropSpec
   onDragStartSelf: () => void
   onDragEndSelf: () => void
@@ -817,7 +836,7 @@ function FolderTile({ folder, subCount, mockCount, mockHref, onOpen, drop, onDra
         ...(drop.dragging && drop.canDrop() && !over ? dropHint : null),
       }}
     >
-      <button className="fl-folder-open" onClick={onOpen} title={`${folder.name} 폴더 열기`}>
+      <button className="fl-folder-open" onClick={e => onOpen(e.detail === 0)} title={`${folder.name} 폴더 열기`}>
         <AppIcon name="folder" size={28} style={{ fill: 'color-mix(in srgb, currentColor 18%, transparent)' }} />
         <span className="fl-folder-info">
           <span className="fl-folder-name">{folder.name}</span>
@@ -884,7 +903,7 @@ function EmptyState({ mode, canEdit, ready, creating, mockHref, onCreate, onClea
 
 // ---------- 사이드바 항목 ----------
 
-function SidebarItem({ label, count, active, onClick, glyph, title, indent = 0, drop }: { label: string; count: number; active: boolean; onClick: () => void; glyph: ReactNode; title?: string; indent?: number; drop?: DropSpec }) {
+function SidebarItem({ label, count, active, onClick, glyph, title, indent = 0, drop }: { label: string; count: number; active: boolean; onClick: (keyboard: boolean) => void; glyph: ReactNode; title?: string; indent?: number; drop?: DropSpec }) {
   const [over, setOver] = useState(false)
   return (
     <div
@@ -896,7 +915,7 @@ function SidebarItem({ label, count, active, onClick, glyph, title, indent = 0, 
         background: over ? 'color-mix(in srgb, var(--fl-primary) 14%, var(--fl-surface))' : active ? 'var(--fl-surface-2)' : 'transparent',
         outline: over ? '1.5px dashed var(--fl-primary)' : 'none', outlineOffset: -1,
       }}>
-      <button onClick={onClick} title={title ?? label} aria-current={active ? 'page' : undefined} style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 6, padding: '8px 6px', paddingLeft: 8 + Math.min(indent, 3) * 8, border: 'none', background: 'transparent', cursor: 'pointer', color: active ? 'var(--fl-text)' : 'var(--fl-text-muted)', fontWeight: active ? 600 : 500, fontSize: 14, textAlign: 'left' }}>
+      <button onClick={e => onClick(e.detail === 0)} title={title ?? label} aria-current={active ? 'page' : undefined} style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 6, padding: '8px 6px', paddingLeft: 8 + Math.min(indent, 3) * 8, border: 'none', background: 'transparent', cursor: 'pointer', color: active ? 'var(--fl-text)' : 'var(--fl-text-muted)', fontWeight: active ? 600 : 500, fontSize: 14, textAlign: 'left' }}>
         <span aria-hidden style={{ width: 16, flexShrink: 0, textAlign: 'center' }}>{glyph}</span>
         <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
         <span style={{ flexShrink: 0, fontSize: 12, color: 'var(--fl-text-muted)', fontVariantNumeric: 'tabular-nums' }}>{count}</span>

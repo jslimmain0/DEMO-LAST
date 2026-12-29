@@ -1,6 +1,6 @@
 import { schemeIssue, usesApp } from './appScheme'
 import { inputIssue } from '../lib/choiceFields'
-import { missingRequiredHttpAddress } from '../lib/httpAddress'
+import { addressPrompt, missingRequiredHttpAddress } from '../lib/httpAddress'
 import { reachableNodes } from '../lib/reachable'
 import { useCatalogNavigation } from '../lib/useCatalogNavigation'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -35,7 +35,7 @@ type LaunchProblem = {
 }
 
 export function useLaunch(
-  onStarted?: (flowId: string, executionId: string) => void,
+  onStarted?: (flowId: string, executionId: string, browserStep: boolean) => void,
   openInput?: (flowId: string, executionId?: string) => void,
 ) {
   const { current, scopeKey, remoteKey, api, resourceIdentity, connected } = useWorkspace()
@@ -133,9 +133,9 @@ export function useLaunch(
       if (missing) {
         transition()
         const label = typeof missing.name === 'string' && missing.name.trim() || 'API 호출'
-        const action = missing.reqMode?.toLowerCase() === 'client' ? '요청 URL을 입력하세요.' : '요청 URL을 입력하거나 Mock을 연결하세요.'
+        const action = addressPrompt(missing)
         setProblem({
-          text: '‘' + label + '’ 단계에 ' + action,
+          text: '‘' + label + '’ 단계 · ' + action,
           address: { identity, flowId: flow.id, nodeId: missing.id },
         })
         return
@@ -201,11 +201,12 @@ export function useLaunch(
       qc.setQueryData(['work-flow',flow.id],flow)
       qc.setQueryData(['work-origin',result.id], {origin:current.origin, name:plan.name, source:origin})
       void qc.invalidateQueries({queryKey:['executions']})
-      if ((openInput || onStarted) && flow.graph.nodes.some(n => n.type === 'form' || n.formAction || n.reqMode === 'client')) {
+      const browserStep = reachableNodes(flow.graph).some(n => n.type === 'form' || n.formAction || n.reqMode === 'client')
+      if ((openInput || onStarted) && browserStep) {
         qc.setQueryData(browserStartKey(remoteKey, flow.id, result.id), Date.now())
       }
       if (openInput && (inputSteps(flow.graph).steps.length || reachableNodes(flow.graph).some(usesApp))) openInput(flow.id, result.id)
-      else if (onStarted) onStarted(flow.id, result.id)
+      else if (onStarted) onStarted(flow.id, result.id, browserStep)
       else navigate(at('/result/'+result.id,current), {state:{from:'task'}})
     } catch (error) {
       if (live.current === running) setProblem({text:apiErrorMessage(error),unknown:true})

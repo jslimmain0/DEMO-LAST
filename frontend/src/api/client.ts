@@ -195,7 +195,7 @@ const mocksApi = {
   // slug 가용성은 선택 워크스페이스 안에서 검사한다.
   slugCheck: (slug: string) =>
     http.get<{ slug: string; available: boolean }>('/mock-servers/slug-check', { params: { slug } }).then((r) => r.data),
-  create: (body: { name: string; slug: string; type?: 'HTTP' | 'TCP'; workspaceId?: string | null; folderId?: string | null }) =>
+  create: (body: { name: string; slug: string; type?: 'HTTP' | 'TCP'; workspaceId?: string | null; folderId?: string | null; enabled?: boolean }) =>
     http.post<import('./types').MockServerDetail>('/mock-servers', { workspaceId, ...body }).then((r) => r.data),
   update: (id: string, body: { name?: string; enabled?: boolean; workspaceId?: string | null }) =>
     http.patch<import('./types').MockServerDetail>(`/mock-servers/${id}`, body).then((r) => r.data),

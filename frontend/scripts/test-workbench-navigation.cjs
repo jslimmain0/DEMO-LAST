@@ -146,6 +146,8 @@ scope.current = { id: 'public', origin: 'server' }; scope.scopeKey = 'server:htt
 location = { pathname: '/resources', search: '?tab=secrets&space=server%3Apublic' }; tree = renderShell()
 assert.equal(new URLSearchParams(walk(tree, node => node.type === 'link' && node.props['aria-label'] === '환경 변수')[0].props.to.split('?')[1]).get('space'), 'local:pc-id', 'secrets do not overwrite environment location')
 scope.current = { id: 'team-a', origin: 'server' }; scope.scopeKey = 'server:https://company:alice:team-a'
+location = { pathname: '/flows', search: '?space=server%3Ateam-a' }; tree = renderShell()
+assert.equal(new URLSearchParams(walk(tree, node => node.type === 'link' && node.props['aria-label'] === '환경 변수')[0].props.to.split('?')[1]).get('space'), 'server:team-a', 'manage the environment in the current workflow space, regardless of previous manager location')
 location = { pathname: '/executions', search: '?space=server%3Ateam-a' }; renderShell()
 location = { pathname: '/plugins', search: '?space=server%3Apublic' }; tree = renderShell()
 assert.equal(walk(tree, node => node.type === 'link' && node.props['aria-label'] === '실행 이력')[0].props.to, '/executions?space=server%3Ateam-a')

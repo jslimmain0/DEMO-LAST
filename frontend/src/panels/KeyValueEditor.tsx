@@ -30,7 +30,7 @@ export function KeyValueEditor({
   rows,
   onChange,
   sources,
-  connectValues = false,
+  connectValues,
   showType = false,
   warnDupes = true,
   readOnly = false,
@@ -38,7 +38,7 @@ export function KeyValueEditor({
   rows: NodeField[]
   onChange: (rows: NodeField[]) => void
   sources: BindableSource[]
-  connectValues?: boolean // HTTP 쿼리·본문의 필드 모드에서만 앞 단계 값 연결을 제공
+  connectValues?: '쿼리' | '본문'
   showType?: boolean // JSON 바디에서만 값 타입(따옴표 여부) 선택 노출
   warnDupes?: boolean // 중복 키 경고 — 중복이 유효한 곳(쿼리 params a=1&a=2)은 끈다
   readOnly?: boolean
@@ -83,7 +83,7 @@ export function KeyValueEditor({
   return (
     <div ref={box} className="fl-field-editor">
       {connectValues && !readOnly && (
-        <FieldLinks sources={sources} rows={rows} json={showType} onConnect={(next, id) => {
+        <FieldLinks destination={connectValues} sources={sources} rows={rows} json={showType} onConnect={(next, id) => {
           focusRow.current = id
           setQuery('')
           setFilter('all')

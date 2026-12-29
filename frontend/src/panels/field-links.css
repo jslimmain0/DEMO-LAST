@@ -2,6 +2,7 @@
 .fl-field-links-head, .fl-field-links button { display: flex; gap: 4px; align-items: center; }
 .fl-field-links-head { font-weight: 600; }
 .fl-field-links-head span { flex: none; }
+.fl-field-links-head b { color: var(--fl-primary); font-weight: 600; }
 .fl-field-links-head small { padding-left: 4px; font-size: 12px; font-weight: 450; color: var(--fl-text-muted); }
 .fl-field-links button { font: inherit; cursor: pointer; color: var(--fl-primary); border: 0; background: transparent; min-width: 0; }
 .fl-field-links button svg { flex: none; }

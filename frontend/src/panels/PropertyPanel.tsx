@@ -205,6 +205,8 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
   const firstFieldRoot = useRef<HTMLDivElement>(null)
   const newNodeFocusId = useEditorStore(s => s.newNodeFocusId)
   const [previewOpen, setPreviewOpen] = useState(false) // 요청 미리보기 접기
+  const previewArea = useRef<HTMLDivElement>(null)
+  const previousScroll = useRef(0)
   const [showTemplate, setShowTemplate] = useState(false)
   const rawSnapshot = useRef<{ body: NodeField[]; text: string } | null>(null)
   const focusNode = useEditorStore((s) => s.focusNode)
@@ -941,15 +943,42 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
       Array.from(root.querySelectorAll('input')).find(input=>!input.value.trim())?.focus()
     })
   }
+  const quickPreview = node.type === 'http' && !twoCol && canEdit
+  const toggleRequestPreview = (button: HTMLButtonElement) => {
+    setPreviewOpen(!previewOpen)
+    if (!quickPreview) return
+    const pane = button.closest<HTMLElement>('.fl-node-settings-content')
+    if (!pane) return
+    const originalHeight = pane.scrollHeight
+    if (!previewOpen) previousScroll.current = pane.scrollTop
+    requestAnimationFrame(() => {
+      if (!button.isConnected || pane.closest('[inert]')) return
+      if (previewOpen) {
+        pane.scrollTop = previousScroll.current
+        return
+      }
+      // 큰 화면에서는 버튼이 아직 하단에 붙지 않는다. 펼친 높이만큼 보정하고 가려진 부분만 더 이동한다.
+      pane.scrollTop = previousScroll.current + Math.max(0, pane.scrollHeight - originalHeight)
+      previewArea.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    })
+  }
+  const previewToggle = <button type="button" aria-expanded={previewOpen}
+    className={quickPreview ? 'fl-request-preview-toggle' : undefined} style={quickPreview ? undefined : advToggle}
+    title="요청을 보내지 않고 주소와 내용을 확인합니다."
+    onClick={(event) => toggleRequestPreview(event.currentTarget)}>
+    <AppIcon name={quickPreview ? 'code' : previewOpen ? 'chevronDown' : 'chevronRight'} size={14}/> 요청 미리보기
+  </button>
   const testAction = !twoCol && SINGLE_RUNNABLE.has(node.type) && canEdit ? (
     <div className="fl-node-test-action">
       {upstreamInputs && <div ref={testInputs} className="fl-node-test-result">{upstreamInputs}</div>}
       <div className="fl-node-test-row">
+        {quickPreview && previewToggle}
+        {quickPreview && !modal && environmentLabel}
         <button type="button" onClick={needTestValues ? showTestValues : runSingle} disabled={singleRunning} style={wbRunBtn}
           title={needTestValues ? '이 노드만 테스트할 때 쓸 앞 단계의 값을 입력합니다.' : '현재 입력을 저장한 뒤 이 노드만 실행합니다.'}>
           {singleRunning ? '테스트 중…' : needTestValues ? '테스트 값 입력' : '이 노드 테스트'}
         </button>
-        {!modal && environmentLabel}
+        {!quickPreview && !modal && environmentLabel}
       </div>
       {runResultBox && <div ref={testResult} className="fl-node-test-result">{runResultBox}</div>}
     </div>
@@ -1293,7 +1322,7 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
                   <button onClick={() => setPick('rawParams')} style={{ ...braceBtn, width: 'auto', padding: '0 10px', marginTop: 4 }} title="데이터 삽입"><DataInsertIcon /></button>
                 </div>
               ) : (
-                <KeyValueEditor connectValues readOnly={!canEdit} rows={fields.params ?? []} onChange={(rows) => setRows('params', rows)} sources={sources} warnDupes={false} />
+                <KeyValueEditor connectValues="쿼리" readOnly={!canEdit} rows={fields.params ?? []} onChange={(rows) => setRows('params', rows)} sources={sources} warnDupes={false} />
               )}
             </HttpSection>
 
@@ -1349,7 +1378,7 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
                   </div>
                 ) : (
                   <>
-                    <KeyValueEditor connectValues readOnly={!canEdit} rows={fields.body ?? []} onChange={(rows) => setRows('body', rows)} sources={sources} showType={bodyKind === 'json'} />
+                    <KeyValueEditor connectValues="본문" readOnly={!canEdit} rows={fields.body ?? []} onChange={(rows) => setRows('body', rows)} sources={sources} showType={bodyKind === 'json'} />
                     {bodyKind === 'json' && (
                       <p style={{ ...hintP, marginTop: 6 }}>
                         중첩 키는 <code>customer.name</code>처럼 입력하세요. JSON 전체는 Raw에 붙여넣을 수 있습니다.
@@ -1397,11 +1426,9 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
           // 요청 미리보기(실행 전 템플릿 확인) — 워크벤치에선 '요청' 칼럼에, 도킹에선 응답 설정 아래에
           const previewBlock = (
           <>
-            <button onClick={() => setPreviewOpen((v) => !v)} style={advToggle} aria-expanded={previewOpen}>
-              <AppIcon name={previewOpen ? 'chevronDown' : 'chevronRight'} size={13} style={{ color: 'var(--fl-text-muted)', verticalAlign: '-2px' }} /> 요청 미리보기
-            </button>
+            {!quickPreview && previewToggle}
             {request && (
-              <div style={{ marginTop: 4 }}>
+              <div ref={previewArea} role="region" aria-label="요청 미리보기" className="fl-http-request-preview">
                 <pre style={singlePre}>{showTemplate ? request.template : request.display}</pre>
                 <div className="fl-http-tools">
                   {request.display !== request.template && <button type="button"

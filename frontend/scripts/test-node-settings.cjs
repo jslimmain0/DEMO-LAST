@@ -153,7 +153,7 @@ async function testHttpAddress() {
   assert.equal(token(tree, '요청 URL').props.value, '')
   assert.equal(token(tree, '요청 URL').props.trimPaste, true)
   assert.equal(token(tree, '요청 경로'), undefined)
-  assert.equal(find(tree, e => e.type === 'key-value' && e.props.warnDupes === false).props.connectValues, true)
+  assert.equal(find(tree, e => e.type === 'key-value' && e.props.warnDupes === false).props.connectValues, '쿼리')
   assert.equal(find(tree, e => e.type === 'key-value' && e.props.rows === fresh.fields.headers).props.connectValues, undefined)
   nextFrame()
   assert.equal(addressFocus.at(-1).preventScroll, true)
@@ -229,7 +229,7 @@ async function testHttpAddress() {
   assert.equal(node.method, 'POST')
   assert.equal(node.path, '/approve')
   assert.equal(button(tree, '본문').props['aria-pressed'], true)
-  assert.equal(find(tree, e => e.type === 'key-value' && e.props.rows === node.fields.body).props.connectValues, true)
+  assert.equal(find(tree, e => e.type === 'key-value' && e.props.rows === node.fields.body).props.connectValues, '본문')
   button(tree, '주소 직접 입력').props.onClick()
   tree = panel()
   assert.equal(token(tree, '요청 경로').props.value, '/approve')
@@ -491,7 +491,23 @@ async function run() {
   const renderDocked = renderer(() => property.PropertyPanel({ nodeTest, setNodeTest, modal: false, width: 360 }))
   tree = renderDocked(); assert.equal(walk(tree, element => element.type === 'button' && text(element) === '이 노드 테스트').length, 1)
   assert.equal(button(tree, '▶ 이 노드만 실행'), undefined, 'single test action is not duplicated in collapsed tools')
-  find(tree, element => element.type === 'button' && text(element).includes('요청 미리보기')).props.onClick(); tree = renderDocked()
+  const previewRow = find(tree, e => e.props?.className === 'fl-node-test-row')
+  assert.equal(walk(tree, e => e.type === 'button' && text(e).trim() === '요청 미리보기').length, 1)
+  const previewButton = button(previewRow, '요청 미리보기')
+  const runCount = apiRuns.length
+  assert.equal(previewButton.props['aria-expanded'], false)
+  const scroller = { scrollTop: 51, scrollHeight: 950, closest: () => null }
+  const previewClick = { currentTarget: { isConnected: true, closest: () => scroller } }
+  previewButton.props.onClick(previewClick); tree = renderDocked()
+  scroller.scrollHeight += 160
+  const area = find(tree, e => e.props?.className === 'fl-http-request-preview')
+  let reveal
+  area.props.ref.current = { scrollIntoView: options => { reveal = options.block } }
+  nextFrame()
+  assert.equal(scroller.scrollTop, 211)
+  assert.equal(reveal, 'nearest')
+  assert.equal(button(tree, '요청 미리보기').props['aria-expanded'], true)
+  assert.equal(apiRuns.length, runCount)
   const requestPreview = find(tree, element => element.type === 'pre' && typeof element.props.children === 'string' && element.props.children.startsWith('POST ')).props.children
   assert.deepEqual(JSON.parse(requestPreview.split('\n\n')[1]), { customer: { age: 42 }, active: false }, 'request preview respects nested paths and JSON value types')
   const dockedElements = walk(tree, () => true)
@@ -501,6 +517,10 @@ async function run() {
   const testIndex = indexOf(element => element.type === 'button' && text(element) === '이 노드 테스트')
   const toolsIndex = indexOf(element => element.type === 'summary' && text(element) === '노드 정보·연결')
   assert.ok(configIndex < previewIndex && previewIndex < testIndex && testIndex < toolsIndex, 'docked authoring follows settings → request preview → single test → node tools')
+  button(tree, '요청 미리보기').props.onClick(previewClick); tree = renderDocked()
+  nextFrame()
+  assert.equal(scroller.scrollTop, 51, '미리보기를 닫으면 편집하던 위치로 돌아온다')
+  assert.equal(apiRuns.length, runCount)
   order.length = 0
   await button(tree, '이 노드 테스트').props.onClick(); tree = renderDocked()
   assert.deepEqual(order, ['prepare', 'save', 'run'], 'relocated test keeps save-before-run and uses the same single execution handler')

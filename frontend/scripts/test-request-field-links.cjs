@@ -127,14 +127,18 @@ test('접힌 목록부터 검색·연결·지우기까지 한 번에 한 행만 
   const walk = tree => Array.isArray(tree) ? tree.flatMap(walk) : tree?.props ? [tree, ...walk(tree.props.children)] : []
   const render = (props = {}) => {
     cursor = 0
-    const editor = KeyValueEditor({ sources: all, rows, showType: true, connectValues: true, onChange: next => { rows = next; changes++ }, ...props })
+    const editor = KeyValueEditor({ sources: all, rows, showType: true, connectValues: '본문', onChange: next => { rows = next; changes++ }, ...props })
     const elements = walk(editor)
     const links = elements.find(node => node.type === FieldLinks)
     return links ? [...elements, ...walk(FieldLinks(links.props))] : elements
   }
   const choices = tree => tree.filter(el => el.type === 'button' && el.props.title?.endsWith(' 연결'))
   assert.equal(choices(render({ readOnly: true })).length, 0)
-  assert.equal(choices(render({ connectValues: false })).length, 0)
+  assert.equal(choices(render({ connectValues: undefined })).length, 0)
+  for (const destination of ['쿼리', '본문']) {
+    const group = render({ connectValues: destination }).find(el => el.props.className === 'fl-field-links')
+    assert.equal(group.props['aria-label'], '앞 단계 값 연결 · ' + destination)
+  }
   assert.equal(choices(render()).length, 2)
   assert.equal(choices(render())[0].props['aria-label'], '결제 금액 · amount 연결 (결제 정보)')
   render().find(el => el.props['aria-expanded'] === false).props.onClick()

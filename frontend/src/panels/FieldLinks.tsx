@@ -7,6 +7,7 @@ import { matches } from '../work/model'
 import './field-links.css'
 
 type Props = {
+  destination: '쿼리' | '본문'
   sources: BindableSource[]
   rows: NodeField[]
   json: boolean
@@ -15,7 +16,7 @@ type Props = {
 
 const limit = 2
 
-export function FieldLinks({ sources, rows, json, onConnect }: Props) {
+export function FieldLinks({ destination, sources, rows, json, onConnect }: Props) {
   const [expanded, setExpanded] = useState(false)
   const [query, setQuery] = useState('')
   const links = useMemo(() => availableLinks(sources, rows, json), [sources, rows, json])
@@ -31,9 +32,9 @@ export function FieldLinks({ sources, rows, json, onConnect }: Props) {
   }
 
   return (
-    <div role="group" aria-label="앞 단계 값 연결" className="fl-field-links">
+    <div role="group" aria-label={`앞 단계 값 연결 · ${destination}`} className="fl-field-links">
       <div className="fl-field-links-head">
-        <span>앞 단계 값 연결</span>
+        <span>앞 단계 값 연결 <b>→ {destination}</b></span>
         {common && <small title={common}>{common}</small>}
         {links.length > limit && (
           <button type="button" aria-expanded={open} onClick={() => { setExpanded(!open); setQuery('') }}>

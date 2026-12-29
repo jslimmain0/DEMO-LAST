@@ -1,0 +1,23 @@
+.fl-field-links { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 2px 2px 12px; font-size: 12px; color: var(--fl-text-soft); }
+.fl-field-links-head, .fl-field-links button { display: flex; gap: 4px; align-items: center; }
+.fl-field-links-head { font-weight: 600; }
+.fl-field-links-head span { flex: none; }
+.fl-field-links-head small { padding-left: 4px; font-size: 12px; font-weight: 450; color: var(--fl-text-muted); }
+.fl-field-links button { font: inherit; cursor: pointer; color: var(--fl-primary); border: 0; background: transparent; min-width: 0; }
+.fl-field-links button svg { flex: none; }
+.fl-field-links-head button { margin-left: auto; flex: none; padding: 4px 0 4px 6px; }
+.fl-field-links-head button[aria-expanded=true] svg { transform: rotate(180deg); }
+.fl-field-links-list { display: flex; gap: 6px; flex-wrap: wrap; }
+.fl-field-links-list button {
+  max-width: 100%; min-height: 32px; padding: 5px 9px; font-weight: 600; text-align: left;
+  background: color-mix(in srgb, var(--fl-primary) 5%, var(--fl-surface));
+  border: 1px solid color-mix(in srgb, var(--fl-primary) 19%, var(--fl-surface)); border-radius: 8px;
+}
+.fl-field-links-list button:hover { border-color: var(--fl-primary); background: color-mix(in srgb, var(--fl-primary) 9%, var(--fl-surface)); }
+.fl-field-links :is(button span, small) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fl-field-links-list :is(code, small) { color: var(--fl-text-soft); font-size: 11px; font-weight: 450; }
+.fl-field-links-list small { margin-left: auto; padding-left: 6px; max-width: 40%; }
+.fl-field-links-list[data-open=true] { flex-direction: column; flex-wrap: nowrap; max-height: min(220px, 32vh); overflow-y: auto; padding: 3px; }
+.fl-field-links-list[data-open=true] button { flex: none; }
+.fl-field-links input { font: inherit; color: var(--fl-text); padding: 8px 10px; width: 100%; border: 1px solid var(--fl-border); border-radius: var(--fl-radius-sm); background: var(--fl-surface); }
+.fl-field-links :is(button, input):focus-visible { outline: 2px solid var(--fl-focus); outline-offset: 1px; }

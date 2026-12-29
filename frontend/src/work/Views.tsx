@@ -6,6 +6,7 @@ import { usePermissions } from '../auth/AuthContext'
 import type { ExecutionSummary, ResumeRequest, WorkScreen } from '../api/types'
 import { useWorkspace } from '../app/WorkspaceContext'
 import { AppIcon } from '../components/AppIcon'
+import { AppHandoff } from './AppHandoff'
 import { InputStage, StepHeading } from './InputStage'
 import { NodeInputForm } from '../components/NodeInputForm'
 import { inputSteps, pageFailure } from './inputSteps'
@@ -137,7 +138,7 @@ export function Result() {
   const record=useQuery({queryKey:key,queryFn:()=>api.runsApi.get(id),enabled:check.data?.[0]?.id===id, retry:1,
     refetchInterval:q=>{
       const x=q.state.data
-      if(!x || !openStatus(x.status) || q.state.status==='error' || Date.now()>=cutoff || paused)return false
+      if(!x || !openStatus(x.status) || q.state.status==='error' || Date.now()>=cutoff || paused || problem || busy)return false
       if (x.pendingInput && can) return false
       if(x.waitDeadline && Date.parse(x.waitDeadline)+4000<Date.now())return false
       return x.pendingInput || x.pendingWait || x.pendingForm || x.pendingClient?2000:x.pendingAgent?1250:700
@@ -173,7 +174,7 @@ export function Result() {
   let screen:WorkScreen|undefined
   if(flow.data)try {screen=screenOf(flow.data.graph)}catch{/* keep the status accessible */}
   const resume=async (request:ResumeRequest | (()=>Promise<ResumeRequest>))=>{
-    if(!can || locked.current)return
+    if(!can || locked.current || paused || problem || record.isError)return
     locked.current=true;setBusy(true);setProblem('')
     try {
       const body=typeof request==='function'?await request():request
@@ -189,6 +190,7 @@ export function Result() {
   const node=x.pendingInput || x.pendingWait || x.pendingClient || x.pendingForm || x.pendingAgent
   const manual=!!(x.pendingClient || x.pendingForm)
   const confirm=()=>{
+    if (locked.current || problem || paused || record.isError || record.isFetching) return
     if(x.pendingClient) void resume(()=>callClientRequest(x.pendingClient!))
     else if(x.pendingForm){
       const error=openFormPopup(x.pendingForm)
@@ -201,6 +203,7 @@ export function Result() {
     const graph = flow.data?.graph ?? {nodes: [], edges: []}
     return <section className="wk-narrow">{goBack}
       <div className="ip-context"><strong>{screen?.title || flow.data?.name || check.data?.[0]?.flowName}</strong></div>
+      <AppHandoff nodes={graph.nodes} execution={x}/>
       <InputStage key={x.id + '/' + input.nodeId} input={input} execution={x} busy={busy}
         pages={inputSteps(graph)} startFields={!!(screen ? screen.fields.length : keysFor(reachableNodes(graph), 'input').length)}
         onConfirm={formValues => void resume({ nodeId: input.nodeId, formValues })}
@@ -213,16 +216,21 @@ export function Result() {
       <h1>{screen?.title || flow.data?.name || check.data?.[0]?.flowName || '실행 결과'}</h1>
       {working && <p role="status">{node?.nodeName || '실행 중'} {x.waitDeadline && ' · '+stamp(x.waitDeadline)+'까지'}</p>}
       {pageFailure(x) && <p role="alert">{pageFailure(x)}</p>}
+      <AppHandoff nodes={flow.data?.graph.nodes ?? []} execution={x}/>
       {passed && screen && <TaskResults results={screen.results} steps={flow.data?.graph.nodes ?? []} execution={x}/>}
       {!screen && <div className="wk-data">{x.nodes.filter(n=>!['start','end'].includes(n.nodeType||'')).map(n=><div key={n.id}>
         <b>{n.nodeName || n.nodeId}</b><span>{n.httpStatus ? 'HTTP '+n.httpStatus+' · ':''}{n.status==='SUCCEEDED'?'성공':n.status==='FAILED'?'실패':n.status==='SKIPPED'?'건너뜀':'대기 중'}</span></div>)}</div>}
-      {(paused || record.isError || problem) && working && <p role="alert">{problem || '자동 조회가 중단됐습니다.'} <button className="wk-link" onClick={()=>{setProblem('');setPaused(false);setCutoff(Date.now()+900000); void record.refetch()}}>다시 조회</button></p>}
-      {working && !paused && can && node && <div className="wk-actions">
+      {(paused || record.isError || problem) && working && <p role="alert">{problem || '자동 조회가 중단됐습니다.'} <button className="wk-link" disabled={record.isFetching} onClick={async ()=>{
+        const fresh = await record.refetch()
+        if (!fresh.isSuccess) return
+        setProblem('');setPaused(false);setCutoff(Date.now()+900000)
+      }}>다시 조회</button></p>}
+      {working && !paused && !problem && !record.isError && can && node && <div className="wk-actions">
         <button className="wk-btn" disabled={busy} onClick={()=>void resume({nodeId:node.nodeId,aborted:true,error:'사용자 중단'})}>중단</button>
-        {manual && <button disabled={busy} className="wk-btn primary" onClick={confirm}>{x.pendingForm?'폼 열기':'브라우저 요청 보내기'}</button>}</div>}
+        {manual && <button disabled={busy || record.isFetching} className="wk-btn primary" onClick={confirm}>{x.pendingForm?'폼 열기':'브라우저 요청 보내기'}</button>}</div>}
       {run && <p className="wk-muted">{run.origin === 'local' ? '내 PC' : '서버'} 워크플로 · {run.name
         ? `${run.source === 'server' ? '서버' : '내 PC'} 환경 ${run.name}`
-        : '환경 없음'}</p>}
+        : (run.source === 'server' ? '서버' : '내 PC') + ' · 공통 환경'}</p>}
       <div className="wk-actions">
         <Link className="wk-link" to={at('/activity?flow='+x.flowId,current)}>실행 기록 보기</Link>
         <Link className="wk-btn" to={at('/flows',current)}>제작실<AppIcon name="arrowRight" size={15}/></Link>

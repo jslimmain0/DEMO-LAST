@@ -5,7 +5,7 @@ let mockMode = true, origin = 'local', workspaceCalls = 0
 const additions = [], templates = []
 const template = { id: 'saved-transform', type: 'transform', transformId: 'shared-mask', config: { keep: 4 } }
 const store = {
-  nodes: [], palette: [{ id: 'imported', title: '가져온 노드', items: [{ id: 'transform-template', label: '재사용 변환', node: template }, { id: 'http-template', label: '재사용 HTTP', node: { id: 'http', type: 'http' } }] }],
+  nodes: [], edges: [], palette: [{ id: 'imported', title: '가져온 노드', items: [{ id: 'transform-template', label: '재사용 변환', node: template }, { id: 'http-template', label: '재사용 HTTP', node: { id: 'http', type: 'http' } }] }],
   addNode: (type, position) => additions.push({ type, position }), addNodeFromTemplate: (node, position) => templates.push({ node, position }),
   removePaletteGroup() {}, removePaletteItem() {},
 }
@@ -19,6 +19,8 @@ const modules = {
   '../store/editorStore': { useEditorStore }, '../app/WorkspaceContext': { useWorkspace: () => { workspaceCalls++; return { current: { origin } } } },
   '../lib/frontendMock': { get FRONTEND_MOCK() { return mockMode } }, '../lib/ids': { newId: () => 'new-node' },
   '../components/MethodTag': { MethodTag: 'method' }, '../components/AppIcon': { NodeTypeIcon: 'node-icon', AppIcon: 'icon' },
+  './stepActions': { useStepActions: () => ({enabled:true,open:(point,place,item)=>typeof item==='string'?store.addNode(item,point):store.addNodeFromTemplate(item,point)}) },
+  './stepTargets': { atButton: () => ({x:0,y:0}), defaultPlaces:()=>[] },
   './nodeMeta': { NODE_W: 276, TERMINAL_W: 85 }, './nodePlacement': {}, './node-visuals.css': {},
 }
 function load(file) {
@@ -44,7 +46,7 @@ for (const [mock, location, visible] of [[true, 'local', true], [false, 'local',
   assert.equal(!!imported, visible, `${location} ${mock ? 'Mock' : 'production'}: imported transform gate`)
   assert.equal(walk(tree, node => node.props?.role === 'button' && node.props.title === '재사용 HTTP 추가 (클릭 또는 드래그)').length, 1, 'ordinary imported templates stay visible')
   if (mock && location === 'local') {
-    transform.props.onClick(); imported.props.onClick()
+    transform.props.onClick({}); imported.props.onClick({})
     assert.equal(additions.at(-1).type, 'transform')
     assert.equal(templates.at(-1).node, template, 'imported central transform settings remain intact')
     const data = {}

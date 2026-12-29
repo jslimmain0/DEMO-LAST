@@ -1,4 +1,3 @@
-.ip-designer .fl-page-sizes { margin-bottom: 20px; }
 .ip-context, .ip-context > div, .ip-heading, .ip-deadline, .ip-branch, .ip-step-title small, .ip-node-title, .ip-node-title button,
 .ip-live-list li, .ip-busy { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .ip-context { margin: 0 3px 13px; justify-content: space-between; min-height: 32px; color: var(--fl-text-muted); }
@@ -101,7 +100,8 @@
 }
 
 .ip-editable { min-width: 0; position: relative; }
-.ip-editable > [inert] { opacity: .72; }
+.wk-fields .ip-control { min-width: 0; border: 0; margin: 0; padding: 0; }
+.ip-editable > .ip-control:disabled { opacity: .72; }
 .ip-editable :is(label:not(.fl-choice-group label) > span:first-child, legend) { padding-right: 32px; }
 .ip-editable .ip-edit-field {
   position: absolute; top: -5px; right: 0; display: grid; place-items: center; width: 28px; height: 28px;
@@ -136,3 +136,35 @@
 .ip-connected button:hover { background: color-mix(in srgb, var(--fl-primary) 12%, var(--fl-surface)); }
 .ip-connected button svg { flex: none; }
 .ip-connected small { flex-basis: 100%; color: var(--fl-text-soft); font-size: 12px; line-height: 1.6; }
+
+/* 제작실의 실행 버튼은 같은 편집기에서 입력과 결과에 집중한다. */
+.ip-run-bar {
+  display: flex; align-items: center; gap: 18px; min-height: 60px;
+  padding: 8px clamp(16px, 3vw, 48px); border-bottom: 1px solid var(--fl-border);
+  background: var(--fl-surface); color: var(--fl-text); flex-shrink: 0; box-sizing: border-box;
+}
+.ip-run-bar > strong { min-width: 0; flex: 1; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ip-run-bar > a, .ip-run-bar .ip-show-editor {
+  display: inline-flex; align-items: center; gap: 7px; color: var(--fl-text-soft); font: inherit;
+  font-size: 13px; font-weight: 550; flex-shrink: 0; text-decoration: none; min-height: 36px;
+  padding: 6px 9px; border: 0; border-radius: 8px; background: transparent; cursor: pointer;
+}
+.ip-run-bar > a:hover, .ip-run-bar .ip-show-editor:hover { color: var(--fl-primary); background: var(--fl-surface-hover); }
+.ip-run-bar > a:focus-visible, .ip-run-bar .ip-show-editor:focus-visible { outline: 3px solid var(--fl-focus-ring); }
+.ip-designer[data-focused=true] .fl-page-stage { padding-top: clamp(36px, 7dvh, 88px); }
+.ip-designer[data-focused=true] .fl-page-preview { max-width: 610px; }
+.ip-designer[data-focused=true] .wk-card .wk-actions .primary { min-width: 118px; justify-content: center; }
+@media (max-width: 690px) {
+  .ip-run-bar { min-height: 54px; gap: 5px; padding: 5px 10px; flex-wrap: wrap; }
+  .ip-run-bar > a, .ip-run-bar .ip-show-editor { padding: 8px; min-height: 42px; min-width: 42px; justify-content: center; box-sizing: border-box; }
+  .ip-run-bar > a span, .ip-run-bar .ip-show-editor span { display: none; }
+  .ip-run-bar > strong { min-width: min(140px, 52vw); font-size: 15px; }
+  .ip-run-bar .fl-env-switcher { order: 1; }
+  .ip-designer[data-focused=true] .fl-page-stage { padding-top: 20px; }
+  .ip-designer[data-focused=true] .wk-card .wk-actions .primary:only-child { width: 100%; }
+}
+.ip-recover { margin: 8vh auto; }
+.ip-recover h1 { font-size: 20px; }
+.ip-recover p { color: var(--fl-text-muted); font-size: 14px; }
+.fl-node-form [data-input-key]:has([role=alert]) :is(input:not([type=radio],[type=checkbox],[type=hidden]), select, textarea, .fl-choice-group) { border-color: var(--fl-fail); }
+.fl-node-form [data-input-key] .fl-step-error { display: block; margin-top: 6px; color: var(--fl-fail); }

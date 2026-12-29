@@ -1,10 +1,10 @@
 .page-fields {
-  container-type: inline-size;
   color: var(--fl-text);
   font-size: 13px;
   min-width: 0;
 }
 .page-fields section {
+  container-type: inline-size;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 6px;
@@ -96,3 +96,7 @@
   .pf-edit { grid-template-columns: 1fr 1fr 1fr auto; align-items: end }
   .pf-path { grid-column: 3 / -1 }
 }
+.page-fields .pf-from-node {padding:10px;border-radius:9px;background:var(--fl-surface-2);margin-bottom:3px}
+.page-fields .pf-from-node > small {flex-basis:100%;font-size:12px;font-weight:650;color:var(--fl-text-soft);overflow-wrap:anywhere}
+.page-fields .pf-from-node button {max-width:100%;background:var(--fl-surface)}
+.page-fields .pf-from-node button span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

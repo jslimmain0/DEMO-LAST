@@ -1,20 +1,17 @@
-import { useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import type { GraphNode, WorkField, WorkScreen } from '../api/types'
 import { ChoiceEditor } from '../components/ChoiceEditor'
 import { choiceKinds, isChoice, optionPatch } from '../lib/choiceFields'
 import { AppIcon } from '../components/AppIcon'
 import { toast } from '../components/toast'
 import { bindingToToken, isTokenizable, tokenRegex } from '../lib/tokenGrammar'
-import { keyOK, resultKeys } from './model'
-import { isSecretResult } from './pageDraft'
+import { keyOK } from './model'
+import { publicResultKeys } from './pageDraft'
+import type { PageSelection } from './usePageDesigner'
 import './page-fields.css'
 
 type Result = NonNullable<WorkScreen['results']>[number]
 const kinds = { text: '텍스트', textarea: '여러 줄', number: '숫자', date: '날짜', ...choiceKinds } satisfies Record<WorkField['kind'], string>
-
-function publicKeys(node?: GraphNode) {
-  return node ? resultKeys(node).filter(key => !isSecretResult(node, key)) : []
-}
 
 // 출처를 생략한 {{ key }}나 중첩 경로도 실행 입력을 읽을 수 있다.
 function mayReadInput(value: unknown, key: string): boolean {
@@ -99,7 +96,8 @@ function ItemList<T extends WorkField | Result>({ title, noun, items, change, bl
   </section>
 }
 
-export function PageFields({ screen, steps, inputKeys, onChange, section }: {
+export function PageFields({ screen, steps, inputKeys, onChange, section, resultEntry }: {
+  resultEntry?: PageSelection
   section?: 'start' | 'results'
   screen: WorkScreen
   steps: GraphNode[]
@@ -121,14 +119,31 @@ export function PageFields({ screen, steps, inputKeys, onChange, section }: {
         <button type="button" onClick={() => void copyInput(key)}><AppIcon name="copy" size={14}/>입력 변수 복사</button>}
     </div>
   }
+  const box = useRef<HTMLDivElement>(null)
+  const from = resultEntry?.id==='results' ? resultEntry.source : undefined
+  useEffect(()=>{
+    if (!from) return
+    const frame=requestAnimationFrame(()=>{
+      const section = box.current?.querySelector<HTMLElement>('section[aria-label="실행 결과"]')
+      if (!section || section.closest('[inert]')) return
+      const target = section.querySelector<HTMLElement>('.pf-from-node button') ??
+        section.querySelector<HTMLElement>('.pf-result-source') ??
+        section.querySelector<HTMLElement>('.pf-summary, .pf-add')
+      target?.focus({preventScroll:true})
+      section.querySelector<HTMLElement>('.pf-heading')?.scrollIntoView({block:'nearest'})
+      target?.scrollIntoView({block:'nearest'})
+    })
+    return ()=>cancelAnimationFrame(frame)
+  },[resultEntry,from])
   const results = screen.results ?? []
   const nodes = new Map(steps.map(n => [n.id, n]))
-  const outputs = steps.flatMap(n => publicKeys(n)
+  const outputs = steps.flatMap(n => publicResultKeys(n)
     .filter(key => !results.some(r => r.node === n.id && r.key.trim() === key))
     .map(key => ({ node: n.id, key, label: key })))
+  const suggestions = from ? outputs.filter(item=>item.node===from).slice(0,4) : []
   const source = (node: string) => nodes.get(node)?.name || (nodes.has(node) ? node : '노드 없음')
 
-  return <div className="page-fields">
+  return <div className="page-fields" ref={box}>
     {section !== 'results' && <ItemList<WorkField> title="입력 항목" noun="항목" items={screen.fields} change={fields => onChange({ ...screen, fields })}
       blank={screen.fields.length < 80 ? { key: '', label: '', kind: 'text' } : undefined}
       choices={add => screen.fields.length >= 80 ? <small>입력 항목은 최대 80개입니다.</small> :
@@ -154,10 +169,18 @@ export function PageFields({ screen, steps, inputKeys, onChange, section }: {
     {section !== 'start' && <ItemList<Result> title="실행 결과" noun="결과" items={results} change={results => onChange({ ...screen, results })}
       blank={steps.length ? { node: steps[0].id, key: '', label: '' } : undefined}
       choices={add => !steps.length ? <small>결과를 가져올 노드가 없습니다.</small> :
-        outputs.length > 0 && <select aria-label="출력 필드에서 결과 추가" value="" onChange={e => e.target.value && add(outputs[Number(e.target.value)])}>
+        <>
+        {!!suggestions.length && from && <div className="pf-from-node pf-chips" role="group" aria-label={source(from)+' 결과 선택'}>
+          <small>{source(from)}</small>
+          {suggestions.map(r=><button type="button" key={r.key} onClick={()=>add(r)} title={r.key} aria-label={r.key+' 결과에 추가'}>
+            <AppIcon name="plus" size={14}/><span>{r.key}</span>
+          </button>)}
+        </div>}
+        {outputs.length > 0 && <select className="pf-result-source" aria-label="출력 필드에서 결과 추가" value="" onChange={e => e.target.value && add(outputs[Number(e.target.value)])}>
           <option value="" disabled>출력 필드에서 추가</option>
           {outputs.map((r, i) => <option key={i} value={i}>{source(r.node)} · {r.key}</option>)}
         </select>}
+        </>}
       summary={r => [source(r.node), r.key].filter(Boolean).join(' · ')}
       edit={(r, patch, focusName) => <>
         <label>표시 이름<input autoFocus={focusName} value={r.label} placeholder="승인 번호" onChange={e => patch({ label: e.target.value })}/></label>
@@ -166,7 +189,7 @@ export function PageFields({ screen, steps, inputKeys, onChange, section }: {
           {steps.map(n => <option key={n.id} value={n.id}>{source(n.id)}</option>)}
         </select></label>
         <label className="pf-path">출력 경로<input list={id} value={r.key} placeholder="data.approvalId" onChange={e => patch({ key: e.target.value })}/></label>
-        <datalist id={id}>{publicKeys(nodes.get(r.node)).map(key => <option key={key} value={key}/>)}</datalist>
+        <datalist id={id}>{publicResultKeys(nodes.get(r.node)).map(key => <option key={key} value={key}/>)}</datalist>
       </>}/>}
   </div>
 }

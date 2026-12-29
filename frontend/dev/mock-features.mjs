@@ -1,3 +1,4 @@
+import { mockFolderDelivery } from './mock-folders.mjs'
 import { randomUUID } from 'node:crypto'
 import { mockCapabilities, validateProtocol, protocolPreview, mockPlanPreview, mockTcpSendResult } from './mock-protocol-plans.mjs'
 
@@ -14,6 +15,10 @@ export function createMockFeatures(state) {
   const find = (list, id, workspaceId) => scoped(list, workspaceId).find(i => i.id === id) ?? fail(404, 'Mock 데이터가 없습니다.')
   const availableEnvironments = source => source === origin ? environments : source === 'server' ? central?.environments ?? [] : central?.localEnvironments ?? []
   const environmentIssue = (name, source) => name && !availableEnvironments(source).some(e => e.name === name) ? `선택한 ${source === 'local' ? '내 PC' : '서버'} 환경이 없습니다: ${name}` : null
+  const usedBy = mock => flows.filter(f => !f.archived && f.graph?.nodes?.some(node =>
+    ['http','tcp'].includes(node.type) && node.reqMode !== 'client' && node.agentMock === mock.slug &&
+    (node.executionAgent ?? origin) === origin && (node.agentWorkspaceId ?? f.workspaceId) === mock.workspaceId
+  )).map(({id,name,workspaceId}) => ({id,name,workspaceId}))
   const summary = p => ({ ...p, dirty: !!p.live && p.source !== p.liveSource, meta: { ...meta, id: p.pluginId, label: p.name } })
   if (origin === 'server') {
     plugins.push({ id: 'demo-plugin', workspaceId: 'public', name: 'Mock 변환', pluginId: 'mock-transform', kind: 'transform', status: 'APPROVED', source: "({ id: 'mock-transform', label: 'Mock 변환', inputs: [{key:'input'}], outputs: [{key:'result'}], apply(inputs) { return {result: inputs.input} } })", liveSource: '', sampleJson: '{"input":"샘플"}', live: true, dirty: false, usages: 0, createdBy: 'mock-dev', submittedBy: 'mock-dev', submittedAt: now(), updatedAt: now(), reviewNote: null, reviewedBy: 'mock-dev', reviewedAt: now(), meta })
@@ -25,6 +30,14 @@ export function createMockFeatures(state) {
   function advance(execution, resume) {
     const run = running.get(execution.id)
     if (!run || !['RUNNING', 'WAITING'].includes(execution.status)) return execution
+    if (execution.waitDeadline && Date.now() >= Date.parse(execution.waitDeadline)) {
+      execution.status = 'FAILED'
+      execution.error = execution.pendingInput ? '입력 시간이 지났습니다.' : 'Mock 콜백 대기 시간 초과'
+      execution.finishedAt = now()
+      clearPending(execution)
+      running.delete(execution.id)
+      return execution
+    }
     if (resume) {
       if (resume.nodeId && resume.nodeId !== run.nodes[run.index]?.id) fail(409, '대기 중인 노드가 아닙니다.')
       if (resume.aborted || resume.error) { execution.status = resume.aborted ? 'CANCELLED' : 'FAILED'; execution.error = resume.error ?? 'Mock 실행 중단'; execution.finishedAt = now(); execution.nodes.push({ ...result(run.nodes[run.index], run.index), status: resume.aborted ? 'SKIPPED' : 'FAILED', ok: false }); clearPending(execution); return execution }
@@ -32,22 +45,26 @@ export function createMockFeatures(state) {
       run.index++; clearPending(execution); execution.status = 'RUNNING'
     } else if (execution.status === 'WAITING') {
       if (execution.pendingAgent && scenario.execution !== 'agent-unknown') { execution.nodes.push(result(run.nodes[run.index], run.index)); run.index++; clearPending(execution); execution.status = 'RUNNING' }
-      else if (execution.pendingWait && Date.now() >= run.deadline) { execution.status = 'FAILED'; execution.error = 'Mock 콜백 대기 시간 초과'; execution.finishedAt = now(); clearPending(execution); return execution }
       else return execution
     }
     const node = run.nodes[run.index]
     if (!node) { execution.status = 'SUCCEEDED'; execution.finishedAt = now(); return execution }
     if (scenario.execution === 'failure' && !['start', 'end'].includes(node.type)) { execution.nodes.push({ ...result(node, run.index), status: 'FAILED', ok: false, httpStatus: 500 }); execution.status = 'FAILED'; execution.error = '시나리오에서 지정한 Mock 실행 실패'; execution.finishedAt = now(); return execution }
     if (node.type === 'input') execution.pendingInput = { nodeId: node.id, nodeName: node.name, message: node.waitMsg ?? 'Mock 입력 테스트', fields: node.waitFields ?? [{ key: 'value', label: '값' }] }
-    else if (node.type === 'wait') { execution.pendingWait = { nodeId: node.id, nodeName: node.name, timeoutSec: node.waitTimeoutSec ?? 120, receiveUrl: `http://127.0.0.1:5174/relay/${origin}/${execution.id}/cb/${node.id}` }; run.deadline = Date.now() + execution.pendingWait.timeoutSec * 1000 }
+    else if (node.type === 'wait') { execution.pendingWait = { nodeId: node.id, nodeName: node.name, timeoutSec: node.waitTimeoutSec ?? 120, receiveUrl: `http://127.0.0.1:5174/relay/${origin}/${execution.id}/cb/${node.id}` } }
     else if (node.type === 'form') execution.pendingForm = { nodeId: node.id, nodeName: node.name, action: 'http://127.0.0.1:5174/__mock/form', method: node.formMethod ?? 'POST', fields: [] }
     else if (node.type === 'http' && node.reqMode === 'client') execution.pendingClient = { nodeId: node.id, nodeName: node.name, method: node.method ?? 'GET', url: 'http://127.0.0.1:5174/__mock/client-response', headers: {}, body: null, respType: node.respType ?? 'json' }
     else if (['http', 'tcp'].includes(node.type)) execution.pendingAgent = { taskId: randomUUID(), nodeId: node.id, nodeName: node.name, agent: node.executionAgent ?? origin, status: scenario.execution === 'agent-unknown' ? 'UNKNOWN' : 'RUNNING', deviceId: 'mock-device' }
     else { execution.nodes.push(result(node, run.index, node.type === 'set' ? Object.fromEntries((node.vars ?? []).map(v => [v.key, v.value])) : {})); run.index++; return execution }
+    if (execution.pendingInput || execution.pendingWait) {
+      const fallback = execution.pendingInput ? 300 : 120
+      const sec = Math.max(1, Math.min(86_400, Number(node.waitTimeoutSec) || fallback))
+      execution.waitDeadline = new Date(Date.now()+sec*1000).toISOString()
+    }
     execution.status = 'WAITING'
     return execution
   }
-  function clearPending(e) { for (const key of ['pendingInput', 'pendingWait', 'pendingForm', 'pendingClient', 'pendingAgent']) e[key] = null }
+  function clearPending(e) { for (const key of ['waitDeadline', 'pendingInput', 'pendingWait', 'pendingForm', 'pendingClient', 'pendingAgent']) e[key] = null }
   function start(flow, body = {}) {
     const graph = body.versionNo ? versions.get(flow.id)?.find(v => v.versionNo === body.versionNo)?.value : flow.graph
     if (!graph) fail(404, '실행할 버전이 없습니다.')
@@ -103,6 +120,15 @@ export function createMockFeatures(state) {
     }
     if ((path === '/protocols/preview' || path === '/agent/tcp-preview' || path === '/agent/tcp-preview/resources' || resource === 'flows' && action === 'nodes' && path.endsWith('/tcp-preview')) && method === 'POST') { const node = body.node ?? body; return preview(body.spec ?? protocols.find(p => p.id === node.protocolId)?.spec, body.key ?? node.tcpMessage, body.values ?? node.tcpValues) }
     if (resource === 'flows' && action === 'runs' && method === 'POST') return start(find(flows, id, workspaceId), body)
+    if (path === '/executions/latest' && method === 'GET') {
+      // 새 실행은 앞에 추가된다. 목록 조회로 대기 중인 실행을 진행시키지 않는다.
+      const visible = new Set(scoped(flows, workspaceId).map(flow => flow.id))
+      const latest = []
+      for (const { id, flowId, status, startedAt } of scoped(executions, workspaceId)) {
+        if (visible.delete(flowId)) latest.push({ id, flowId, status, startedAt })
+      }
+      return latest
+    }
     if (resource === 'executions' && id) {
       const e = find(executions, id, workspaceId)
       if (!action && method === 'GET') return advance(e)
@@ -119,7 +145,10 @@ export function createMockFeatures(state) {
       if (method === 'DELETE') { triggers.splice(index, 1); return {} }
     }
     if (resource === 'webhooks' && method === 'POST') { const trigger = triggers.find(t => t.webhookToken === id && t.enabled); if (!trigger) fail(404, '웹훅이 없습니다.'); return start(flows.find(f => f.id === trigger.flowId)) }
-    if (resource === 'mock-servers' && id === 'fleet' && method === 'GET') return { workspaces: workspaces.map(w => ({ ...w, mine: true })), servers: mocks.map(m => ({ ...mockSummary(m), readable: true, myRole: 'OWNER', listening: m.enabled, usedBy: [] })), ports: mocks.filter(m => m.enabled).map(m => ({ port: m.spec.tcp?.port ?? 5174, kind: m.kind === 'TCP' ? 'TCP' : 'HTTP', state: 'LISTENING', mockId: m.id, workspaceId: m.workspaceId, readable: true, count: 1 })), httpPort: 5174, contextPath: '', generatedAt: now() }
+    if (resource === 'mock-servers' && id === 'usages' && method === 'GET') {
+      return Object.fromEntries(scoped(mocks,workspaceId).map(mock=>[mock.id,usedBy(mock)]).filter(([,refs])=>refs.length))
+    }
+    if (resource === 'mock-servers' && id === 'fleet' && method === 'GET') return { workspaces: workspaces.map(w => ({ ...w, mine: true })), servers: mocks.map(m => ({ ...mockSummary(m), readable: true, myRole: 'OWNER', listening: m.enabled, usedBy: usedBy(m) })), ports: mocks.filter(m => m.enabled).map(m => ({ port: m.spec.tcp?.port ?? 5174, kind: m.kind === 'TCP' ? 'TCP' : 'HTTP', state: 'LISTENING', mockId: m.id, workspaceId: m.workspaceId, readable: true, count: 1 })), httpPort: 5174, contextPath: '', generatedAt: now() }
     if (resource === 'mock-servers' && id && !['fleet', 'usages', 'slug-check'].includes(id)) {
       const item = find(mocks, id, workspaceId)
       if (action === 'tcp-sessions') {
@@ -192,6 +221,7 @@ export function createMockFeatures(state) {
     }
     if (resource === 'workspaces' && id) {
       const workspace = workspaces.find(w => w.id === id); if (!workspace) fail(404, '공간이 없습니다.')
+      if (action === 'folder-delivery') return mockFolderDelivery({...state,triggers}, id, method, no, path.split('/').filter(Boolean)[4], body)
       if (method === 'GET' && action === 'export') return { kind: 'flowlink-workspace', version: 1, name: workspace.name, folders: scoped(folders, id).map(f => ({ ref: f.id, name: f.name, parentRef: f.parentId })), flows: scoped(flows, id).map(f => ({ name: f.name, description: f.description, folderRef: f.folderId, graph: f.graph })), mocks: scoped(mocks, id) }
       if (method === 'POST' && action === 'import') {
         if (![body.flows, body.folders, body.mocks].every(Array.isArray)) fail(400, 'folders, flows, mocks 배열이 필요합니다.')

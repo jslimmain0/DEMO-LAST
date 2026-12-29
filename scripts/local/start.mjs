@@ -3,12 +3,13 @@ import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
+import { createInterface } from 'node:readline'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
 import { build, jar, javaCache, javaTool, portableJar, root, win } from './build.mjs'
-import { desktop, localRequest, openUrl, readSession, seed, server } from './demo.mjs'
+import { desktop, localRequest, openUrl, paymentFolderCommand, readSession, seed, server } from './demo.mjs'
 
 const args = new Set(process.argv.slice(2))
 const noOpen = args.has('--no-open')
@@ -157,12 +158,15 @@ async function start() {
   console.log('FlowLink 준비 완료 · 모의 결제 전용 · 데이터 ' + data)
   if (!noOpen) await browse(api)
   if (process.stdin.isTTY) {
-    console.log('Enter로 제작실 열기 · L 입력으로 일회용 주소 표시 · Ctrl+C로 종료')
-    process.stdin.setEncoding('utf8')
-    process.stdin.on('data', async line => {
+    console.log('Enter로 제작실 열기 · M + Enter로 결제 앱 연동 폴더 추가 · L + Enter로 일회용 주소 표시 · Ctrl+C로 종료')
+    const addFolder = paymentFolderCommand(api)
+    const input = createInterface({ input: process.stdin, terminal: false, crlfDelay: Infinity })
+    input.on('line', async line => {
+      const command = line.trim().toLowerCase()
       try {
-        if (line.trim().toLowerCase() === 'l') console.log('30초 동안 한 번만 사용할 수 있습니다.\n' + await openUrl(api))
-        else if (!line.trim()) await browse(api)
+        if (command === 'm') console.log(await addFolder())
+        else if (command === 'l') console.log('30초 동안 한 번만 사용할 수 있습니다.\n' + await openUrl(api))
+        else if (!command) await browse(api)
       } catch { console.error('제작실을 열지 못했습니다. PC 앱 상태를 확인하세요.') }
     })
   }

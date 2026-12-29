@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.PutMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
+import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.ResponseStatus
 import org.springframework.web.bind.annotation.RestController
 import java.util.UUID
@@ -22,7 +23,7 @@ import java.util.UUID
 class FolderController(private val service: FolderService) {
 
     @GetMapping
-    fun list(@org.springframework.web.bind.annotation.RequestParam(required = false) workspaceId: String?): List<FolderSummary> =
+    fun list(@RequestParam(required = false) workspaceId: String?): List<FolderSummary> =
         service.list(workspaceId)
 
     @PostMapping
@@ -41,8 +42,14 @@ class FolderController(private val service: FolderService) {
     data class PickLocation(val folderId: UUID?)
     @PutMapping("/mock-servers/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    fun assignMock(@PathVariable id: UUID, @org.springframework.web.bind.annotation.RequestParam workspaceId: String, @RequestBody req: PickLocation) =
+    fun assignMock(@PathVariable id: UUID, @RequestParam workspaceId: String, @RequestBody req: PickLocation) =
         service.assignMock(id, workspaceId, req.folderId)
+
+    data class MockSelection(val ids: List<UUID>, val folderId: UUID?)
+    @PutMapping("/mock-servers")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    fun assignMocks(@RequestParam workspaceId: String, @RequestBody req: MockSelection) =
+        service.assignMocks(req.ids, workspaceId, req.folderId)
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

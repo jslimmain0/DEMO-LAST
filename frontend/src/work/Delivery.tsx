@@ -2,65 +2,37 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import type { FolderSummary, MockFleetServer } from '../api/types'
+import type { FolderSummary } from '../api/types'
 import { useWorkspace, type WorkspaceRef } from '../app/WorkspaceContext'
 import { Modal } from '../components/Modal'
 import { SettingsDialog } from '../components/SettingsDialog'
 import { AppIcon } from '../components/AppIcon'
 import { apiErrorMessage } from '../lib/apiError'
-import { mockLocation } from '../lib/mockCatalog'
-import { at, foldersById, spaceName } from './model'
+import { at, spaceName } from './model'
+import { downloadFolder } from './folderFile'
+import { useTargetFolders } from './targetFolders'
 
 const keyOf = (w: WorkspaceRef) => w.origin + ':' + w.id
-function useTargetFolders(origin:'local'|'server', id?:string) {
-  const {agentApi,remoteKey} = useWorkspace()
-  return useQuery({
-    queryKey:['folders','delivery',origin,id,origin==='server'?remoteKey:'pc'],
-    queryFn:()=>agentApi(origin,id).foldersApi.list(), select:foldersById, enabled:!!id, staleTime:30000, retry:false,
-  })
-}
+type DeliveryProps = {folder:FolderSummary; source?:WorkspaceRef; onRemoved?:()=>void}
 
-export function MockFolderPicker({server}:{server:MockFleetServer}) {
-  const {agentApi}=useWorkspace()
-  const qc=useQueryClient()
-  const location=mockLocation(server.workspaceId)
-  const folders=useTargetFolders(location.origin,location.id)
-  const [busy,setBusy]=useState(false)
-  const [error,setError]=useState('')
-  const save=async (folderId:string)=>{
-    setBusy(true)
-    setError('')
-    try {
-      await agentApi(location.origin,location.id).foldersApi.assignMock(mockLocation(server.id).id,folderId || null)
-      await qc.invalidateQueries({queryKey:['mock-fleet']})
-    } catch(e) {setError(apiErrorMessage(e))}
-    finally {setBusy(false)}
-  }
-  return <span className="wk-mock-folder" onClick={e=>e.stopPropagation()}>
-    <AppIcon name="folder" size={13}/>
-    <select aria-label={server.name+' 폴더'} disabled={busy||!folders.data}
-      value={server.folderId||''} onChange={e=>void save(e.target.value)}>
-      <option value="">{folders.isError?'폴더 조회 실패':'미분류'}</option>
-      {Array.from(folders.data??[],([id,f])=><option key={id} value={id}>{f.label}</option>)}
-    </select>
-    {!!error && <span role="alert">{error}</span>}
-  </span>
-}
-
-export function DeliveryButton({folder}:{folder:FolderSummary}) {
-  const {current,remoteKey}=useWorkspace()
+export function DeliveryButton({folder,source,onRemoved}:DeliveryProps) {
+  const {current:activeSpace,remoteKey}=useWorkspace()
+  const current=source ?? activeSpace
   const [open,setOpen]=useState(false)
   const label=current.origin==='local'?'서버로 보내기':'복사·이동'
   return <>
     <button type="button" className="wk-deliver" aria-label={folder.name+' '+label} onClick={()=>setOpen(true)}>
       <AppIcon name={current.origin==='local'?'upload':'folder'} size={14}/>{label}
     </button>
-    {open && createPortal(<Delivery key={remoteKey} folder={folder} onClose={()=>setOpen(false)}/>,document.body)}
+    {open && createPortal(<Delivery key={remoteKey+keyOf(current)+folder.id} folder={folder} source={source} onRemoved={onRemoved} onClose={()=>setOpen(false)}/>,document.body)}
   </>
 }
 
-function Delivery({folder,onClose}:{folder:FolderSummary;onClose:()=>void}) {
-  const {current,workspaces,remoteLoading,agentApi,connected,api}=useWorkspace()
+function Delivery({folder,onClose,source,onRemoved}:DeliveryProps & {onClose:()=>void}) {
+  const {current:activeSpace,workspaces,remoteLoading,agentApi,connected}=useWorkspace()
+  const current=source ?? activeSpace
+  const api=agentApi(current.origin,current.id)
+  const folderUrl=(id:string,dest:WorkspaceRef)=>at(source ? '/mocks?mockFolder='+encodeURIComponent(keyOf(dest)+':'+id) : '/flows?folder='+id,dest)
   const qc=useQueryClient()
   const options=workspaces.filter(w=>w.myRole!=='VIEWER' && (current.origin==='server'||w.origin==='server'))
   const [key,setKey]=useState('')
@@ -72,18 +44,27 @@ function Delivery({folder,onClose}:{folder:FolderSummary;onClose:()=>void}) {
   const [settings,setSettings]=useState(false)
   const [busy,setBusy]=useState('')
   const [error,setError]=useState('')
-  const [result,setResult]=useState<{to:string;message:string;notes:string[]}>()
+  const [result,setResult]=useState<{to:string;message:string;notes:string[];removed?:boolean}>()
   const locked=useRef(false)
   const active=useRef(true)
   useEffect(()=>{active.current=true;return ()=>{active.current=false}},[])
-  const pack=useQuery({queryKey:['delivery',current.id,folder.id],queryFn:()=>api.workspacesApi.pack(folder.id),
-    staleTime:Infinity, gcTime:0, retry:false})
+  const pack=useQuery({queryKey:['delivery',keyOf(current),folder.id],queryFn:()=>api.workspacesApi.pack(folder.id),
+    staleTime:Infinity, gcTime:0, retry:false, enabled:!result && !busy && !error})
   const data=pack.data?.data
   const folders=useTargetFolders(target?.origin??'server',target?.id)
   const selectedSameParent=same && move && (folder.parentId||'')===parent
   const finish=()=> {
-    for(const k of ['folders','flows','mock-fleet','delivery']) void qc.invalidateQueries({queryKey:[k]})
+    if (result || error) {
+      // 닫는 중인 전송 창이 이미 이동한 원본 폴더를 다시 요청하지 않게 한다.
+      void qc.invalidateQueries({queryKey:['delivery'],refetchType:'none'})
+      for(const k of ['folders','flows','mock-fleet']) void qc.invalidateQueries({queryKey:[k]})
+    }
     onClose()
+  }
+  const dismiss=()=>{
+    if (locked.current) return
+    if (result?.removed) onRemoved?.()
+    finish()
   }
   const transfer=async()=>{
     if (locked.current || !target || !pack.data || !data || (move && !same && !approved)) return
@@ -95,7 +76,7 @@ function Delivery({folder,onClose}:{folder:FolderSummary;onClose:()=>void}) {
       if (same && move) {
         setBusy('이동 중…')
         await dest.foldersApi.move(folder.id,parent||null)
-        setResult({to:at('/flows?folder='+folder.id,target),message:'폴더를 이동했습니다.',notes:[]})
+        setResult({to:folderUrl(folder.id,target),message:'폴더를 이동했습니다.',notes:[]})
         return
       }
       setBusy('복사 중…')
@@ -108,32 +89,38 @@ function Delivery({folder,onClose}:{folder:FolderSummary;onClose:()=>void}) {
       })) throw new Error('저장된 항목 수가 다릅니다.')
       const notes=receipt.warnings.slice()
       let message='복사를 완료했습니다.'
+      let removed=false
       if (move && active.current && !notes.length) {
         setBusy('원본 정리 중…')
         cleaning=true
         try {
           const removal=await api.workspacesApi.finish(folder.id,pack.data.revision)
           if(!removal.removed) throw new Error('원본 정리를 확인하지 못했습니다.')
+          removed=true
           message='이동을 완료했습니다.'
         } catch(e) {
           notes.push(apiErrorMessage(e), '원본 폴더의 상태를 확인하세요.')
         }
       } else if (move) notes.unshift('연결 확인이 필요해 원본을 유지했습니다.')
-      setResult({to:at('/flows?folder='+receipt.id,target),message,notes})
+      setResult({to:folderUrl(receipt.id,target),message,notes,removed})
     } catch(e) {
       setError(apiErrorMessage(e)+' '+(cleaning || same && move?'원본과 대상을 확인하세요.':'원본을 유지했습니다. 다시 보내기 전에 대상 폴더를 확인하세요.'))
     } finally {setBusy('');locked.current=false}
   }
   if(settings) return <SettingsDialog initialTab="connection" onClose={onClose}/>
-  return <Modal ariaLabel="폴더 전송" onClose={()=>{if(!locked.current)finish()}} card={{padding:26,overflowY:'auto'}}>
+  return <Modal ariaLabel="폴더 전송" onClose={dismiss} card={{padding:26,overflowY:'auto'}}>
     <div className="wk-delivery">
       <h2 className="wk-sub">{result?result.message:folder.name}</h2>
       {data && <p>{spaceName(current)} · 폴더 {data.folders.length}개 · 워크플로 {data.flows.length}개 · Mock {data.mocks.length}개</p>}
+      {data && !result && <div className="wk-export-folder">
+        <button type="button" className="wk-btn" disabled={!!busy} onClick={()=>downloadFolder(data)}>JSON 저장</button>
+        <small>직접 입력한 값도 파일에 포함됩니다.</small>
+      </div>}
       {result ? <>
         {result.notes.map(n=><div key={n} role="status">{n}</div>)}
         <div className="wk-actions">
-          <button className="wk-btn" onClick={finish}>닫기</button>
-          <Link className="wk-btn primary" to={result.to} onClick={finish}>대상 폴더 열기</Link>
+          <button className="wk-btn" onClick={dismiss}>닫기</button>
+          <Link className="wk-btn primary" to={result.to} replace={!!source && result.removed} onClick={finish}>대상 폴더 열기</Link>
         </div>
       </> : !target ? <>
         <div>{remoteLoading?'워크스페이스 확인 중…':!connected?'서버 연결이 필요합니다.':'쓸 수 있는 워크스페이스가 없습니다.'}</div>

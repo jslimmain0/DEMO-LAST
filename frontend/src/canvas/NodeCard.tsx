@@ -1,8 +1,11 @@
+import { StepButtons, StepHandle } from './StepButtons'
+import { ConditionCaption } from './ConditionCaption'
+import { stopPortSelection, useStepActions } from './stepActions'
 import { useContext } from 'react'
 import { InputPageContext } from './inputPageContext'
 import { NodeAgentBadge, useNodeResources } from '../components/AgentSettings'
 import { useQuery } from '@tanstack/react-query'
-import { Handle, Position } from '@xyflow/react'
+import { Position } from '@xyflow/react'
 import type { NodeProps } from '@xyflow/react'
 
 import type { HttpMethod } from '../api/types'
@@ -20,6 +23,7 @@ export function NodeCard({ data, selected }: NodeProps) {
   const resources = useNodeResources(n)
   const { protocolsApi } = resources.api
   const collapsed = !!n.collapsed
+  const steps = useStepActions()
   const toggleCollapse = useEditorStore((s) => s.toggleNodeCollapse)
   const waitingId = useEditorStore((s) => s.waitingNodeId)
   const runState = useEditorStore((s) => s.runView?.nodeStates[n.id])
@@ -36,7 +40,8 @@ export function NodeCard({ data, selected }: NodeProps) {
   const isEnd = n.type === 'end'
   const isHttp = n.type === 'http'
   const isTcp = n.type === 'tcp'
-  const configuredAddress = n.agentMock ? `Mock · ${n.agentMock}` : n.baseUrlBound ? '상위 노드에서 받은 주소' : `${n.baseUrl ?? ''}${n.path || '/'}`
+  const mockSlug = n.reqMode === 'client' && isHttp ? undefined : n.agentMock
+  const configuredAddress = mockSlug ? 'Mock · ' + mockSlug + (n.path || '/') : n.baseUrlBound ? '상위 노드에서 받은 주소' : `${n.baseUrl ?? ''}${n.path ?? ''}` || '요청 URL 또는 Mock 선택'
   const requestAddress = configuredAddress.split(/[?#]/)[0].replace(/(https?:\/\/)[^{}/]*@/, '$1')
   // 프로토콜 이름을 보여주려면 목록이 필요 — TCP 노드일 때만 조회(Editor 가 QueryClientProvider 로 감싸고 있다)
   const protos = useQuery({ queryKey: [...resources.key, 'protocols'], queryFn: protocolsApi.list, staleTime: 30_000, enabled: isTcp && resources.available })
@@ -57,7 +62,7 @@ export function NodeCard({ data, selected }: NodeProps) {
               ? 'var(--fl-put)'
               : 'var(--fl-border)'
 
-  const collapseButton = <button
+  const collapseButton = steps.enabled && <button
     className="nodrag"
     onClick={(e) => { e.stopPropagation(); toggleCollapse(n.id) }}
     title={collapsed ? '펴기' : '접기'}
@@ -65,18 +70,19 @@ export function NodeCard({ data, selected }: NodeProps) {
     style={{ flexShrink: 0, width: 18, height: 18, padding: 0, border: 'none', background: 'transparent', color: 'var(--fl-text-muted)', cursor: 'pointer' }}
   ><AppIcon name={collapsed ? 'chevronRight' : 'chevronDown'} size={12} /></button>
 
-  if (isStart || isEnd) return <div className="fl-editor-terminal" style={{ width: TERMINAL_W, position: 'relative', opacity: runState === 'skipped' ? .55 : 1 }}>
+  if (isStart || isEnd) return <div className="fl-editor-terminal" onClick={stopPortSelection} style={{ width: TERMINAL_W, position: 'relative', opacity: runState === 'skipped' ? .55 : 1 }}>
     <div className={`fl-terminal-orb${selected ? ' fl-editor-node--selected' : ''}${running ? ' fl-node-running' : ''}`}
       title={showUnreachable ? '미연결 — 실행 시 건너뜁니다' : n.name ?? typeLabel(n.type)}
       style={{ color: isStart ? 'var(--fl-ok)' : 'var(--fl-text-soft)', borderStyle: showUnreachable ? 'dashed' : 'solid', borderColor: selected || runState || waiting || showUnreachable ? borderColor : isStart ? 'var(--fl-ok)' : 'var(--fl-control-border)' }}>
-      {!isStart && <Handle type="target" position={vertical ? Position.Top : Position.Left} className="fl-handle" />}
+      {!isStart && <StepHandle type="target" position={vertical ? Position.Top : Position.Left} />}
       <AppIcon name={isStart ? 'play' : 'stop'} size={24} />
       <span className="fl-terminal-status"><RunBadge state={waiting ? 'waiting' : runState} waitingLabel={waitingLabel} /></span>
-      {!isEnd && !vertical && <Handle type="source" id="out" position={Position.Right} className="fl-handle" />}
+      {!isEnd && !vertical && <StepHandle type="source" id="out" position={Position.Right} />}
     </div>
-    <div className="fl-terminal-label"><span title={n.name ?? typeLabel(n.type)}>{n.name ?? typeLabel(n.type)}</span>{collapseButton}</div>
-    {!collapsed && showUnreachable && <div style={{ color: 'var(--fl-put)', fontSize: 10, textAlign: 'center' }}>⚠ 미연결</div>}
-    {!isEnd && vertical && <Handle type="source" id="out" position={Position.Bottom} className="fl-handle" />}
+    <div className="fl-terminal-label"><span title={n.name ?? typeLabel(n.type)}>{n.name ?? typeLabel(n.type)}</span></div>
+    {showUnreachable && <div style={{ color: 'var(--fl-put)', fontSize: 10, textAlign: 'center' }}>⚠ 미연결</div>}
+    {isStart && <StepButtons node={n}/>}
+    {!isEnd && vertical && <StepHandle type="source" id="out" position={Position.Bottom} />}
   </div>
 
   const fieldNames = n.type === 'input' ? n.waitFields?.map(f => f.label?.trim() || f.key).filter(Boolean).join(' · ') : undefined
@@ -85,6 +91,7 @@ export function NodeCard({ data, selected }: NodeProps) {
 
   return (
     <div
+      onClick={stopPortSelection}
       className={`fl-editor-node${selected ? ' fl-editor-node--selected' : ''}${running ? ' fl-node-running' : ''}`}
       style={{
         width: NODE_W, // 고정 폭 — URL/이름이 길어도 늘어나지 않는다(말줄임). fitBounds NODE_W 와 일치
@@ -96,7 +103,7 @@ export function NodeCard({ data, selected }: NodeProps) {
         opacity: runState === 'skipped' ? 0.55 : 1,
       }}
     >
-      <Handle type="target" position={vertical ? Position.Top : Position.Left} className="fl-handle" />
+      <StepHandle type="target" position={vertical ? Position.Top : Position.Left} />
 
       <div className="fl-task-header">
         <NodeTypeIcon type={n.type} size={36} />
@@ -104,7 +111,8 @@ export function NodeCard({ data, selected }: NodeProps) {
           <div className="fl-task-title" title={n.name ?? typeLabel(n.type)}>
             {n.name ?? typeLabel(n.type)}
           </div>
-          {!collapsed && (
+          {!collapsed && (n.type === 'assert' && !waiting && !runState && !showUnreachable ?
+            <ConditionCaption expression={n.condition} fallback="검증 조건 없음"/> :
             <div className="fl-task-subtitle" title={subtitle} style={{ color: showUnreachable ? 'var(--fl-put)' : undefined, fontWeight: showUnreachable ? 600 : 400 }}>
               {subtitle}
             </div>
@@ -127,13 +135,14 @@ export function NodeCard({ data, selected }: NodeProps) {
         </>}
         {isTcp && <>
           <span style={{ color: 'var(--fl-text-soft)', fontWeight: 600 }}>TCP</span>
-          <span title={`${n.tcpHost ?? ''}:${n.tcpPort ?? ''}`} style={{ flexShrink: 0, maxWidth: 92, fontSize: 10, fontFamily: 'var(--fl-font-mono)', color: 'var(--fl-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {(n.tcpHost || '(host)') + (n.tcpPort ? ':' + n.tcpPort : '')}
+          <span title={mockSlug ? 'Mock · ' + mockSlug : (n.tcpHost ?? '') + ':' + (n.tcpPort ?? '')} style={{ flexShrink: 0, maxWidth: 92, fontSize: 10, fontFamily: 'var(--fl-font-mono)', color: 'var(--fl-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {mockSlug ? 'Mock · ' + mockSlug : (n.tcpHost || '(host)') + (n.tcpPort ? ':' + n.tcpPort : '')}
           </span>
         </>}
       </div>}
 
-      <Handle type="source" id="out" position={vertical ? Position.Bottom : Position.Right} className="fl-handle" />
+      <StepButtons node={n}/>
+      <StepHandle type="source" id="out" position={vertical ? Position.Bottom : Position.Right} />
     </div>
   )
 }

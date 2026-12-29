@@ -13,7 +13,7 @@ object MockDtos {
 
 
     /** 이 Mock 을 호출하는 워크플로(현재 그래프에 base URL 포함). */
-    data class FlowRef(val id: UUID, val name: String)
+    data class FlowRef(val id: UUID, val name: String, val workspaceId: String = "public")
 
     /**
      * 목록 카드용 요약 — 라우트/TCP 요약(spec 에서 서버가 1회 추출·캐시), 살아있음 지표(요청 기록 기반), 현재 버전.
@@ -92,7 +92,7 @@ object MockDtos {
         val basePath: String = "",
         val listener: ListenerView? = null,
         val folderId: UUID? = null,
-        val usedBy: List<FlowRef> = emptyList(),   // 이 Mock 의 base URL 을 현재 그래프에 가진(읽을 수 있는) 워크플로 — readable 일 때만
+        val usedBy: List<FlowRef> = emptyList(),   // 현재 그래프에서 이 Mock을 연결하거나 주소를 직접 사용한(읽을 수 있는) 워크플로 — readable 일 때만
     )
 
     /** 포트 한 줄 — HTTP 게이트웨이(앱 포트, 켜진 HTTP Mock 수) + TCP 리스너(mock 별). state=LISTENING | FAILED | OFF. */
@@ -156,7 +156,8 @@ object MockDtos {
         // 유형 — "HTTP"(경로·응답) | "TCP"(소켓 전문). 미지정/그 외는 HTTP. (@get:JvmName 금지 규칙 준수)
         val type: String? = null,
         /** 소속 워크스페이스 — 'public'/null=공용, UUID=팀/개인. */
-        val workspaceId: String? = null
+        val workspaceId: String? = null,
+        val folderId: UUID? = null,
     )
 
     data class UpdateMockServerRequest(

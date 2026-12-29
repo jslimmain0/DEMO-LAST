@@ -87,7 +87,7 @@ export function EnvSwitcher({ disabled = false, compact = false, onChoose }: Env
   const { active, envs } = current.store
   const none = !active && scope.current.origin === source.origin
   const missing = active && current.available && current.status === 'ready' && !Object.hasOwn(envs, active)
-  const selection = !current.available ? '서버 연결 필요' : missing ? `${current.label} 환경 다시 선택` : active ? `${current.label} 환경 · ${active}` : '환경 변수 선택'
+  const selection = !current.available ? '서버 연결 필요' : missing ? `${current.label} 환경 다시 선택` : active ? `${current.label} 환경 · ${active}` : `${current.label} · 공통 환경`
   const tokens = normalize(filter).split(/\s+/).filter(Boolean)
   const groups = visible ? (desktop ? [server, local] : [server]).map(group => {
     const heading = group.origin === 'local' ? '내 PC 환경' : '서버 공용 환경'
@@ -144,7 +144,7 @@ export function EnvSwitcher({ disabled = false, compact = false, onChoose }: Env
           source.setOrigin(workspace.origin)
           close()
         }}>
-        <span className="fl-env-menu__name">환경 없음</span>{none && <AppIcon name="check" size={16} />}
+        <span className="fl-env-menu__name">{scope.current.origin === 'local' ? '내 PC' : '서버'} · 공통 환경</span>{none && <AppIcon name="check" size={16} />}
       </button>}
       {groups.map(group => {
         if (tokens.length && group.available && group.status === 'ready' && !group.names.length) return null

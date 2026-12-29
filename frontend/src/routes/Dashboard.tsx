@@ -4,8 +4,9 @@ import type { CSSProperties, ReactNode } from 'react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { at } from '../work/model'
+import { at, foldersById, folderMockCounts } from '../work/model'
 import { DeliveryButton } from '../work/Delivery'
+import { continueInput, pausedInputKey, type PausedInput } from '../work/runSession'
 import { useLaunch } from '../work/Launch'
 import { ImportButton } from '../work/ImportButton'
 import { EnvSwitcher } from '../components/EnvSwitcher'
@@ -53,6 +54,10 @@ export function Dashboard() {
   const launch = useLaunch((flowId, executionId) => {
     const link = catalog.detail(flowId)
     navigate(link.to + '&execution=' + encodeURIComponent(executionId), { state: link.state })
+  }, (flowId, executionId) => {
+    const link = catalog.detail(flowId)
+    const next = executionId ? '&execution=' + encodeURIComponent(executionId) : ''
+    navigate(link.to + '&view=run' + next, { state: link.state })
   })
   const { canEdit: canEditGlobal } = usePermissions()
   const { desktop } = useAuth()
@@ -115,13 +120,13 @@ export function Dashboard() {
 
   // URL 의 folder 가 삭제된/없는 폴더면 홈으로 정리(브레드크럼·필터가 빈 화면이 되는 것 방지)
   useEffect(() => {
-    if (folders.data && isFolderId(sel) && !folders.data.some((f) => f.id === sel)) {
+    if (folders.data && !folders.isFetching && !folders.isError && isFolderId(sel) && !folders.data.some((f) => f.id === sel)) {
       const next = new URLSearchParams(params)
       next.delete('folder')
       catalog.update({ page: 1 }, next.toString())
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [folders.data, sel])
+  }, [folders.data, folders.isFetching, folders.isError, sel])
 
   const createFlow = useMutation({
     mutationFn: () => flowsApi.create({ name: '새 워크플로', folderId: isFolderId(sel) ? sel : null, workspaceId: wsId === 'public' ? null : wsId }),
@@ -144,7 +149,11 @@ export function Dashboard() {
   const moveFolder = useMutation({ mutationFn: (v: { id: string; parentId: string | null }) => foldersApi.move(v.id, v.parentId), onSuccess: invalidate, onError: error => toast(apiErrorMessage(error, '폴더를 이동하지 못했습니다. 접근 권한과 연결 상태를 확인하세요.'), 'error') })
   const createFolder = useMutation({ mutationFn: (v: { name: string; parentId: string | null }) => foldersApi.create(v.name, v.parentId, wsId), onSuccess: invalidate })
   const renameFolder = useMutation({ mutationFn: (v: { id: string; name: string }) => foldersApi.rename(v.id, v.name), onSuccess: invalidate })
-  const removeFolder = useMutation({ mutationFn: (id: string) => foldersApi.remove(id), onSuccess: invalidate })
+  const removeFolder = useMutation({ mutationFn: (id: string) => foldersApi.remove(id), onSuccess: () => {
+    invalidate()
+    void qc.invalidateQueries({ queryKey: ['mock-fleet'] })
+    void qc.invalidateQueries({ queryKey: ['delivery'] })
+  } })
   const renameFlow = useMutation({ mutationFn: (v: { id: string; name: string }) => flowsApi.updateMeta(v.id, { name: v.name }), onSuccess: invalidate })
   // 앱 다이얼로그(prompt/confirm 대체)
   const [ask, setAsk] = useState<AskSpec | null>(null)
@@ -235,21 +244,10 @@ export function Dashboard() {
     walk(null, 0)
     return out
   }, [folderList])
-  const folderLabels = useMemo(() => {
-    const byId = new Map(folderList.map(folder => [folder.id, folder]))
-    return new Map(folderList.map(folder => {
-      const names: string[] = []
-      const seen = new Set<string>()
-      let current: FolderSummary | undefined = folder
-      while (current && !seen.has(current.id)) {
-        seen.add(current.id)
-        names.unshift(current.name)
-        current = current.parentId ? byId.get(current.parentId) : undefined
-      }
-      return [folder.id, names.join(' / ')]
-    }))
-  }, [folderList])
-  const flowFolderLabel = (flow: FlowSummary) => flow.folderId ? folderLabels.get(flow.folderId) ?? '폴더 정보 없음' : '홈 · 미분류'
+  const folderPaths = useMemo(() => foldersById(folderList), [folderList])
+  const mockCounts = useMemo(() => folderMockCounts(folderList, folderPaths), [folderList, folderPaths])
+  const mockFolderHref = (id: string) => at('/mocks?mockFolder=' + encodeURIComponent(scope.current.origin + ':' + scope.current.id + ':' + id), scope.current)
+  const flowFolderLabel = (flow: FlowSummary) => flow.folderId ? folderPaths.get(flow.folderId)?.label ?? '폴더 정보 없음' : '홈 · 미분류'
 
   const createWs = useMutation({
     mutationFn: (name: string) => scope.agentApi('server').workspacesApi.create(name),
@@ -321,8 +319,8 @@ export function Dashboard() {
   }
   const deleteFolder = (f: FolderSummary) => {
     setAsk({
-      title: '폴더 삭제', danger: true, confirmLabel: '삭제',
-      message: `'${f.name}' 폴더를 삭제할까요? 안의 워크플로와 하위 폴더는 상위로 옮겨집니다.`,
+      title: '폴더 삭제', danger: true, confirmLabel: '폴더만 삭제',
+      message: `'${f.name}' 폴더를 삭제할까요? 워크플로와 Mock, 하위 폴더는 한 단계 위로 옮겨집니다.`,
       onConfirm: () => { if (sel === f.id) setSel(f.parentId ?? 'all'); removeFolder.mutate(f.id) },
     })
   }
@@ -409,7 +407,7 @@ export function Dashboard() {
           onClick={() => setSel(f.id)}
           glyph={<AppIcon name="folder" size={15} />}
           indent={depth}
-          title={folderLabels.get(f.id)}
+          title={folderPaths.get(f.id)?.label}
           drop={dropTo(f.id)}
         />
         {depth < 30 && renderFolderTree(f.id, depth + 1)}
@@ -472,6 +470,8 @@ export function Dashboard() {
                 <h2 style={{ fontFamily: 'var(--fl-font-head)', fontSize: 14, fontWeight: 600, letterSpacing: '-.01em', margin: 0 }}>{scopeName}</h2>
               )}
               <span style={{ fontSize: 'var(--fl-fs-xs)', color: 'var(--fl-text-muted)', fontVariantNumeric: 'tabular-nums' }}>{visible.length}</span>
+              {isFolderId(sel) && <Link className="fl-folder-mocks" to={mockFolderHref(sel)}
+                title="이 폴더의 Mock 보기"><AppIcon name="server" size={14}/>Mock 보기</Link>}
             </div>
             <div className="fl-flow-toolbar-actions" style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <div style={seg} role="group" aria-label="정렬">
@@ -542,6 +542,8 @@ export function Dashboard() {
                     key={f.id}
                     folder={f}
                     subCount={childFolders(f.id).length}
+                    mockCount={mockCounts.get(f.id) ?? 0}
+                    mockHref={mockFolderHref(f.id)}
                     onOpen={() => setSel(f.id)}
                     drop={dropTo(f.id)}
                     onDragStartSelf={() => startFolderDrag(f.id)}
@@ -668,7 +670,10 @@ function FlowCard({ launch, flow, detailLink, lastRun, runState, folderOptions, 
   readOnly?: boolean
 }) {
   const navigate = useNavigate()
-  const {current}=useWorkspace()
+  const {current,remoteKey}=useWorkspace()
+  const paused = useQueryClient().getQueryData<PausedInput>(pausedInputKey(remoteKey, flow.id))
+  const resume = continueInput(paused, lastRun)
+  const runLabel = resume ? '입력 계속' : '실행'
   const [menu, setMenu] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const firstActionRef = useRef<HTMLButtonElement>(null)
@@ -740,8 +745,9 @@ function FlowCard({ launch, flow, detailLink, lastRun, runState, folderOptions, 
         <div className="fl-flow-version" title={`v${flow.currentVersion} · 마지막 저장 ${new Date(flow.updatedAt).toLocaleString('ko-KR')}`}><time dateTime={flow.updatedAt}>{relTime(flow.updatedAt)} 저장</time></div>
         <div className="fl-flow-card-actions">
           {!selectMode && !readOnly && <button type="button" className="fl-flow-run"
-            aria-label={flow.name + ' 실행'} disabled={!!launch.pending} aria-busy={launch.pending === flow.id}
-            onClick={() => void launch.start(flow)}><AppIcon name="play" size={14}/>{launch.pending === flow.id ? '준비 중' : '실행'}</button>}
+            aria-label={flow.name + ' ' + runLabel} disabled={!!launch.pending} aria-busy={launch.pending === flow.id}
+            onClick={() => resume ? navigate(detailLink.to + '&view=run&execution=' + encodeURIComponent(resume), {state:detailLink.state}) : void launch.start(flow)}>
+            <AppIcon name={resume ? 'keyboard' : 'play'} size={14}/>{launch.pending === flow.id ? '준비 중' : runLabel}</button>}
           <button onClick={onTogglePin} aria-label={flow.name + ' 즐겨찾기 ' + (pinned ? '해제' : '추가')} aria-pressed={!!pinned} title={pinned ? '즐겨찾기 해제' : '즐겨찾기 추가'} className="fl-flow-favorite" style={iconBtn}><AppIcon name="star" size={15} style={{ fill: pinned ? 'currentColor' : 'none' }} /></button>
           {!selectMode && !readOnly && <button ref={triggerRef} onClick={() => setMenu(value => !value)} aria-label={flow.name + ' 작업 메뉴'} aria-haspopup="dialog" aria-expanded={menu} title="작업" style={iconBtn}><AppIcon name="moreVertical" size={17} /></button>}
         </div>
@@ -773,9 +779,11 @@ interface DropSpec {
 }
 
 /** 탐색기식 폴더 타일 — 클릭해 들어가고, 드래그로 넣기/재배치, 호버 시 이름변경/삭제. */
-function FolderTile({ folder, subCount, onOpen, drop, onDragStartSelf, onDragEndSelf, onRename, onDelete, readOnly }: {
+function FolderTile({ folder, subCount, mockCount, mockHref, onOpen, drop, onDragStartSelf, onDragEndSelf, onRename, onDelete, readOnly }: {
   folder: FolderSummary
   subCount: number
+  mockCount: number
+  mockHref: string
   onOpen: () => void
   drop: DropSpec
   onDragStartSelf: () => void
@@ -790,7 +798,7 @@ function FolderTile({ folder, subCount, onOpen, drop, onDragStartSelf, onDragEnd
       className="fl-folder-tile"
       draggable={!readOnly}
       onDragStart={(e) => {
-        if (readOnly || !(e.target instanceof Element) || e.target.closest('.fl-folder-actions, .wk-deliver')) { e.preventDefault(); return }
+        if (readOnly || !(e.target instanceof Element) || e.target.closest('.fl-folder-actions, .fl-folder-tools')) { e.preventDefault(); return }
         e.dataTransfer.effectAllowed = 'move'
         e.dataTransfer.setData('text/plain', folder.name)
         onDragStartSelf()
@@ -823,7 +831,17 @@ function FolderTile({ folder, subCount, onOpen, drop, onDragStartSelf, onDragEnd
           <button onClick={onDelete} aria-label={`${folder.name} 삭제`} title="삭제" style={miniBtn}><AppIcon name="close" size={14} /></button>
         </div>
       )}
-      {!readOnly && <DeliveryButton folder={folder}/>}
+      {(mockCount > 0 || !readOnly) && (
+        <div className="fl-folder-tools">
+          {mockCount > 0 && (
+            <Link to={mockHref} draggable={false} aria-label={folder.name + ' Mock ' + mockCount + '개 보기'}
+              title={subCount ? '하위 폴더까지 Mock 보기' : '이 폴더의 Mock 보기'}>
+              <AppIcon name="server" size={14}/>Mock {mockCount}
+            </Link>
+          )}
+          {!readOnly && <DeliveryButton folder={folder}/>}
+        </div>
+      )}
     </article>
   )
 }

@@ -29,12 +29,12 @@ export function messageFields(nodes: GraphNode[], edges: GraphEdge[], target: st
   })
 }
 
-export function previewMessage(message: string | undefined, fields: ReturnType<typeof messageFields>) {
+export function previewMessage(message: string | undefined, fields: ReturnType<typeof messageFields>, example?: (id: string, key: string) => string | undefined) {
   return message?.replace(tokenRegex(), (_, key, scope, sourceId) => {
     if (!sourceId || scope) return '…'
     const token = bindingToToken({ key, sourceId })
     const field = fields.find(f => f.token === token)
-    return field ? '〔' + field.name + '〕' : '…'
+    return field ? example?.(sourceId, key) ?? '〔' + field.name + '〕' : '…'
   })
 }
 

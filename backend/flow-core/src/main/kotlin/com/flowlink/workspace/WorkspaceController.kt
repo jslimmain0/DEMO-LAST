@@ -7,6 +7,7 @@ import com.flowlink.core.domain.AppUser
 import com.flowlink.core.repository.AppUserRepository
 import jakarta.validation.Valid
 import jakarta.validation.constraints.NotBlank
+import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.http.HttpStatus
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.web.bind.annotation.DeleteMapping
@@ -18,6 +19,7 @@ import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.ResponseStatus
 import org.springframework.web.bind.annotation.RestController
+import java.sql.SQLException
 import java.util.UUID
 
 /** 워크스페이스 목록/생성/멤버 관리 + export/import — 롤 검사는 서비스가 수행. */
@@ -38,7 +40,16 @@ class WorkspaceController(
         transfer.import(id, bundle)
 
     @GetMapping
-    fun list(): List<WorkspaceView> = service.listMine()
+    fun list(): List<WorkspaceView> = try {
+        service.listMine()
+    } catch (failure: DataIntegrityViolationException) {
+        // 동시 첫 조회의 자동 등록 경합만 복구한다. 실패한 listMine 트랜잭션이 롤백된 뒤 한 번만 재조회한다.
+        val duplicate = generateSequence<Throwable>(failure) { it.cause }
+            .filterIsInstance<SQLException>()
+            .any { it.sqlState == "23505" || (it.sqlState == "23000" && it.errorCode == 1) } // H2 / ORA-00001
+        if (!duplicate) throw failure
+        service.listMine()
+    }
 
     data class CreateWorkspaceRequest(@field:NotBlank(message = "이름은 필수입니다.") val name: String)
 

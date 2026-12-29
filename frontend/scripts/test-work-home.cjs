@@ -142,3 +142,20 @@ test('모의 결제 선택지 예제에 시작 입력과 실행 중 선택지가
   assert.equal(fields[2].required,false)
   assert.equal(graph.nodes.find(n=>n.type==='input').waitFields[0].options[0].value,'APP')
 })
+
+test('제작실 Mock 바로가기는 같은 이름의 다른 폴더를 제외하고 하위 폴더만 한 번씩 센다', () => {
+  const counts = model.folderMockCounts([
+    { id:'one', name:'카드', mockCount:2 },
+    { id:'two', name:'승인', parentId:'one' },
+    { id:'three', name:'취소', parentId:'two', mockCount:3 },
+    { id:'four', name:'카드', mockCount:8 },
+    { id:'five', name:'빈 폴더' },
+    { id:'loop', name:'순환', parentId:'loop', mockCount:1 },
+  ])
+  assert.equal(counts.get('one'),5)
+  assert.equal(counts.get('two'),3)
+  assert.equal(counts.get('three'),3)
+  assert.equal(counts.get('four'),8)
+  assert.equal(counts.has('five'),false)
+  assert.equal(counts.get('loop'),1)
+})

@@ -26,12 +26,14 @@ object FolderDtos {
         val name: String,
         val parentId: UUID?,
         val flowCount: Long,
-        val createdAt: Instant
+        val createdAt: Instant,
+        /** 직속 Mock 수. 하위 폴더를 함께 보여 주는 화면에서는 트리를 따라 합산한다. */
+        val mockCount: Long = 0
     ) {
         companion object {
             @JvmStatic
-            fun from(f: Folder, flowCount: Long): FolderSummary {
-                return FolderSummary(f.id, f.name, f.parentId, flowCount, f.createdAt)
+            fun from(f: Folder, flowCount: Long, mockCount: Long = 0): FolderSummary {
+                return FolderSummary(f.id, f.name, f.parentId, flowCount, f.createdAt, mockCount)
             }
         }
     }

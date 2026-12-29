@@ -14,7 +14,7 @@ function load(file, imports = {}) {
 }
 const choices = load('../src/lib/choiceFields.ts')
 const model = load('../src/work/model.ts', { '../lib/choiceFields': choices, '../lib/catalog': load('../src/lib/catalog.ts') })
-const { initialPage, preparePage, isSecretResult } = load('../src/work/pageDraft.ts', { '../lib/choiceFields': choices, './model': model, '../lib/reachable': load('../src/lib/reachable.ts') })
+const { initialPage, preparePage, isSecretResult, publicResultKeys } = load('../src/work/pageDraft.ts', { '../lib/choiceFields': choices, './model': model, '../lib/reachable': load('../src/lib/reachable.ts') })
 
 const request = {
   id: 'pay', type: 'http', path: '/{{id@input}}/{{id@input}}/{{base@env}}',
@@ -88,6 +88,35 @@ test('삭제된 노드, 중복 결과, 잘못된 경로와 시크릿의 수동 �
   }
   assert.throws(() => check({ ...result, node: 'set', key: ' token ' }), /시크릿/)
   assert.doesNotThrow(() => check(result, { ...result, key: 'user.name' }, { ...result, node: 'set' }))
+})
+
+test('결과 후보는 저장 가능한 경로만 한 번씩 제안하고 시크릿의 상하위 경로를 숨긴다', () => {
+  const paths = ['.id', 'order.', 'a..b', 'order.__proto__', 'items[bad]', 'user', 'user.token.id',
+    '[0].user.token', 'status', 'user.name', 'items[0].승인번호', '[1].id', 'status']
+  const node = { ...request, outputs: [...request.outputs, ...paths.map(key => ({ key }))] }
+  const expected = ['status', 'user.name', 'items[0].승인번호', '[1].id']
+  assert.deepEqual(publicResultKeys(node), expected)
+  assert.deepEqual(publicResultKeys({ ...node, agentOutputs: [...paths, 'user.token'] }), expected)
+  assert.deepEqual(publicResultKeys(), [])
+  assert.deepEqual(publicResultKeys({ ...node, type: 'start' }), [])
+})
+
+test('실행기의 명시적인 반환 목록은 선언된 출력보다 우선하며 저장한 결과는 유지한다', () => {
+  const saved = { ...page, results: [result, { ...result, key: 'manual.id', label: '직접 입력' }] }
+  const data = graph(structuredClone(saved))
+  for (const type of ['http', 'tcp', 'transform']) {
+    const node = { ...request, type, agentOutputs: ['receipt.id', 'receipt.id', 'user.token', '_tcpTransport.trace'] }
+    assert.deepEqual(publicResultKeys(node), ['receipt.id'])
+    assert.deepEqual(publicResultKeys({ ...node, agentOutputs: [] }), [])
+    assert.deepEqual(publicResultKeys({ ...node, agentOutputs: 'status' }), [])
+    assert.deepEqual(publicResultKeys({ ...node, agentOutputs: null }), ['status'])
+    data.nodes[1] = node
+    const draft = initialPage(data, '변경')
+    assert.deepEqual(preparePage(data, draft).results, saved.results)
+  }
+  assert.deepEqual(publicResultKeys({ ...request, reqMode: 'client', agentOutputs: [] }), ['status'])
+  assert.deepEqual(publicResultKeys({ type: 'set', vars: [{ key: 'total' }, { key: 'pin', secret: true }], agentOutputs: [] }), ['total'])
+  assert.deepEqual(publicResultKeys({ type: 'input', waitFields: [{ key: 'amount' }] }), ['amount'])
 })
 
 test('시작점에 연결되지 않은 노드와 메모 뒤의 값은 실행 전 입력이 아니다', () => {

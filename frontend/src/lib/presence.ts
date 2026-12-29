@@ -12,11 +12,13 @@ export function devNickname(): string {
   return n
 }
 
+const RETRY_DELAYS = [2000, 4000, 8000, 16000]
+const HELLO_TIMEOUT = 15_000
 const CURSOR_MS = 50 // 커서 전송 쓰로틀(트레일링 — 마지막 위치는 반드시 전송)
 
 /**
  * presence WebSocket 세션(에디터당 1개 — 모듈 싱글턴).
- * 끊기면 2초 후 자동 재접속(사용자가 close 하기 전까지). 수신은 presenceStore 로만 반영 —
+ * 일시적인 장애만 최대 네 번 재접속한다. 편집 상태는 presenceStore 로만 반영 —
  * editorStore(dirty/undo/selected)는 절대 건드리지 않는다.
  */
 class PresenceSession {
@@ -26,6 +28,8 @@ class PresenceSession {
   private tokenFn: (() => string | null) | null = null
   private remote = false
   private retry: number | undefined
+  private failures = 0
+  private handshake: number | undefined
   private lastSent = 0
   private pending: { x: number | null; y: number | null } | null = null
   private cursorTimer: number | undefined
@@ -46,27 +50,42 @@ class PresenceSession {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws'
     const remote = this.remote ? '/remote' : ''
     let url = `${proto}://${location.host}${appBase()}${remote}/ws/presence?flowId=${this.flowId}&name=${encodeURIComponent(this.name)}`
-    const token = this.tokenFn?.()
+    const token = this.remote ? null : this.tokenFn?.()
     if (token) url += `&token=${encodeURIComponent(token)}`
     const ws = new WebSocket(url)
-    ws.onopen = () => {
-      // 재접속(백엔드 재시작 등) 후 편집중 상태를 다시 알림 — 안 그러면 상대에게 링이 안 보인다
-      if (this.ws === ws && this.editing) this.send({ t: 'editing', nodeId: this.editing })
-    }
-    ws.onmessage = (ev) => {
-      try { this.dispatch(JSON.parse(ev.data as string)) } catch { /* 프레임 파싱 실패 무시 */ }
-    }
-    ws.onclose = () => {
-      // ⚠ reset 은 반드시 현재 세션 소켓일 때만 — 옛 소켓의 늦은 onclose 가 새 세션 상태를 지우지 않게
-      // (플로우 전환·StrictMode 이중 마운트에서 old.onclose 가 new.hello 뒤에 도착할 수 있음)
-      if (this.ws === ws) {
-        usePresenceStore.getState().reset()
-        this.ws = null
-        // 사용자가 close() 한 게 아니면 재접속(백엔드 재시작·네트워크 순단 대응)
-        this.retry = window.setTimeout(() => this.open(), 2000)
-      }
-    }
     this.ws = ws
+    let connectedAt: number | undefined
+    this.handshake = window.setTimeout(() => {
+      if (this.ws === ws) ws.close()
+    }, HELLO_TIMEOUT)
+    ws.onmessage = (ev) => {
+      if (this.ws !== ws) return
+      try {
+        const msg = JSON.parse(ev.data as string)
+        if (msg.t === 'hello') {
+          clearTimeout(this.handshake)
+          this.handshake = undefined
+          connectedAt ??= Date.now()
+          if (this.editing) this.send({ t: 'editing', nodeId: this.editing })
+        }
+        this.dispatch(msg)
+      } catch { /* 프레임 파싱 실패 무시 */ }
+    }
+    ws.onclose = (event) => {
+      // 이전 워크플로의 늦은 콜백은 새 세션에 영향을 주지 않는다.
+      if (this.ws !== ws) return
+      clearTimeout(this.handshake)
+      this.handshake = undefined
+      usePresenceStore.getState().reset()
+      this.ws = null
+      // 연결 직후 끊기는 경우에도 반복 횟수를 제한한다.
+      if (connectedAt !== undefined && Date.now() - connectedAt > 30_000) this.failures = 0
+      if (event.code === 1008 || this.failures >= RETRY_DELAYS.length) {
+        toast('공동 편집 연결이 끊겼습니다. 다시 연결하려면 워크플로를 다시 여세요.', 'error')
+        return
+      }
+      this.retry = window.setTimeout(() => this.open(), RETRY_DELAYS[this.failures++])
+    }
   }
 
   private dispatch(m: { t: string } & Record<string, unknown>) {
@@ -117,6 +136,9 @@ class PresenceSession {
   onGraph(fn: ((m: Record<string, unknown>) => void) | null) { this.graphHandler = fn }
 
   close() {
+    clearTimeout(this.handshake)
+    this.handshake = undefined
+    this.failures = 0
     if (this.retry !== undefined) { clearTimeout(this.retry); this.retry = undefined }
     if (this.cursorTimer !== undefined) { clearTimeout(this.cursorTimer); this.cursorTimer = undefined }
     const ws = this.ws

@@ -1,8 +1,10 @@
-import { useApi } from '../app/WorkspaceContext'
 import type { WorkspaceApi } from '../api/client'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { parseFolderFile, readJsonFile, type FolderFile } from '../work/folderFile'
+import { reportImport } from '../work/reportImport'
+import { FolderFileSummary } from '../work/FolderFileSummary'
+import { MockFolderSelect } from '../work/MockFolders'
 import type { MockServerDetail, MockServerSpec } from '../api/types'
 import { AppIcon } from './AppIcon'
 
@@ -38,58 +40,104 @@ export function MockExportDialog({ mock, spec, onClose }: { mock: MockServerDeta
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           <button style={primaryBtn} onClick={copy}>{copied ? '✓ 복사됨' : '⧉ 전체 복사'}</button>
           <button style={miniBtn} onClick={download}>⬇ 파일 다운로드</button>
-          <span style={{ fontSize: 12, color: 'var(--fl-text-muted)' }}>{text.length.toLocaleString()}자 — 다른 워크스페이스/서버의 Mock 목록 [가져오기]에 붙여넣으세요</span>
+          <span style={{ fontSize: 12, color: 'var(--fl-text-muted)' }}>{text.length.toLocaleString()}자</span>
         </div>
       </div>
     </Modal>
   )
 }
 
-/**
- * Mock 가져오기(새로 만들기) — 붙여넣기 → 이름/slug 확인(실시간 slug 검사, 충돌 시 -2 제안) → create + updateSpec.
- * TCP 는 꺼서 가져온다(포트 전역 자원).
- */
-export function MockImportDialog({ workspaceId, api, onClose, onImported }: { workspaceId: string | null; api?: WorkspaceApi['mocksApi']; onClose: () => void; onImported?: (id: string) => void }) {
-  const owned = useApi()
-  const mocksApi = api ?? owned.mocksApi
-
-  const navigate = useNavigate()
+export function MockImportDialog({ api, workspaceId, destination, spaces, selectSpace, folderId, selectFolder, onClose, onImported, onFolder }: {
+  api: WorkspaceApi
+  workspaceId: string
+  destination: string
+  spaces: {id: string; name: string}[]
+  selectSpace: (id: string) => void
+  folderId: string
+  selectFolder: (id: string) => void
+  onClose: () => void
+  onImported: (id: string) => void
+  onFolder: (id: string) => void
+}) {
+  const { mocksApi } = api
+  const inputFile = useRef<HTMLInputElement>(null)
+  const [folder, setFolder] = useState<FolderFile>()
+  const [reading, setReading] = useState(false)
+  const [checkError, setCheckError] = useState(false)
+  const [retry, setRetry] = useState(0)
+  const locked = useRef(false)
+  const allowed = spaces.some(w => w.id === destination)
   const [text, setText] = useState('')
   const [bundle, setBundle] = useState<MockBundle | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [name, setName] = useState('')
-  const [slug, setSlug] = useState('')
+  const [customSlug, setCustomSlug] = useState<string>()
+  const [suffix, setSuffix] = useState(1)
+  const original = bundle?.slug ?? ''
+  const slug = customSlug ?? (suffix === 1 ? original : nextSlugCandidate(original, suffix))
   const [slugTaken, setSlugTaken] = useState<boolean | null>(null)
   const [busy, setBusy] = useState(false)
 
-  const parse = () => {
-    const p = parseMockBundle(text)
-    if (!p.ok) { setError(p.error); setBundle(null); return }
-    setError(null); setBundle(p.bundle); setName(p.bundle.name || p.bundle.slug); setSlug(p.bundle.slug)
+  const reset = () => {
+    setError(null)
+    setBundle(null)
+    setFolder(undefined)
+    setSlugTaken(null)
+    setCheckError(false)
+  }
+  const parse = (value: string) => {
+    reset()
+    try {
+      const data = parseFolderFile(value)
+      if (data) { setFolder(data); return }
+      const p = parseMockBundle(value)
+      if (!p.ok) { setError(p.error); return }
+      setBundle(p.bundle)
+      setName(p.bundle.name || p.bundle.slug)
+      setCustomSlug(undefined)
+      setSuffix(1)
+    } catch (e) { setError(apiErrorMessage(e)) }
+  }
+  const read = async (file: File) => {
+    setReading(true)
+    try {
+      const value = await readJsonFile(file)
+      setText(value)
+      parse(value)
+    } catch (e) { setError(apiErrorMessage(e)) }
+    finally { setReading(false) }
   }
   const slugFormatOk = isValidSlug(slug)
   useEffect(() => {
-    if (!bundle) return
     setSlugTaken(null)
-    if (!slugFormatOk) return
+    setCheckError(false)
+    if (!bundle || !slugFormatOk) return
+    let active = true
     const t = setTimeout(() => {
-      mocksApi.slugCheck(slug).then((r) => setSlugTaken(!r.available)).catch(() => setSlugTaken(null))
+      mocksApi.slugCheck(slug).then((r) => {
+        if (!active) return
+        if (!r.available && customSlug == null && suffix < 9) setSuffix(suffix + 1)
+        else setSlugTaken(!r.available)
+      }).catch(() => { if (active) setCheckError(true) })
     }, 300)
-    return () => clearTimeout(t)
-  }, [slug, slugFormatOk, bundle, mocksApi])
-  // 충돌이면 -2, -3 … 자동 제안(한 번만 — 사용자가 고친 값은 존중)
-  useEffect(() => {
-    if (slugTaken !== true || !bundle) return
-    const m = /-(\d+)$/.exec(slug)
-    const n = m ? Number(m[1]) + 1 : 2
-    if (n <= 9) setSlug(nextSlugCandidate(slug, n))
-  }, [slugTaken]) // eslint-disable-line react-hooks/exhaustive-deps
+    return () => { active = false; clearTimeout(t) }
+  }, [slug, slugFormatOk, bundle, mocksApi, retry, suffix, customSlug])
 
   const doImport = async () => {
-    if (!bundle || !slugFormatOk || slugTaken !== false) return
+    if (locked.current || !allowed || (!folder && (!bundle || !slugFormatOk || slugTaken !== false))) return
+    locked.current = true
+    setError(null)
     setBusy(true)
     try {
-      const created = await mocksApi.create({ name: name.trim() || slug, slug, type: bundle.type, workspaceId })
+      if (folder) {
+        const receipt = await api.workspacesApi.receive(folder, folderId || null)
+        reportImport(receipt)
+        onFolder(receipt.id)
+        onClose()
+        return
+      }
+      if (!bundle) return
+      const created = await mocksApi.create({ name: name.trim() || slug, slug, type: bundle.type, workspaceId, folderId: folderId || null })
       const prepared = prepareImportedSpec(bundle.spec, { disableTcp: true })
       try {
         await mocksApi.updateSpec(created.id, prepared.spec)
@@ -99,41 +147,50 @@ export function MockImportDialog({ workspaceId, api, onClose, onImported }: { wo
         throw e
       }
       toast(`Mock '${name.trim() || slug}' 을 가져왔습니다.${prepared.warnings.length ? ' ' + prepared.warnings.join(' ') : ''}`, prepared.warnings.length ? 'info' : 'ok')
-      onImported?.(created.id)
+      onImported(created.id)
       onClose()
-      navigate(`/mocks/${created.id}`)
     } catch (e) {
       setError(apiErrorMessage(e, '가져오기에 실패했습니다'))
     } finally {
+      locked.current = false
       setBusy(false)
     }
   }
 
   return (
-    <Modal onClose={onClose} ariaLabel="Mock 가져오기" width={640} closeOnBackdrop={false}>
-      <div style={{ padding: 20, display: 'grid', gap: 10 }}>
-        <div style={{ display: 'flex', alignItems: 'baseline', gap: 10 }}>
-          <h3 style={h3}>Mock 가져오기</h3>
-          <span style={{ fontSize: 12, color: 'var(--fl-text-muted)' }}>내보내기로 복사한 JSON 을 붙여넣으면 새 Mock 서버로 만듭니다</span>
-          <button style={{ ...ui.close, marginLeft: 'auto' }} onClick={onClose} aria-label="닫기" title="닫기"><AppIcon name="close" size={16} /></button>
+    <Modal onClose={() => { if (!locked.current) onClose() }} ariaLabel="Mock 가져오기" width={570} closeOnBackdrop={false}>
+      <div style={{ padding: 24, display: 'grid', gap: 14 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <h3 style={h3}>{folder ? '폴더 가져오기' : 'Mock 가져오기'}</h3>
+          <button style={{ ...ui.close, marginLeft: 'auto' }} disabled={busy} onClick={onClose} aria-label="닫기" title="닫기"><AppIcon name="close" size={16} /></button>
         </div>
-        {!bundle ? (
-          <>
-            <textarea autoFocus value={text} onChange={(e) => setText(e.target.value)} placeholder='{"kind":"flowlink-mock", "version":1, …}' style={area} aria-label="가져오기 JSON" />
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              <button style={primaryBtn} disabled={!text.trim()} onClick={parse}>다음 →</button>
-              {error && <span style={{ fontSize: 13, color: 'var(--fl-fail)' }}>{error}</span>}
-            </div>
-          </>
-        ) : (
-          <>
+        {!bundle && !folder ? <>
+          <input hidden type="file" ref={inputFile} accept=".json,application/json" onChange={e=>{
+            const file=e.currentTarget.files?.[0]
+            e.currentTarget.value=''
+            if (file) void read(file)
+          }}/>
+          <div className="mf-import-file">
+            <button style={primaryBtn} disabled={reading} onClick={()=>inputFile.current?.click()}><AppIcon name="upload" size={15}/> JSON 파일 선택</button>
+            <span>Mock 한 개 또는 폴더 전체</span>
+          </div>
+          <textarea value={text} disabled={reading} onChange={e=>{setText(e.target.value); setError(null)}} placeholder="또는 JSON 붙여넣기" style={{...area, height: 120}} aria-label="가져오기 JSON"/>
+          {!!text.trim() && <button style={miniBtn} disabled={reading} onClick={()=>parse(text)}>붙여넣은 내용 확인</button>}
+        </> : <>
+          <div className="mf-import-target">
+            <label>저장 위치<select className="mf-select" aria-label="가져올 워크스페이스" disabled={busy || spaces.length===1} value={destination} onChange={e=>{setSlugTaken(null); setSuffix(1); selectSpace(e.target.value)}}>
+              {spaces.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}
+            </select></label>
+            <label>{folder?'상위 폴더':'폴더'}<MockFolderSelect label="가져올 폴더" workspace={destination} disabled={busy} value={folderId} onChange={selectFolder} rootLabel={folder?'최상위':'미분류'}/></label>
+          </div>
+          {folder ? <FolderFileSummary data={folder}/> : bundle && <>
             <div style={{ fontSize: 13, color: 'var(--fl-text-muted)' }}>
               {bundle.type} · 라우트 {bundle.spec.routes?.length ?? 0}{bundle.spec.tcp ? ` · TCP :${bundle.spec.tcp.port ?? '?'}(꺼진 상태로 가져옴)` : ''}{bundle.spec.codec ? ' · 코덱 포함' : ''}
             </div>
-            <label style={lbl}>이름<input style={input} value={name} onChange={(e) => setName(e.target.value)} /></label>
+            <label style={lbl}>이름<input style={input} disabled={busy} value={name} onChange={(e) => setName(e.target.value)} /></label>
             <label style={lbl}>slug
               <span style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', flex: 1 }}>
-                <input style={{ ...input, width: '100%', fontFamily: 'var(--fl-font-mono)', paddingRight: 84, borderColor: slugTaken === true ? 'var(--fl-fail)' : undefined }} value={slug} onChange={(e) => setSlug(e.target.value.toLowerCase())}
+                <input style={{ ...input, width: '100%', fontFamily: 'var(--fl-font-mono)', paddingRight: 84, borderColor: slugTaken === true ? 'var(--fl-fail)' : undefined }} value={slug} disabled={busy} onChange={(e) => { const next=e.target.value.toLowerCase(); if (next !== slug) { setSlugTaken(null); setCustomSlug(next) } }}
                   onKeyDown={(e) => { if (e.key === 'Enter') void doImport() }} />
                 {slugFormatOk && slugTaken !== null && (
                   <span style={{ position: 'absolute', right: 10, fontSize: 11, fontWeight: 700, pointerEvents: 'none', color: slugTaken ? 'var(--fl-fail)' : 'var(--fl-ok)' }}>{slugTaken ? '✕ 사용 중' : '✓ 사용 가능'}</span>
@@ -141,13 +198,16 @@ export function MockImportDialog({ workspaceId, api, onClose, onImported }: { wo
               </span>
             </label>
             {!slugFormatOk && <span style={{ fontSize: 12, color: 'var(--fl-fail)' }}>slug 는 소문자·숫자·하이픈 3~40자</span>}
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              <button style={{ ...primaryBtn, opacity: slugFormatOk && slugTaken === false ? 1 : 0.5 }} disabled={busy || !slugFormatOk || slugTaken !== false} onClick={() => { void doImport() }}>{busy ? '가져오는 중…' : '가져오기'}</button>
-              <button style={miniBtn} onClick={() => { setBundle(null); setError(null) }}>← 다시 붙여넣기</button>
-              {error && <span style={{ fontSize: 13, color: 'var(--fl-fail)' }}>{error}</span>}
-            </div>
-          </>
-        )}
+            {checkError && <button style={miniBtn} onClick={()=>setRetry(n=>n+1)}>주소 확인 실패 · 다시 확인</button>}
+          </>}
+          <div className="wk-actions">
+            <button style={miniBtn} disabled={busy} onClick={()=>{reset();setText('')}}>다시 선택</button>
+            <button style={primaryBtn} disabled={busy || !allowed || (!folder && (!slugFormatOk || slugTaken !== false))} onClick={()=>void doImport()}>
+              {busy ? '가져오는 중…' : folder ? '폴더 가져오기' : '가져오기'}
+            </button>
+          </div>
+        </>}
+        {error && <span role="alert" style={{ fontSize: 13, color: 'var(--fl-fail)' }}>{error}</span>}
       </div>
     </Modal>
   )

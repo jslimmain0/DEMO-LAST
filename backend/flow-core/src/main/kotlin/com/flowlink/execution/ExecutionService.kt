@@ -165,8 +165,9 @@ class ExecutionService(
 
         if (!workspace.supportsWorkspace(flow.workspaceId)) throw com.flowlink.common.error.ForbiddenException("이 실행 위치에서 사용할 수 없는 워크스페이스입니다.")
         workspace.requireWrite(workspace.currentUsername(), flow.workspaceId) // VIEWER 는 실행 불가(조회만)
-        val version = versionRepo.findByFlowIdAndVersionNo(flowId, flow.currentVersion)
-            .orElseThrow { NotFoundException.of("FlowVersion", "$flowId/v${flow.currentVersion}") }
+        val versionNo = req?.versionNo ?: flow.currentVersion
+        val version = versionRepo.findByFlowIdAndVersionNo(flowId, versionNo)
+            .orElseThrow { NotFoundException.of("FlowVersion", "$flowId/v$versionNo") }
         val graph = json.parseGraph(version.graphJson)
         val node = graph.nodesOrEmpty().find { it.id == nodeId }?.runtimeNode()
             ?: throw NotFoundException.of("Node", nodeId)

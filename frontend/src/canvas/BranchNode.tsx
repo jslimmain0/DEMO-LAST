@@ -1,4 +1,7 @@
-import { Handle, Position } from '@xyflow/react'
+import { StepButtons, StepHandle } from './StepButtons'
+import { stopPortSelection } from './stepActions'
+import { ConditionCaption } from './ConditionCaption'
+import { Position } from '@xyflow/react'
 import type { NodeProps } from '@xyflow/react'
 import { useEditorStore } from '../store/editorStore'
 import { asGraphNode } from './graphAdapter'
@@ -27,6 +30,7 @@ export function BranchNode({ data, selected }: NodeProps) {
           : 'var(--fl-border)'
   return (
     <div
+      onClick={stopPortSelection}
       className={`fl-editor-node${selected ? ' fl-editor-node--selected' : ''}${running ? ' fl-node-running' : ''}`}
       style={{
         width: NODE_W, // NodeCard 와 동일 고정 폭
@@ -39,15 +43,14 @@ export function BranchNode({ data, selected }: NodeProps) {
         opacity: runState === 'skipped' ? 0.55 : 1,
       }}
     >
-      <Handle type="target" position={vertical ? Position.Top : Position.Left} className="fl-handle" style={{ borderColor: 'var(--fl-cat-if)' }} />
+      <StepHandle type="target" position={vertical ? Position.Top : Position.Left} style={{ borderColor: 'var(--fl-cat-if)' }} />
 
       <div className="fl-task-header">
         <NodeTypeIcon type="if" size={36} />
         <div style={{ flex: 1, minWidth: 0 }}>
           <div className="fl-task-title" title={n.name ?? 'IF 조건'}>{n.name ?? 'IF 조건'}</div>
-          <div className="fl-task-subtitle" title={waiting ? '에이전트 작업 대기' : n.condition || '조건 없음'}>
-            {waiting ? '에이전트 작업 대기…' : n.condition || '조건 없음'}
-          </div>
+          {waiting ? <div className="fl-task-subtitle">에이전트 작업 대기…</div>
+            : <ConditionCaption expression={n.condition} fallback="조건 없음 · 항상 참"/>}
         </div>
         <RunBadge state={waiting ? 'waiting' : runState} waitingLabel="에이전트 작업 대기" />
       </div>
@@ -55,8 +58,9 @@ export function BranchNode({ data, selected }: NodeProps) {
 
       {!vertical && <div style={{ position: 'absolute', right: -6, top: '34%', fontSize: 9, fontWeight: 700, color: 'var(--fl-ok)' }}>T</div>}
       {!vertical && <div style={{ position: 'absolute', right: -6, top: '64%', fontSize: 9, fontWeight: 700, color: 'var(--fl-fail)' }}>F</div>}
-      <Handle id="true" type="source" position={vertical ? Position.Bottom : Position.Right} className="fl-handle" title="T · 조건이 참일 때" style={{ ...(vertical ? { left: '33%' } : { top: '38%' }), borderColor: 'var(--fl-ok)' }} />
-      <Handle id="false" type="source" position={vertical ? Position.Bottom : Position.Right} className="fl-handle" title="F · 조건이 거짓일 때" style={{ ...(vertical ? { left: '67%' } : { top: '68%' }), borderColor: 'var(--fl-fail)' }} />
+      <StepHandle id="true" type="source" position={vertical ? Position.Bottom : Position.Right} title="T · 조건이 참일 때" style={{ ...(vertical ? { left: '33%' } : { top: '38%' }), borderColor: 'var(--fl-ok)' }} />
+      <StepHandle id="false" type="source" position={vertical ? Position.Bottom : Position.Right} title="F · 조건이 거짓일 때" style={{ ...(vertical ? { left: '67%' } : { top: '68%' }), borderColor: 'var(--fl-fail)' }} />
+      <StepButtons node={n}/>
     </div>
   )
 }

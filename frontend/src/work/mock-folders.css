@@ -1,0 +1,49 @@
+.mf-bar,.mf-path,.mf-action,.mf-dialog .wk-actions { display: flex; align-items: center; gap: 8px; }
+.mf-bar { margin: 16px 0 4px; flex-wrap: wrap; min-width: 0; color: var(--fl-text-soft); }
+.mf-bar .wk-deliver,.mf-action { cursor: pointer; color: var(--fl-text-soft); border: 1px solid var(--fl-border); padding: 8px 11px; border-radius: 8px; background: var(--fl-surface); }
+.mf-bar .wk-deliver:hover,.mf-action:hover { color: var(--fl-primary); background: var(--fl-surface-hover); }
+.mf-path { min-width: 0; max-width: 100%; color: var(--fl-primary); }
+.mf-path svg { flex-shrink: 0; }
+.mf-path select,.mf-select,.mf-dialog :is(select,input) { min-width: 0; max-width: 100%; font: inherit; font-size: 13px; color: var(--fl-text); background: var(--fl-surface); padding: 8px 10px; border: 1px solid var(--fl-control-border-soft); border-radius: 7px; }
+.mf-select { max-width: 235px; }
+.mf-path select { font-size: 14px; font-weight: 640; max-width: min(52vw, 432px); }
+.mf-dialog { display: grid; gap: 18px; min-width: 0; color: var(--fl-text); }
+.mf-dialog h2 { font-size: 19px; margin: 0; }
+.mf-dialog label { display: grid; min-width: 0; gap: 6px; font-weight: 560; font-size: 13px; }
+.mf-dialog :is(select,input) { width: 100%; box-sizing: border-box; font-size: 14px; padding: 10px; font-weight: 420; }
+.mf-dialog > button { justify-self: start; }
+.mf-dialog [role=alert] { color: var(--fl-fail); font-size: 13px; }
+.mf-dialog .wk-actions { justify-content: flex-end; margin: 0; }
+.wk-mock-folder { width: fit-content; max-width: 100%; }
+.wk-mock-folder:hover,.wk-mock-folder:focus-within { color: var(--fl-primary); }
+.mf-bar .wk-deliver { flex: none; color: var(--fl-primary); }
+.mf-bar .wk-deliver, .mf-action { min-height: 36px; font: inherit; font-size: 13px; font-weight: 580; }
+.mf-bar .wk-deliver:hover { text-decoration: none; }
+.mf-children { display: flex; align-items: center; flex: 1 0 100%; min-width: 0; gap: 8px; overflow-x: auto; scrollbar-width: thin; padding: 3px 0; }
+.mf-children button { display: inline-flex; flex: none; gap: 8px; align-items: center; min-width: 0; max-width: min(300px, 88%); color: var(--fl-text-soft); background: var(--fl-surface-2); border: 1px solid transparent; border-radius: 8px; padding: 9px 12px; font: inherit; font-size: 13px; font-weight: 590; cursor: pointer; }
+.mf-children button:hover { border-color: var(--fl-border); color: var(--fl-primary); }
+.mf-children button svg { color: var(--fl-primary); flex-shrink: 0; }
+.mf-children button span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mf-children button small { font-size: 12px; color: var(--fl-text-muted); }
+.fl-mock-identity .wk-mock-folder { width: 100%; }
+.fl-mock-identity .wk-mock-folder select { min-width: 0; max-width: calc(100% - 24px); text-overflow: ellipsis; padding: 1px 21px 1px 0; }
+.fl-sidebar-folders:has(.fl-mock-explorer) { max-height: 260px; scrollbar-width: thin; }
+.mf-import-target {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.mf-import-target label {display:grid;gap:6px;font-size:13px;color:var(--fl-text-muted)}
+.mf-import-target select.mf-select {max-width:none;width:100%}
+.mf-import-file {display:flex;align-items:center;gap:14px;flex-wrap:wrap;background:var(--fl-bg);padding:20px;color:var(--fl-text-muted);border-radius:10px;font-size:13px}
+.mf-import-file button {display:flex;align-items:center;gap:6px}
+.mf-bar a.mf-action {text-decoration:none;color:var(--fl-primary)}
+.mf-collect {gap:12px}
+.mf-collect .mf-destination,.mf-dialog.mf-collect .mf-check {display:flex;align-items:center;gap:10px;color:var(--fl-text);overflow-wrap:anywhere}
+.mf-collect .mf-destination {color:var(--fl-primary);font-size:14px;margin-bottom:6px}
+.mf-destination svg {flex:none}
+.mf-dialog.mf-collect .mf-check {padding:8px;cursor:pointer;border-radius:8px}
+.mf-dialog.mf-collect .mf-check:has(input:checked) {background:var(--fl-primary-soft,var(--fl-surface-2))}
+.mf-dialog.mf-collect .mf-check:hover {background:var(--fl-surface-hover)}
+.mf-collect .mf-check input[type=checkbox] {width:16px;height:16px;flex:none;margin:0;accent-color:var(--fl-primary)}
+.mf-collect .mf-check span {display:grid;gap:4px;flex:1;min-width:0}
+.mf-collect .mf-check small,.mf-collect p {font-size:12px;color:var(--fl-text-muted);font-weight:460}
+.mf-collect .mf-candidates {display:grid;gap:2px;max-height:min(310px,34dvh);overflow:auto;border-block:1px solid var(--fl-border);padding:6px 0}
+.mf-collect p {padding:8px}
+.mf-empty {display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap}

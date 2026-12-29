@@ -6,6 +6,8 @@ import { catColor, typeIcon } from '../canvas/nodeMeta'
 import { parseToken, segmentValue, tokenRegex, bindingToToken } from '../lib/tokenGrammar'
 import { useEditorStore } from '../store/editorStore'
 import type { Binding } from '../api/types'
+import { asTextEdit, TextHistory, undoDirection, type TextSnapshot, type UndoDirection } from '../lib/textHistory'
+import { restoreTokenSelection, tokenSnapshot } from './tokenSelection'
 import { BindingPicker } from './BindingPicker'
 import type { BindableSource } from './upstream'
 
@@ -27,6 +29,7 @@ export function TokenInput({
   placeholder,
   ariaLabel,
   environmentLabel,
+  trimPaste = false,
   autoFocus = false,
   variant = 'inline',
   readOnly = false,
@@ -37,6 +40,7 @@ export function TokenInput({
   placeholder?: string
   ariaLabel?: string
   environmentLabel?: string
+  trimPaste?: boolean // URL 주소·경로에만 사용. 일반 필드의 앞뒤 공백은 값의 일부다.
   autoFocus?: boolean
   variant?: 'inline' | 'large' // large = 자세히 보기 다이얼로그 안의 큰 편집(줄바꿈 표시 허용)
   readOnly?: boolean
@@ -44,6 +48,9 @@ export function TokenInput({
   const rootRef = useRef<HTMLDivElement | null>(null)
   const lastValueRef = useRef<string | null>(null) // 마지막으로 emit/rebuild 한 값 — echo 재렌더 방지
   const savedRangeRef = useRef<Range | null>(null) // 피커 열기 직전 캐럿 위치(칩 삽입 지점)
+  const [history] = useState(() => new TextHistory())
+  const beforeRef = useRef<TextSnapshot | null>(null)
+  const sourcesRef = useRef(sources); sourcesRef.current = sources
   const composingRef = useRef(false)
   const readOnlyRef = useRef(readOnly); readOnlyRef.current = readOnly
   const overflowFrameRef = useRef<number | null>(null)
@@ -68,26 +75,78 @@ export function TokenInput({
     })
   }
 
-  const emit = () => {
+  const remember = () => {
+    const root = rootRef.current
+    if (root && !composingRef.current && !readOnlyRef.current) {
+      beforeRef.current = tokenSnapshot(root, lastValueRef.current ?? '')
+    }
+  }
+
+  const publish = (s: string) => {
+    lastValueRef.current = s
+    setEmpty(s === '')
+    asTextEdit(() => onChangeRef.current(s))
+    updateOverflow()
+  }
+
+  const emit = (inputType?: string) => {
     const root = rootRef.current
     if (!root || composingRef.current || readOnlyRef.current) return
     const s = serializeDom(root)
-    setEmpty(s === '')
-    if (s === lastValueRef.current) return
-    lastValueRef.current = s
-    onChangeRef.current(s)
-    updateOverflow()
+    const before = beforeRef.current ?? { value: lastValueRef.current ?? '' }
+    beforeRef.current = null
+    if (s === lastValueRef.current) { setEmpty(s === ''); return }
+    history.record(before, tokenSnapshot(root, s), inputType)
+    publish(s)
   }
+
+  const removeChip = (chip: HTMLElement) => {
+    const root = rootRef.current
+    if (!root || readOnlyRef.current || composingRef.current) return
+    root.focus()
+    remember()
+    chip.remove()
+    emit()
+  }
+
+  const replay = (direction: UndoDirection) => {
+    const root = rootRef.current
+    if (!root || composingRef.current || readOnlyRef.current) return
+    beforeRef.current = null
+    const next = history.step(direction, tokenSnapshot(root, lastValueRef.current ?? ''))
+    if (!next) return
+    rebuildDom(root, next.value, removeChip, sourcesRef.current)
+    restoreTokenSelection(root, next)
+    saveRange()
+    publish(next.value)
+  }
+
+  // 모바일/컨텍스트 메뉴의 실행 취소도 이 입력의 히스토리 안에서만 처리한다.
+  useEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+    const beforeInput = (event: InputEvent) => {
+      if (event.inputType === 'historyUndo' || event.inputType === 'historyRedo') {
+        event.preventDefault()
+        replay(event.inputType === 'historyUndo' ? 'undo' : 'redo')
+      } else if (!event.isComposing) remember()
+    }
+    root.addEventListener('beforeinput', beforeInput)
+    return () => root.removeEventListener('beforeinput', beforeInput)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // 밖에서 value 가 바뀐 경우에만 DOM 재구성(자기 echo 는 건너뜀 — 캐럿/IME 보존)
   useEffect(() => {
     if (composingRef.current || value === lastValueRef.current) return
+    history.clear()
+    beforeRef.current = null
+    savedRangeRef.current = null
     lastValueRef.current = value
     setEmpty(value === '')
     const root = rootRef.current
-    if (root) rebuildDom(root, value, emit, sources)
+    if (root) rebuildDom(root, value, removeChip, sources)
     updateOverflow()
-    // emit 은 칩 × 삭제 콜백용 — rebuild 자체는 onChange 를 부르지 않는다
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value])
 
@@ -140,6 +199,12 @@ export function TokenInput({
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const direction = !composingRef.current && undoDirection(e.nativeEvent)
+    if (direction) {
+      e.preventDefault()
+      replay(direction)
+      return
+    }
     if (e.key === 'Enter' && !composingRef.current && !e.nativeEvent.isComposing && e.keyCode !== 229) e.preventDefault() // IME 확정 Enter 는 브라우저에 맡긴다.
   }
 
@@ -148,7 +213,9 @@ export function TokenInput({
     e.preventDefault()
     if (readOnlyRef.current) return
     const text = e.clipboardData.getData('text/plain').replace(/\r?\n/g, ' ')
-    insertAtCaret(text)
+    if (trimPaste && !text.trim()) return
+    remember()
+    insertAtCaret(trimPaste ? text.trim() : text)
   }
 
   // 복사/잘라내기 — 칩은 라벨 텍스트가 아니라 토큰 원문({{ key@노드 }})으로 클립보드에 실린다
@@ -163,8 +230,9 @@ export function TokenInput({
     holder.appendChild(range.cloneContents())
     e.clipboardData.setData('text/plain', serializeDom(holder))
     if (cut && !readOnlyRef.current) {
+      remember()
       range.deleteContents()
-      emit()
+      emit('deleteByCut')
     }
   }
 
@@ -175,13 +243,13 @@ export function TokenInput({
     const sel = window.getSelection()
     if (!sel || sel.rangeCount === 0 || !root.contains(sel.getRangeAt(0).startContainer)) {
       // 캐럿이 에디터 밖이면 끝에 덧붙임
-      root.append(...buildNodes(text, emit, sources))
-      emit()
+      root.append(...buildNodes(text, removeChip, sources))
+      emit('insertFromPaste')
       return
     }
     const range = sel.getRangeAt(0)
     range.deleteContents()
-    const nodes = buildNodes(text, emit, sources)
+    const nodes = buildNodes(text, removeChip, sources)
     let lastNode: Node | null = null
     for (const n of nodes) {
       range.insertNode(n)
@@ -194,7 +262,7 @@ export function TokenInput({
       sel.removeAllRanges()
       sel.addRange(range)
     }
-    emit()
+    emit('insertFromPaste')
   }
 
   // 모달의 포커스 복귀가 끝난 뒤 칩을 넣고 입력을 이어간다.
@@ -207,34 +275,40 @@ export function TokenInput({
     if (!root) return
     root.focus() // 피커(모달)에서 돌아온 포커스를 입력으로 복귀 — 바로 이어서 타이핑 가능
     const token = bindingToToken(b)
-    const chip = makeChip(token, emit, sources)
+    const chip = makeChip(token, removeChip, sources)
     // 칩 뒤에 제로폭 공백을 둬서 칩이 맨 끝이어도 그 뒤에 캐럿을 놓고 이어서 타이핑할 수 있게 한다
     // (Chromium 은 trailing non-editable 요소 뒤에 캐럿을 못 둔다). 직렬화 시 제거된다.
     const pad = document.createTextNode(ZWSP)
     const saved = savedRangeRef.current
     if (saved && root.contains(saved.commonAncestorContainer)) {
+      const sel = window.getSelection()
+      sel?.removeAllRanges()
+      sel?.addRange(saved)
+      remember()
       saved.deleteContents()
       saved.insertNode(pad)
       saved.insertNode(chip)
     } else {
+      beforeRef.current = { value, anchor: value.length, head: value.length }
       root.appendChild(chip)
       root.appendChild(pad)
     }
     window.getSelection()?.collapse(pad, 1)
     saveRange()
-    emit()
+    emit('insertReplacementText')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [picking])
 
   // 손으로 {{ … }} 를 타이핑한 경우 — 포커스를 벗어날 때 칩으로 정돈
   const onBlur = () => {
     if (composingRef.current || readOnlyRef.current) return
+    history.breakGroup()
     saveRange()
     const root = rootRef.current
     if (!root) return
     if (hasRawTokenText(root)) {
       const s = serializeDom(root)
-      rebuildDom(root, s, emit, sources)
+      rebuildDom(root, s, removeChip, sources)
     }
   }
 
@@ -256,9 +330,9 @@ export function TokenInput({
           spellCheck={false}
           style={{ ...(isLarge ? editorLargeStyle : editorStyle), ...(readOnly ? { background: 'var(--fl-surface-2)' } : null) }}
           onClickCapture={(e) => { if (readOnly && (e.target as HTMLElement).closest('.fl-token-chip-x')) { e.preventDefault(); e.stopPropagation() } }}
-          onInput={emit}
-          onCompositionStart={() => { composingRef.current = true; setEmpty(false) }}
-          onCompositionEnd={() => { composingRef.current = false; emit() }}
+          onInput={(e) => emit((e?.nativeEvent as InputEvent)?.inputType)}
+          onCompositionStart={() => { remember(); composingRef.current = true; setEmpty(false) }}
+          onCompositionEnd={() => { composingRef.current = false; emit('insertCompositionText') }}
           onKeyDown={onKeyDown}
           onKeyUp={() => { if (!composingRef.current) { ensurePads(); saveRange() } }}
           onMouseUp={saveRange}
@@ -308,6 +382,7 @@ export function TokenInput({
             placeholder={placeholder}
             ariaLabel={`${ariaLabel ?? '값'} 자세히 보기`}
             environmentLabel={environmentLabel}
+            trimPaste={trimPaste}
             autoFocus
             readOnly={readOnly}
           />
@@ -367,12 +442,12 @@ function serializeDom(root: HTMLElement): string {
   return out.replace(/[\n\u200B]/g, '')
 }
 
-function rebuildDom(root: HTMLElement, value: string, onMutate: () => void, sources: BindableSource[] = []) {
+function rebuildDom(root: HTMLElement, value: string, onMutate: (chip: HTMLElement) => void, sources: BindableSource[] = []) {
   root.textContent = ''
   root.append(...buildNodes(value, onMutate, sources))
 }
 
-function buildNodes(value: string, onMutate: () => void, sources: BindableSource[] = []): Node[] {
+function buildNodes(value: string, onMutate: (chip: HTMLElement) => void, sources: BindableSource[] = []): Node[] {
   const segs = segmentValue(value)
   const out: Node[] = []
   for (let i = 0; i < segs.length; i++) {
@@ -405,7 +480,7 @@ function hasRawTokenText(root: HTMLElement): boolean {
 }
 
 /** 토큰 → 인라인 칩 DOM. 노드 이름/아이콘은 현재 캔버스에서 해석, 캔버스 밖 소스(Mock 의 요청 본문/시크릿 등)는 sources 이름으로. */
-function makeChip(tokenRaw: string, onMutate: () => void, sources: BindableSource[] = []): HTMLSpanElement {
+function makeChip(tokenRaw: string, onMutate: (chip: HTMLElement) => void, sources: BindableSource[] = []): HTMLSpanElement {
   const parsed = parseToken(tokenRaw)
   const chip = document.createElement('span')
   chip.className = 'fl-token-chip'
@@ -460,8 +535,7 @@ function makeChip(tokenRaw: string, onMutate: () => void, sources: BindableSourc
   x.addEventListener('click', (e) => {
     e.preventDefault()
     e.stopPropagation()
-    chip.remove()
-    onMutate()
+    onMutate(chip)
   })
   chip.appendChild(x)
 

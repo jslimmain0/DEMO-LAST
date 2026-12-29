@@ -94,7 +94,9 @@ const scope = {
 }
 const location = { pathname: '/mocks', search: '?space=local%3Alocal', state: { catalog: 'keep-list-context' } }
 const modules = {
-  '../work/Delivery': { MockFolderPicker: 'mock-folder-picker' },
+  '../work/CollectMocks': { CollectMocks: 'collect-mocks' },
+  '../work/useMockFolders': { useMockFolders: () => ({value:''}) },
+  '../work/MockFolders': { MockFolderPicker: 'mock-folder-picker', MockFolders: 'mock-folders', MockFolderSelect: 'mock-create-folder', BulkMockFolder: 'mock-bulk-folder' },
   react, 'react/jsx-runtime': { jsx, jsxs: jsx }, 'react-dom': { createPortal: node => node },
   'react-router-dom': {
     useNavigate: () => (...args) => navigations.push(args), useLocation: () => location,

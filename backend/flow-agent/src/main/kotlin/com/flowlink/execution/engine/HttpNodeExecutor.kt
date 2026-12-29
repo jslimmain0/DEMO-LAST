@@ -1,6 +1,7 @@
 package com.flowlink.execution.engine
 
 import com.flowlink.common.json.JsonService
+import com.flowlink.core.graph.AppScheme
 import com.flowlink.core.graph.GraphNode
 import com.flowlink.execution.config.ExecutionProperties
 import com.flowlink.execution.config.HttpClientConfig
@@ -37,6 +38,7 @@ class HttpNodeExecutor(
 ) {
 
     private val maxResponseBytes: Long = props.http.maxResponseBytes
+    private val appClient by lazy { HttpClientConfig().client(props, java.net.http.HttpClient.Redirect.NEVER) }
 
     /**
      * 한 노드의 HTTP 요청을 <b>조립만</b> 한다(전송하지 않음). server/client 모드 공통.
@@ -99,6 +101,15 @@ class HttpNodeExecutor(
                 }
                 headers[k] = tokens.stringify(tokens.fieldValue(f, ctx)).replace(Regex("[\\r\\n]+"), " ")
             }
+        }
+
+        node.appScheme?.let { app ->
+            // 앱 모드를 끄면 원래 헤더가 복원되도록 전송 직전에만 덮어쓴다.
+            headers.keys.removeIf { it.equals("User-Agent", ignoreCase = true) }
+            val ua = app.validateFor(node)
+            headers["User-Agent"] = ua
+            reqValues.keys.filter { it.equals("User-Agent", ignoreCase = true) }.forEach { reqValues[it] = ua }
+            reqValues["User-Agent"] = ua
         }
 
         // 4) 쿼리 파라미터 — 필드 또는 Raw(a=1&b=2 원문)
@@ -228,12 +239,17 @@ class HttpNodeExecutor(
         return try {
             val cs = charsetOf(node.charset)
             val finalHeaders = req.headers
-            val spec = restClient.method(HttpMethod.valueOf(req.method)).uri(uri)
+            val client = if (node.appScheme == null) restClient else appClient
+            val spec = client.method(HttpMethod.valueOf(req.method)).uri(uri)
                 .headers { h -> finalHeaders.forEach { (k, v) -> h.set(k, v) } }
             // 본문은 선택 문자셋으로 인코딩한 바이트로 전송(UTF-8이면 기존과 동일). 응답도 같은 문자셋으로 디코딩.
             val raw = (if (req.body != null) spec.body(req.body.toByteArray(cs)) else spec)
                 .exchange { _, response -> readRaw(response, cs) }
 
+            if (node.appScheme != null && raw.status in setOf(301, 302, 303, 307, 308) && raw.location?.let(AppScheme::isAppUri) == true) {
+                val value = mapOf("appScheme" to raw.location, "httpStatus" to raw.status)
+                return NodeResult.ok(raw.status, req.requestText, raw.text, value).copy(reqValues = req.reqValues)
+            }
             val value = withStatus(parseResponse(node.respType, raw, cs), raw.status)
             NodeResult.okHttp(raw.status, req.requestText, raw.text, value, req.reqValues)
         } catch (e: Exception) {
@@ -278,7 +294,7 @@ class HttpNodeExecutor(
             if (truncated) {
                 bytes = Arrays.copyOf(bytes, maxResponseBytes.toInt())
             }
-            return RawResponse(status, String(bytes, cs), bytes.size)
+            return RawResponse(status, String(bytes, cs), bytes.size, response.headers.getFirst("Location"))
         }
     }
 
@@ -462,7 +478,7 @@ class HttpNodeExecutor(
         }
     }
 
-    private data class RawResponse(val status: Int, val text: String, val byteLength: Int)
+    private data class RawResponse(val status: Int, val text: String, val byteLength: Int, val location: String? = null)
 
     /** 전송 전 조립된 HTTP 요청. client 모드에서 브라우저로 넘기는 페이로드의 원천이기도 하다. */
     data class BuiltRequest(

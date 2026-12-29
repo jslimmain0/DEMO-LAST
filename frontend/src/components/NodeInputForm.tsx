@@ -9,24 +9,32 @@ interface Props {
   disabled?: boolean
   submit?: string
   autoFocus?: boolean
+  hint?: string
+  initial?: Record<string, string | string[]>
   onConfirm?: (values: Record<string, unknown>) => void
   onCancel?: () => void
   onEdit?: (key: string) => void
 }
 
 // 노드 한 개에 해당하는 폼이다. 각 단계에서만 값을 유지하고, 다른 노드의 같은 키와 합치지 않는다.
-export function NodeInputForm({ input, disabled, submit, autoFocus, onConfirm, onCancel, onEdit }: Props) {
+export function NodeInputForm({ input, disabled, submit, autoFocus, hint, initial, onConfirm, onCancel, onEdit }: Props) {
   const fields = input.fields.length > 0 ? input.fields : [{ key: 'value', label: '값', type: 'string' }]
   const [values, setValues] = useState<Record<string, string>>(() =>
-    Object.fromEntries(fields.map(f => [f.key, f.type === 'boolean' ? 'false' : ''])))
+    Object.fromEntries(fields.map(f => {
+      const value = initial?.[f.key]
+      return [f.key, typeof value === 'string' ? value : f.type === 'boolean' ? 'false' : '']
+    })))
   const form = useRef<HTMLFormElement>(null)
   const [error, setError] = useState<{ key: string; message: string } | null>(null)
   const invalid = (key: string, message: string) => {
     setError({ key, message })
-    document.getElementById('fl-input-' + key)?.focus()
+    const row = Array.from(form.current?.querySelectorAll<HTMLElement>('[data-input-key]') ?? []).find(item => item.dataset.inputKey === key)
+    const control = row?.querySelector<HTMLElement>('input:not([type=hidden]),select,textarea')
+    if (control) control.focus()
+    else document.getElementById('fl-input-' + key)?.focus()
   }
   const confirm = () => {
-    if (disabled || !onConfirm || (form.current && !form.current.reportValidity())) return
+    if (disabled || !onConfirm) return
     const data = form.current && new FormData(form.current)
     const out: Record<string, unknown> = Object.create(null)
     for (const f of fields) {
@@ -61,7 +69,7 @@ export function NodeInputForm({ input, disabled, submit, autoFocus, onConfirm, o
     onConfirm(out)
   }
   return <form className="fa-form fl-node-form" ref={form} aria-label={input.nodeName || '사용자 입력'}
-    onSubmit={e => { e.preventDefault(); confirm() }} onChange={() => setError(null)} autoComplete="off"
+    noValidate onSubmit={e => { e.preventDefault(); confirm() }} autoComplete="off"
     onKeyDown={e => {
       if (e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229) return
       const tag = (e.target as HTMLElement).tagName
@@ -77,23 +85,25 @@ export function NodeInputForm({ input, disabled, submit, autoFocus, onConfirm, o
         const problem = error?.key === f.key && <small id={'fl-error-' + f.key} role="alert" className="fl-step-error">{error.message}</small>
         // 저장/단계 탐색 중에도 선택 컨트롤의 DOM을 유지한다.
         const editable = (control: ReactNode) =>
-          <div className={onEdit ? "ip-editable" : undefined} key={f.key + '/' + t}>
-            <div inert={!!onEdit && disabled}>{control}</div>
+          <div className={onEdit ? "ip-editable" : undefined} key={f.key + '/' + t} data-input-key={f.key}
+            onChange={() => { if (error?.key === f.key) setError(null) }}
+            onClick={() => { if (error?.key === f.key && isChoice(t)) setError(null) }}>
+            <fieldset className="ip-control" disabled={disabled}>{control}</fieldset>
             {onEdit && <button type="button" className="ip-edit-field" aria-label={name + ' 편집'} title={name + ' 편집'}
               onClick={() => onEdit(f.key)}><AppIcon name="pencil" size={14}/></button>}
           </div>
         if (isChoice(t)) return editable(<div key={f.key}>
-          <ChoiceField kind={t} name={f.key} label={name}
+          <ChoiceField saved={initial?.[f.key]} kind={t} name={f.key} label={name}
             options={f.options} required={f.required !== false} autoFocus={autoFocus && i === 0}/>
           {problem}
         </div>)
         const props = {
-          id: onConfirm ? 'fl-input-' + f.key : undefined, autoFocus: autoFocus && i === 0,
+          name: f.key, id: onConfirm ? 'fl-input-' + f.key : undefined, autoFocus: autoFocus && i === 0,
           required: f.required ?? t === 'number', 'aria-label': name,
           'aria-invalid': problem ? true : undefined, 'aria-describedby': problem ? 'fl-error-' + f.key : undefined,
           value: Object.hasOwn(values, f.key) ? values[f.key] : t === 'boolean' ? 'false' : '',
           onChange: (e: {target: {value: string}}) => {
-            setError(null)
+            if (error?.key === f.key) setError(null)
             setValues({ ...values, [f.key]: e.target.value })
           },
         }
@@ -108,6 +118,7 @@ export function NodeInputForm({ input, disabled, submit, autoFocus, onConfirm, o
       })}
     </fieldset>
     {onConfirm && <div className="wk-actions">
+      {hint && <small>{hint}</small>}
       {onCancel && <button type="button" className="wk-btn" disabled={disabled} onClick={onCancel}>중단</button>}
       <button type="submit" className="wk-btn primary" disabled={disabled}>
         {submit || '다음'}<AppIcon name="arrowRight" size={16}/>

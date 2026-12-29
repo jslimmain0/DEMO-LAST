@@ -1,0 +1,101 @@
+{
+  "name": "금액별 결제 확인",
+  "nodes": [
+    {
+      "id": "start",
+      "name": "시작",
+      "type": "start",
+      "cat": "start",
+      "x": 60,
+      "y": 160
+    },
+    {
+      "id": "order",
+      "name": "결제 정보",
+      "type": "input",
+      "cat": "input",
+      "x": -76,
+      "y": 333,
+      "waitFields": [
+        {
+          "id": "order-field",
+          "key": "amount",
+          "label": "결제 금액",
+          "type": "number",
+          "required": true,
+          "min": 1,
+          "integer": true
+        }
+      ]
+    },
+    {
+      "id": "threshold",
+      "name": "결제 금액 확인",
+      "type": "if",
+      "cat": "if",
+      "x": -76,
+      "y": 513,
+      "condition": "{{ amount@order }} >= 10000"
+    },
+    {
+      "id": "confirm",
+      "name": "추가 확인",
+      "type": "input",
+      "cat": "input",
+      "x": -304,
+      "y": 679,
+      "waitFields": [
+        {
+          "id": "confirm-field",
+          "key": "verify",
+          "label": "테스트 확인 번호",
+          "type": "string",
+          "required": true
+        }
+      ],
+      "waitMsg": "테스트용 숫자를 입력하세요. 실제 인증 번호는 사용하지 마세요."
+    },
+    {
+      "id": "end",
+      "name": "끝",
+      "type": "end",
+      "cat": "end",
+      "x": 60,
+      "y": 859
+    }
+  ],
+  "edges": [
+    {
+      "id": "start-order",
+      "from": "start",
+      "to": "order",
+      "fromPort": "out"
+    },
+    {
+      "id": "order-threshold",
+      "from": "order",
+      "to": "threshold",
+      "fromPort": "out"
+    },
+    {
+      "id": "threshold-end",
+      "from": "threshold",
+      "to": "end",
+      "fromPort": "false"
+    },
+    {
+      "id": "threshold-confirm",
+      "from": "threshold",
+      "to": "confirm",
+      "fromPort": "true"
+    },
+    {
+      "id": "confirm-end",
+      "from": "confirm",
+      "to": "end",
+      "fromPort": "out"
+    }
+  ],
+  "layoutDirection": "TB",
+  "resourceWorkspaceId": "public"
+}

@@ -20,6 +20,10 @@ class DesktopAccessFilterTest {
                 }
                 return MockHttpServletResponse().also { response -> filter.doFilter(req, response) { _, res -> res.writer.write("allowed") } }
             }
+            val presence = "/remote/ws/presence"
+            assertThat(call(presence).status).isEqualTo(401)
+            assertThat(call(presence, key = session.token, origin = "http://localhost:18180").status).isEqualTo(403)
+            assertThat(call(presence, key = session.token, origin = "http://127.0.0.1:18180").contentAsString).isEqualTo("allowed")
             assertThat(call().status).isEqualTo(401)
             assertThat(call(key = session.token).contentAsString).isEqualTo("allowed")
             for (path in listOf("/api/v1/plugins", "/api/v1/plugins/scripts", "/api/v1/plugins/api", "/api/v1/transforms", "/api/v1/transforms/plugin/preview", "/api/v1/codecs"))

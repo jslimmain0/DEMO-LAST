@@ -293,6 +293,10 @@ code, kbd, pre, samp { font-family: var(--fl-font-mono); letter-spacing: 0; }
   background: var(--fl-surface);
   transition: width var(--fl-dur-fast) var(--fl-ease), height var(--fl-dur-fast) var(--fl-ease), box-shadow var(--fl-dur-fast) var(--fl-ease), background var(--fl-dur-fast) var(--fl-ease);
 }
+.react-flow__handle.fl-handle:not(.connectable) {
+  visibility: hidden;
+  pointer-events: none;
+}
 .react-flow__node:hover .react-flow__handle.fl-handle,
 .react-flow__handle.fl-handle:hover {
   width: 16px;

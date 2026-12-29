@@ -91,7 +91,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const currentTransport = desktop && current.origin === 'server' ? serverApi : localApi
   const currentResourceBase = current.origin === 'server' ? serverUrl : undefined
   const currentLogin = desktop && current.origin === 'server' ? login : null
-  const ownedApi = useMemo(() => createApi(currentTransport, current.id, currentResourceBase, currentLogin), [currentTransport, current.id, currentResourceBase, currentLogin])
+  const ownedApi = useMemo(() => createApi(currentTransport, current.id, currentResourceBase, currentLogin, !!desktop && current.origin === 'local'), [currentTransport, current.id, currentResourceBase, currentLogin, desktop, current.origin])
   const api = useMemo(() => ({
     ...ownedApi,
     secretsApi: remote.secretsApi,
@@ -113,7 +113,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }
   const agentApi = useCallback((origin: WorkspaceOrigin, workspaceId?: string) => {
     if (origin === 'local') {
-      const pc = createApi(localApi, workspaces.find(w => w.origin === 'local')?.id ?? 'local')
+      const pc = createApi(localApi, workspaces.find(w => w.origin === 'local')?.id ?? 'local', undefined, null, !!desktop)
       // 웹에서 PC 노드가 포함된 실행 계획을 열어도 서버에 PC 환경을 요청하지 않는다.
       return desktop ? pc : { ...pc, environmentsApi: unavailableEnvironments }
     }

@@ -26,6 +26,17 @@ export function foldersById(folders: FolderSummary[]) {
     return [f.id,{label:names.join(' / '),ids}] as const
   }).sort((a,b) => compareNames(a[1].label,b[1].label)))
 }
+/** Mock 목록은 하위 폴더도 함께 보여 주므로 카드의 바로가기에도 같은 범위를 쓴다. */
+export function folderMockCounts(folders: FolderSummary[], paths = foldersById(folders)) {
+  const counts = new Map<string, number>()
+  for (const folder of folders) {
+    if (!folder.mockCount) continue
+    for (const id of paths.get(folder.id)?.ids ?? []) {
+      counts.set(id, (counts.get(id) ?? 0) + folder.mockCount)
+    }
+  }
+  return counts
+}
 const compact = (s:string) => s.normalize('NFC').toLowerCase().replace(/\s+/gu,'')
 export function matches(s:string, search:string) {
   const q = compact(search)
@@ -111,7 +122,7 @@ export function keysFor(nodes: GraphNode[], source: 'env' | 'input') {
   return [...keys]
 }
 
-function resultKeyOK(path: string) {
+export function resultKeyOK(path: string) {
   if (typeof path !== 'string' || path.split(/[.[\]]/).some(k => ['__proto__', 'prototype', 'constructor'].includes(k))) return false
   if (keyOK(path)) return true
   return path.length <= 256 && /^(?:[\w가-힣-]+|\[\d+\])(?:\.[\w가-힣-]+|\[\d+\])*$/.test(path)

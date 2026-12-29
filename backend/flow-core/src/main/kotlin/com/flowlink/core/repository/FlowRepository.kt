@@ -8,6 +8,9 @@ import org.springframework.data.repository.query.Param
 import java.util.Optional
 import java.util.UUID
 
+/** Mock 사용처 조회에 필요한 버전 정보. 목록을 갱신할 때 그래프 CLOB은 변경된 항목만 읽는다. */
+data class UsageHead(val id: UUID, val workspaceId: UUID?, val name: String, val versionNo: Int)
+
 interface FlowRepository : JpaRepository<Flow, UUID> {
 
     @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
@@ -15,6 +18,10 @@ interface FlowRepository : JpaRepository<Flow, UUID> {
     fun locked(@Param("id") id: UUID): Flow?
 
     fun findByTenantIdAndArchivedFalseOrderByUpdatedAtDesc(tenantId: String): List<Flow>
+
+    @Query("""select new com.flowlink.core.repository.UsageHead(f.id, f.workspaceId, f.name, f.currentVersion)
+        from Flow f where f.tenantId = :tenant and f.archived = false order by f.updatedAt desc""")
+    fun usageHeads(@Param("tenant") tenant: String): List<UsageHead>
 
     // 워크스페이스 스코프 목록 — null=공용(레거시 데이터 포함)
     fun findByTenantIdAndArchivedFalseAndWorkspaceIdIsNullOrderByUpdatedAtDesc(tenantId: String): List<Flow>

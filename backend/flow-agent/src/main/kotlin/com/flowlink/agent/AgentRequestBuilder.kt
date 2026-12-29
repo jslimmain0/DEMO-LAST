@@ -102,6 +102,12 @@ class AgentRequestBuilder(private val json: JsonService, private val tokens: Tok
             // 모든 HTTP 응답은 상태 코드와 통짜/파싱 실패 본문을 기본 출력으로 제공한다.
             outputs.add("body")
             outputs.add("httpStatus")
+            // 앱 모드에서만 지정한 경로와 리다이렉트 주소를 허용한다. 명시한 agentOutputs가 항상 우선한다.
+            node.appScheme?.let { app ->
+                app.validateFor(node)
+                if (!app.isSecret(node, "appScheme")) outputs.add("appScheme")
+                app.responseKey?.let { outputs.add(it) }
+            }
         }
         if (node.nodeType().name in setOf("SET", "IF", "ASSERT")) {
             outputs.addAll(node.vars.orEmpty().filterNot { it.secret }.mapNotNull { it.key })

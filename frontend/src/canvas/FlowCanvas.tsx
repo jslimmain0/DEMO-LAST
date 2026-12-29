@@ -12,7 +12,12 @@ import { presence } from '../lib/presence'
 import { BranchNode } from './BranchNode'
 import { DeletableEdge } from './DeletableEdge'
 import { GroupNode } from './GroupNode'
-import { NodeAddMenu } from './NodeAddMenu'
+import { useStepActions } from './stepActions'
+import { canBypass } from './stepEdit'
+import { PALETTE } from './nodeFactory'
+import { useStepConnections } from './useStepConnections'
+import { edgeOption, firstStepSource, isTask } from './stepTargets'
+import { stepBounds, stepSize } from './arrangeSteps'
 import { NodeCard } from './NodeCard'
 import { NoteNode } from './NoteNode'
 import { PresenceOverlay } from './PresenceOverlay'
@@ -56,7 +61,7 @@ function reclaimCanvasFocus() {
   if (sel && !sel.isCollapsed) sel.removeAllRanges()
 }
 
-export function FlowCanvas({ onExpandProps, inactive = false }: { onExpandProps?: () => void; inactive?: boolean } = {}) {
+export function FlowCanvas({ onExpandProps, inactive = false, layoutTick=0, onInteractiveChange }: { onInteractiveChange?: (value:boolean)=>void; onExpandProps?: () => void; inactive?: boolean; layoutTick?:number } = {}) {
   const scope = useWorkspace()
 
   const nodes = useEditorStore((s) => s.nodes)
@@ -83,8 +88,7 @@ export function FlowCanvas({ onExpandProps, inactive = false }: { onExpandProps?
   const onEdgesChange = useEditorStore((s) => s.onEdgesChange)
   const onConnect = useEditorStore((s) => s.onConnect)
   const selectNode = useEditorStore((s) => s.selectNode)
-  const addNode = useEditorStore((s) => s.addNode)
-  const addNodeFromTemplate = useEditorStore((s) => s.addNodeFromTemplate)
+  const steps = useStepActions()
   const deleteNode = useEditorStore((s) => s.deleteNode)
   const duplicateSelection = useEditorStore((s) => s.duplicateSelection)
   const copySelection = useEditorStore(s => s.copySelection)
@@ -108,6 +112,7 @@ export function FlowCanvas({ onExpandProps, inactive = false }: { onExpandProps?
   const focusTick = useEditorStore((s) => s.focusTick)
   const { screenToFlowPosition, fitBounds, zoomTo, setCenter, getZoom, getViewport, setViewport } = useReactFlow()
   const canvasRef = useRef<HTMLDivElement>(null)
+  const connections = useStepConnections(canvasRef)
   const [compactMinimap, setCompactMinimap] = useState(false)
   useEffect(() => {
     if (inactive) return
@@ -123,8 +128,19 @@ export function FlowCanvas({ onExpandProps, inactive = false }: { onExpandProps?
       setCompactMinimap(width <= 600)
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => {
-        const { selectedId: selected, nodes } = useEditorStore.getState()
+        const { selectedId: selected, nodes, edges } = useEditorStore.getState()
+        const empty = firstStepSource(nodes,edges)
+        if (empty && nodes.length===1) {
+          void setViewport(getViewportForBounds({...empty.position,width:TERMINAL_W,height:width<=495 ? 235 : 190},
+            width,height,0.5,1,0.14),{duration:0})
+          return
+        }
         if (!selected) return
+        const scale=getZoom()
+        if (nodes.length<=5 && scale>=0.68 && scale<=1.01 && nodes.every(n=>!['group','note'].includes(String(n.data.type)))) {
+          const next = getViewportForBounds(stepBounds(nodes), width, Math.max(120, height - 52), 0.1, 1, 0.10)
+          if (next.zoom>=0.69) { void setViewport(next,{duration:0}); return }
+        }
         const element = canvas.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(selected)}"]`)
         if (!element) return
         const outer = canvas.getBoundingClientRect(), node = element.getBoundingClientRect()
@@ -142,7 +158,7 @@ export function FlowCanvas({ onExpandProps, inactive = false }: { onExpandProps?
     })
     observer.observe(canvas)
     return () => { observer.disconnect(); cancelAnimationFrame(frame) }
-  }, [inactive, getViewport, setViewport])
+  }, [inactive, getViewport, setViewport, getZoom])
   // 노드 바로가기 — focusNode 신호가 오면 그 노드를 화면 중앙으로(줌 유지, 최소 1)
   useEffect(() => {
     if (focusTick === 0) return
@@ -155,40 +171,35 @@ export function FlowCanvas({ onExpandProps, inactive = false }: { onExpandProps?
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusTick])
   // QoL: 미니맵/그리드 표시 토글(localStorage), 노드 우클릭 컨텍스트 메뉴
-  const [showMinimap, setShowMinimap] = useState(() => localStorage.getItem('fl:canvas:minimap') !== '0')
+  // 작은 흐름에서는 끝 노드와 연결선이 가려지지 않게 두되 직접 켠 설정은 기억한다.
+  const [mapChoice, setMapChoice] = useState(() => localStorage.getItem('fl:canvas:minimap'))
+  const showMinimap = mapChoice == null ? nodes.length > 7 : mapChoice === '1'
   const [showGrid, setShowGrid] = useState(() => localStorage.getItem('fl:canvas:grid') !== '0')
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; nodeId: string; nodeType: string } | null>(null)
-  // 빈 캔버스 우클릭/더블클릭·엣지 드래그를 빈 곳에 놓으면 뜨는 노드 추가 메뉴
-  const [addMenu, setAddMenu] = useState<{ x: number; y: number; flowPos: { x: number; y: number }; from?: { nodeId: string; handle: string } } | null>(null)
-  const openAddMenu = (clientX: number, clientY: number, from?: { nodeId: string; handle: string }) =>
-    setAddMenu({ x: clientX, y: clientY, flowPos: screenToFlowPosition({ x: clientX, y: clientY }), from })
-  const addFromMenu = (type: NodeType) => {
-    if (!addMenu) return
-    const newId = addNode(type, addMenu.flowPos)
-    if (addMenu.from) onConnect({ source: addMenu.from.nodeId, target: newId, sourceHandle: addMenu.from.handle, targetHandle: null })
-    setAddMenu(null)
+  const openFree = (x:number,y:number) => {
+    if (steps.enabled) steps.open({x,y},{target:{kind:'free',position:screenToFlowPosition({x,y})},title:'따로 놓기'})
   }
-  // Ctrl/⌘+K — 화면 중앙에 빠른 노드 추가 메뉴
-  useEffect(() => {
-    if (inactive) {
-      setCtxMenu(null)
-      setAddMenu(null)
-      return
-    }
-    const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null
-      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return // 입력 중(코드 편집기 포함)엔 양보
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.code === 'KeyK' || e.key === 'k')) {
-        e.preventDefault()
-        openAddMenu(window.innerWidth / 2, window.innerHeight / 2 - 60)
+  useEffect(()=>{
+    if (!steps.enabled) { setCtxMenu(null); return }
+    const onKey = (event: KeyboardEvent) => {
+      const el = event.target as HTMLElement | null
+      if (event.defaultPrevented || event.isComposing || el?.closest('input, textarea, select, [contenteditable=true], [role=dialog], .fl-env-menu')) return
+      if (event.key === 'Escape') { setCtxMenu(null); return }
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && (event.code === 'KeyK' || event.key === 'k')) {
+        const rect = canvasRef.current?.getBoundingClientRect()
+        if (!rect) return
+        event.preventDefault()
+        steps.open({x:rect.left + rect.width/2 - 110, y:rect.top + Math.max(12,rect.height/2 - 188)})
       }
     }
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-    // openAddMenu 는 안정적인 setter/훅 참조만 사용 — 최초 클로저로 충분
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [inactive])
-  const toggleMinimap = () => setShowMinimap((v) => { localStorage.setItem('fl:canvas:minimap', v ? '0' : '1'); return !v })
+    return () => window.removeEventListener('keydown',onKey)
+  },[steps])
+  const toggleMinimap = () => {
+    const next = showMinimap ? '0' : '1'
+    localStorage.setItem('fl:canvas:minimap', next)
+    setMapChoice(next)
+  }
   const toggleGrid = () => setShowGrid((v) => { localStorage.setItem('fl:canvas:grid', v ? '0' : '1'); return !v })
   const SINGLE_OK = new Set(['http', 'set', 'if', 'switch', 'assert', 'transform', 'tcp'])
 
@@ -196,84 +207,118 @@ export function FlowCanvas({ onExpandProps, inactive = false }: { onExpandProps?
   // fitView 는 측정 완료된 노드만 bounds 에 넣어 초기 로드 시 일부만 맞춘다. 그래서 노드 위치로
   // bounds 를 직접 계산해 fitBounds 로 맞춘다(측정에 비의존 — 로드 즉시 전체 그래프가 정확히 잡힌다).
   const didFit = useRef<string | null>(null)
+  const lastLayout = useRef(layoutTick)
   const fitCount = useRef(nodes.length)
   const reducedMotion = useRef(false)
   useEffect(() => {
     reducedMotion.current = window.matchMedia('(prefers-reduced-motion: reduce)').matches
   }, [])
   useEffect(() => {
-    // 페이지에서 단계를 추가했을 때만 다시 맞춘다. 일반 탭 전환은 마지막 확대와 위치를 유지한다.
-    const addedOnPage = inactive && fitCount.current !== nodes.length
+    // 페이지에서 단계 추가 또는 자동 정렬 시 다시 맞춘다. 일반 탭 전환은 마지막 확대와 위치를 유지한다.
+    const countChanged = fitCount.current !== nodes.length
+    const addedOnPage = countChanged && (inactive || nodes.length <= 1)
     fitCount.current = nodes.length
-    if (nodes.length === 0 || (didFit.current === flowId && !addedOnPage)) return
+    const arranged = lastLayout.current !== layoutTick
+    lastLayout.current = layoutTick
+    if (nodes.length === 0 || (didFit.current === flowId && !addedOnPage && !arranged)) return
     didFit.current = flowId // 플로우 전환 시(이전 노드 잔여 → 새 노드)마다 정확히 1회
-    const NODE_H = 96 // 높이만 근사 — 폭은 공유 NODE_W(고정)
-    // 영역 박스는 groupW/groupH 만큼 차지 — bounds 에 실제 크기를 반영한다
-    const dims = nodes.map((n) => {
-      const d = n.data as { type?: string; groupW?: number; groupH?: number }
-      return d.type === 'group' ? { w: d.groupW ?? 396, h: d.groupH ?? 264 } : d.type === 'start' || d.type === 'end' ? { w: TERMINAL_W, h: 85 } : { w: NODE_W, h: NODE_H }
-    })
-    const minX = Math.min(...nodes.map((n) => n.position.x))
-    const minY = Math.min(...nodes.map((n) => n.position.y))
-    const maxX = Math.max(...nodes.map((n, i) => n.position.x + dims[i].w))
-    const maxY = Math.max(...nodes.map((n, i) => n.position.y + dims[i].h))
-    const rect = { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
+    const first = firstStepSource(nodes,useEditorStore.getState().edges)
+    const rect = stepBounds(nodes, first)
     const canvas = canvasRef.current
-    if (canvas) void setViewport(getViewportForBounds(rect, canvas.clientWidth, canvas.clientHeight, 0.1, 1, 0.22), { duration: reducedMotion.current ? 0 : 220 })
-  }, [nodes, flowId, setViewport, inactive])
+    if (canvas) void setViewport(getViewportForBounds(rect, canvas.clientWidth, canvas.clientHeight, 0.1, 1, 0.22), { duration: reducedMotion.current || first ? 0 : 220 })
+  }, [nodes, flowId, setViewport, inactive,layoutTick])
   // 선택(없으면 전체) 영역을 화면에 꽉 채움 — 큰 서브그래프를 한눈에
   const fitToSelection = useCallback(() => {
     const all = useEditorStore.getState().nodes
     const sel = all.filter((n) => n.selected)
     const target = sel.length ? sel : all
     if (!target.length) return
-    const dims = target.map((n) => {
-      const d = n.data as { type?: string; groupW?: number; groupH?: number }
-      return d.type === 'group' ? { w: d.groupW ?? 396, h: d.groupH ?? 264 } : d.type === 'start' || d.type === 'end' ? { w: TERMINAL_W, h: 85 } : { w: NODE_W, h: 96 }
-    })
-    const minX = Math.min(...target.map((n) => n.position.x))
-    const minY = Math.min(...target.map((n) => n.position.y))
-    const maxX = Math.max(...target.map((n, i) => n.position.x + dims[i].w))
-    const maxY = Math.max(...target.map((n, i) => n.position.y + dims[i].h))
-    fitBounds({ x: minX, y: minY, width: maxX - minX, height: maxY - minY }, { padding: 0.2, duration: reducedMotion.current ? 0 : 220 })
+    fitBounds(stepBounds(target), { padding: 0.2, duration: reducedMotion.current ? 0 : 220 })
   }, [fitBounds])
-  // 연결 중에는 핸들을 키워(자석 타겟) 잡기 쉽게 — CSS .fl-canvas.connecting 으로 제어
-  const [connecting, setConnecting] = useState(false)
-  // 창 밖에서 포인터를 떼거나 포커스를 잃어 onConnectEnd 가 누락돼도 확대 상태가 고착되지 않도록 복구
-  useEffect(() => {
-    const reset = () => setConnecting(false)
-    window.addEventListener('blur', reset)
-    return () => window.removeEventListener('blur', reset)
-  }, [])
-
-  const onDrop = useCallback(
-    (e: DragEvent<HTMLDivElement>) => {
-      e.preventDefault()
-      const raw = screenToFlowPosition({ x: e.clientX, y: e.clientY })
-      const pos = { x: snap(raw.x), y: snap(raw.y) } // 드롭 위치도 그리드에 맞춘다
-      const template = e.dataTransfer.getData('application/flowlink-template')
-      if (template) {
-        try {
-          addNodeFromTemplate(JSON.parse(template) as GraphNode, pos)
-        } catch {
-          /* 잘못된 템플릿 페이로드 무시 */
+  // Reveal the added step after the inspector and node have been measured. Preserve manual zoom for long flows.
+  useEffect(()=>{
+    if (inactive) return
+    let frame = 0
+    const unsub = useEditorStore.subscribe((state,previous)=>{
+      if (state.flowId !== previous.flowId || state.nodes === previous.nodes) return
+      const connecting = state.edges.length > previous.edges.length
+      if (!connecting && state.nodes.length === previous.nodes.length) return
+      // A new path can push the end below the fold, even with no node selected.
+      const target = connecting && state.nodes.length === previous.nodes.length ? state.edges.at(-1)?.target : undefined
+      const movedEnd = target && state.nodes.find(n => n.id === target && n.data.type === 'end' &&
+        n.position !== previous.nodes.find(p => p.id === target)?.position)
+      const id = movedEnd ? target : state.selectedId
+      if (!id) return
+      const newToGraph = !previous.nodes.some(n => n.id === id)
+      const joined = connecting && !previous.edges.some(e => e.source === id || e.target === id)
+      if (!newToGraph && !joined && !movedEnd) return
+      cancelAnimationFrame(frame)
+      frame=requestAnimationFrame(()=>{
+        const canvas=canvasRef.current
+        if (!canvas || useEditorStore.getState().selectedId !== state.selectedId) return
+        const all = useEditorStore.getState().nodes
+        const n = all.find(node=>node.id===id)
+        if (!n) return
+        const {width,height}=stepSize(n)
+        const w=canvas.clientWidth, h=canvas.clientHeight
+        if (w<=0 || h<=0) return
+        const zoom=Math.min(1,getZoom())
+        if (all.length <= 5 && zoom >= (movedEnd ? 0.69 : 0.85) && all.every(node => !['group', 'note'].includes(String(node.data.type)))) {
+          const fitted = getViewportForBounds(stepBounds(all), w, Math.max(120, h - 52), 0.1, 1, 0.10)
+          if (fitted.zoom >= 0.69) {
+            void setViewport(fitted, { duration: 0 })
+            return
+          }
         }
-        return
-      }
-      const type = e.dataTransfer.getData('application/flowlink-node') as NodeType
-      if (!type) return
-      addNode(type, pos)
-    },
-    [screenToFlowPosition, addNode, addNodeFromTemplate],
-  )
+        const view=getViewport()
+        const box={x:n.position.x*view.zoom+view.x,y:n.position.y*view.zoom+view.y,width:width*view.zoom,height:(height+58)*view.zoom}
+        const viewport=revealNodeViewport(box,{width:w,height:Math.max(100,h-52)},view,true)
+        if (viewport) void setViewport(viewport,{duration:0})
+      })
+    })
+    return ()=>{unsub();cancelAnimationFrame(frame)}
+  },[inactive,getViewport,getZoom,setViewport])
+
+  const onDrop = (e:DragEvent<HTMLDivElement>) => {
+    e.preventDefault()
+    if (!steps.enabled) return
+    const at={x:e.clientX,y:e.clientY}
+    const point=screenToFlowPosition(at)
+    const position={x:snap(point.x),y:snap(point.y)}
+    const template = e.dataTransfer.getData('application/flowlink-template')
+    let item: GraphNode | NodeType = e.dataTransfer.getData('application/flowlink-node') as NodeType
+    if (template) {
+      try { item=JSON.parse(template) } catch { return }
+    }
+    if (!item) return
+    const type=typeof item === 'string' ? item : item.type
+    if (!PALETTE.some(p=>p.type===type)) return
+    const element=e.target as Element
+    const id=element.closest<HTMLElement>('[data-edge]')?.dataset.edge || element.closest('.react-flow__edge')?.querySelector('.react-flow__edge-path')?.id
+    const edge=edges.find(e=>e.id===id)
+    if (edge && isTask(type)) { steps.open(at,edgeOption(edge,nodes),item); return }
+    const start=firstStepSource(nodes,edges)
+    if (start && isTask(type) && !e.shiftKey) {
+      steps.open(at,{target:{kind:'first',source:start.id},title:'첫 단계'},item)
+      return
+    }
+    steps.open(at,{target:{kind:'free',position},title:'따로 놓기'},item)
+  }
 
   return (
     <div
       ref={canvasRef}
       role="application"
       aria-label="워크플로 캔버스"
-      className={connecting ? 'fl-canvas connecting' : 'fl-canvas'}
+      className={connections.connecting ? 'fl-canvas connecting' : 'fl-canvas'}
+      data-picking={connections.clickPort?.type}
       style={{ width: '100%', height: '100%', position: 'relative' }}
+      onClickCapture={e=>{
+        if (!connections.clickPort || (e.target as Element).closest('.react-flow__handle')) return
+        const id = (e.target as Element).closest<HTMLElement>('.react-flow__node')?.dataset.id
+        // 연결 중에는 카드 안의 경로·페이지 버튼을 눌러도 해당 카드를 연결한다.
+        if (id && connections.attachClicked(id)) { e.preventDefault(); e.stopPropagation() }
+      }}
       onDrop={onDrop}
       onDragOver={(e) => {
         e.preventDefault()
@@ -286,30 +331,38 @@ export function FlowCanvas({ onExpandProps, inactive = false }: { onExpandProps?
       }}
       onPointerLeave={() => presence.hideCursor()}
     >
+      {steps.enabled && !nodes.some(n=>n.data.type==='start') &&
+        <button className="fl-add-start" type="button" onClick={e=>{
+          const {left,bottom}=e.currentTarget.getBoundingClientRect()
+          steps.open({x:left,y:bottom},{target:{kind:'free'},title:'시작 추가'},'start')
+        }}><AppIcon name="plus" size={16}/>시작 추가</button>}
+      {connections.clickPort && <button type="button" className="fl-pick-note" onClick={connections.cancel}>
+        {connections.clickPort.type==='source' ? '이어질 노드를 선택하세요' : '앞 노드를 선택하세요'}<span>취소 · Esc</span>
+      </button>}
       {selectedCount >= 2 && (
         <div className="fl-selection-toolbar nodrag nopan" role="toolbar" aria-label="선택 노드 퀵 메뉴" onPointerDown={e => e.stopPropagation()}>
           <span className="fl-selection-count">{selectedCount}개 선택</span>
           {agentSelectableCount > 0 && <div className="fl-selection-agent" role="group" aria-label="실행 위치 일괄 변경">
             <span title="HTTP · TCP 호출 노드에 적용">호출 위치 · {agentSelectableCount}개</span>
-            <button aria-pressed={agentSelectableCount > 0 && localCount === agentSelectableCount} title="선택 노드를 내 PC에서 실행" disabled={wsReadOnly || scope.loading || !agentSelectableCount} onClick={() => changeSelectedAgent('local')}>내 PC · {localCount}</button>
-            <button aria-pressed={agentSelectableCount > 0 && serverCount === agentSelectableCount} title="선택 노드를 서버에서 실행" disabled={wsReadOnly || scope.loading || !agentSelectableCount} onClick={() => changeSelectedAgent('server')}>서버 · {serverCount}</button>
+            <button aria-pressed={agentSelectableCount > 0 && localCount === agentSelectableCount} title="선택 노드를 내 PC에서 실행" disabled={!steps.enabled || scope.loading || !agentSelectableCount} onClick={() => changeSelectedAgent('local')}>내 PC · {localCount}</button>
+            <button aria-pressed={agentSelectableCount > 0 && serverCount === agentSelectableCount} title="선택 노드를 서버에서 실행" disabled={!steps.enabled || scope.loading || !agentSelectableCount} onClick={() => changeSelectedAgent('server')}>서버 · {serverCount}</button>
           </div>}
           <div className="fl-selection-actions" role="group" aria-label="선택 노드 작업">
             <button title="다른 워크플로에도 Ctrl+V로 붙여넣기" onClick={() => { const n = copySelection(); toast(n ? `${n}개 노드 복사됨 — Ctrl+V로 붙여넣기` : '노드를 복사하지 못했습니다.', n ? 'ok' : 'error') }}>복사</button>
-            <button disabled={wsReadOnly} title="연결과 바인딩을 함께 복제 (Ctrl+D)" onClick={() => { const n = duplicateSelection(); if (n) toast(`${n}개 노드 복제됨`, 'ok') }}>복제</button>
-            <button disabled={wsReadOnly} onClick={() => setSelectionCollapsed(true)}>접기</button>
-            <button disabled={wsReadOnly} onClick={() => setSelectionCollapsed(false)}>펼치기</button>
+            <button disabled={!steps.enabled} title="연결과 바인딩을 함께 복제 (Ctrl+D)" onClick={() => { const n = duplicateSelection(); if (n) toast(`${n}개 노드 복제됨`, 'ok') }}>복제</button>
+            <button disabled={!steps.enabled} onClick={() => setSelectionCollapsed(true)}>접기</button>
+            <button disabled={!steps.enabled} onClick={() => setSelectionCollapsed(false)}>펼치기</button>
             <button onClick={fitToSelection}>화면 맞춤</button>
-            <button className="fl-selection-delete" disabled={wsReadOnly} title="선택 노드와 연결 삭제 · Ctrl+Z로 되돌리기" onClick={() => { const n = deleteSelection(); if (n) toast(`${n}개 노드 삭제됨 — Ctrl+Z로 되돌리기`, 'ok') }}>삭제</button>
+            <button className="fl-selection-delete" disabled={!steps.enabled} title="선택 노드와 연결 삭제 · Ctrl+Z로 되돌리기" onClick={() => { const n = deleteSelection(); if (n) toast(`${n}개 노드 삭제됨 — Ctrl+Z로 되돌리기`, 'ok') }}>삭제</button>
             <button title="Esc" onClick={() => selectNode(null)}>선택 해제</button>
           </div>
           <div className="fl-selection-align" role="group" aria-label="선택 노드 정렬">
           {([['left', '⇤', '왼쪽'], ['centerX', '⇔', '가로 가운데'], ['right', '⇥', '오른쪽'], ['top', '⤒', '위'], ['centerY', '⇕', '세로 가운데'], ['bottom', '⤓', '아래']] as const).map(([k, ic, t]) => (
-            <button key={k} disabled={wsReadOnly} onClick={() => alignNodes(k)} title={`${t} 정렬`} aria-label={`${t} 정렬`} style={alignBtn}>{ic}</button>
+            <button key={k} disabled={!steps.enabled} onClick={() => alignNodes(k)} title={`${t} 정렬`} aria-label={`${t} 정렬`} style={alignBtn}>{ic}</button>
           ))}
           {selectedCount >= 3 && <span style={{ width: 1, height: 16, background: 'var(--fl-border)', margin: '0 2px' }} />}
-          {selectedCount >= 3 && <button disabled={wsReadOnly} onClick={() => distributeNodes('x')} title="가로 균등 분배" style={alignBtn}>↔</button>}
-          {selectedCount >= 3 && <button disabled={wsReadOnly} onClick={() => distributeNodes('y')} title="세로 균등 분배" style={alignBtn}>↕</button>}
+          {selectedCount >= 3 && <button disabled={!steps.enabled} onClick={() => distributeNodes('x')} title="가로 균등 분배" style={alignBtn}>↔</button>}
+          {selectedCount >= 3 && <button disabled={!steps.enabled} onClick={() => distributeNodes('y')} title="세로 균등 분배" style={alignBtn}>↕</button>}
           </div>
           {agentSelectableCount > 0 && agentSelectableCount < selectedCount && <span className="fl-selection-hint">호출 위치 변경은 HTTP·TCP 노드에만 적용</span>}
         </div>
@@ -324,19 +377,16 @@ export function FlowCanvas({ onExpandProps, inactive = false }: { onExpandProps?
         onEdgesChange={onEdgesChange}
         onConnect={onConnect}
         onReconnect={(oldEdge, newConn) => updateEdge(oldEdge.id, newConn)}
-        isValidConnection={(c) => !useEditorStore.getState().edges.some((e) => e.source === c.source && e.target === c.target && (e.sourceHandle ?? 'out') === (c.sourceHandle ?? 'out'))}
-        onConnectStart={() => setConnecting(true)}
-        onConnectEnd={(event, connectionState) => {
-          setConnecting(false)
-          // 엣지를 노드가 아닌 빈 곳에 놓으면 → 그 위치에 노드 추가 메뉴(고르면 자동 연결)
-          if (connectionState.isValid) return
-          const from = connectionState.fromNode
-          if (!from) return
-          const pt = 'changedTouches' in event ? event.changedTouches[0] : (event as MouseEvent)
-          openAddMenu(pt.clientX, pt.clientY, { nodeId: from.id, handle: connectionState.fromHandle?.id ?? 'out' })
+        {...connections.handlers}
+        nodesConnectable={!wsReadOnly}
+        connectOnClick={steps.enabled}
+        nodesDraggable={!wsReadOnly}
+        edgesReconnectable={!wsReadOnly && steps.enabled}
+        onBeforeDelete={async ({nodes:removed,edges:links})=>{
+          if (steps.enabled && !document.querySelector('[role="dialog"][aria-modal="true"]')) useEditorStore.getState().removeElements(removed.map(n=>n.id),links.map(e=>e.id))
+          return false
         }}
-        onClickConnectStart={() => setConnecting(true)}
-        onClickConnectEnd={() => setConnecting(false)}
+        zoomOnDoubleClick={false}
         connectionRadius={45}
         connectionLineStyle={connectionLineStyle}
         snapToGrid
@@ -347,21 +397,27 @@ export function FlowCanvas({ onExpandProps, inactive = false }: { onExpandProps?
         panOnDrag={[0, 1]}
         multiSelectionKeyCode={['Control', 'Meta', 'Shift']}
         disableKeyboardA11y
-        onNodeClick={(event, n) => { reclaimCanvasFocus(); if (!event.ctrlKey && !event.metaKey && !event.shiftKey) selectNode(n.id) }}
-        onPaneClick={() => { reclaimCanvasFocus(); selectNode(null); setCtxMenu(null); setAddMenu(null) }}
+        onNodeClick={(event,n)=>{
+          if ((event.target as Element).closest('.react-flow__handle')) return
+          if (connections.attachClicked(n.id)) return
+          reclaimCanvasFocus()
+          if (!event.ctrlKey && !event.metaKey && !event.shiftKey) selectNode(n.id)
+        }}
+        onPaneClick={() => { reclaimCanvasFocus(); selectNode(null); setCtxMenu(null); connections.cancel(); steps.close() }}
         onNodeDragStart={() => reclaimCanvasFocus()}
         onNodeContextMenu={(e, n) => { e.preventDefault(); if (!n.selected) selectNode(n.id); setCtxMenu({ x: e.clientX, y: e.clientY, nodeId: n.id, nodeType: (n.data as { type?: string }).type ?? '' }) }}
         onSelectionContextMenu={(e, selected) => { e.preventDefault(); const n = selected[0]; if (n) setCtxMenu({ x: e.clientX, y: e.clientY, nodeId: n.id, nodeType: String(n.data.type ?? '') }) }}
-        onPaneContextMenu={(e) => { e.preventDefault(); openAddMenu((e as MouseEvent).clientX, (e as MouseEvent).clientY) }}
-        onDoubleClick={(e) => { if ((e.target as HTMLElement)?.classList?.contains('react-flow__pane')) openAddMenu(e.clientX, e.clientY) }}
-        onMoveStart={() => { setCtxMenu(null); setAddMenu(null) }}
-        deleteKeyCode={inactive ? null : ['Delete', 'Backspace']}
+        onPaneContextMenu={(e) => { e.preventDefault(); openFree((e as MouseEvent).clientX, (e as MouseEvent).clientY) }}
+        onDoubleClick={(e) => { if ((e.target as HTMLElement)?.classList?.contains('react-flow__pane')) openFree(e.clientX, e.clientY) }}
+        // 우클릭으로 속성 패널이 열리면 자동으로 화면을 맞춘다. 사용자가 이동한 경우에만 메뉴를 닫는다.
+        onMoveStart={event => { if (event) setCtxMenu(null) }}
+        deleteKeyCode={!steps.enabled || inactive ? null : ['Delete', 'Backspace']}
         proOptions={{ hideAttribution: true }}
       >
         {showGrid && <Background gap={24} color="var(--fl-canvas-grid)" />}
-        {showMinimap && (
+        {showMinimap && nodes.length > 4 && !connections.connecting && (
           <MiniMap
-            style={compactMinimap ? { width: 112, height: 84 } : undefined}
+            style={compactMinimap ? { width: 106, height: 72 } : { width: 146, height: 96 }}
             pannable
             zoomable
             nodeColor={(n) => catColor((n.data as { cat?: string }).cat)}
@@ -370,10 +426,10 @@ export function FlowCanvas({ onExpandProps, inactive = false }: { onExpandProps?
             bgColor="var(--fl-surface)"
           />
         )}
-        <Controls className="fl-horizontal-controls">
+        <Controls className="fl-horizontal-controls" showInteractive={!wsReadOnly} onInteractiveChange={onInteractiveChange}>
           <ControlButton onClick={() => zoomTo(1, { duration: 200 })} title="줌 100%" aria-label="줌 100%"><span style={{ fontSize: 9, fontWeight: 700 }}>100%</span></ControlButton>
           <ControlButton onClick={fitToSelection} title="선택 영역 맞춤 (없으면 전체)" aria-label="선택 영역 맞춤"><AppIcon name="expand" size={15} /></ControlButton>
-          <ControlButton onClick={toggleMinimap} title={showMinimap ? '미니맵 숨기기' : '미니맵 보기'} aria-label="미니맵 토글"><AppIcon name="monitor" size={15} /></ControlButton>
+          {nodes.length > 4 && <ControlButton onClick={toggleMinimap} title={showMinimap ? '미니맵 숨기기' : '미니맵 보기'} aria-label="미니맵 토글" aria-pressed={showMinimap}><AppIcon name="monitor" size={15} /></ControlButton>}
           <ControlButton onClick={toggleGrid} title={showGrid ? '그리드 숨기기' : '그리드 보기'} aria-label="그리드 토글"><AppIcon name="grid" size={15} /></ControlButton>
         </Controls>
         <PresenceOverlay />
@@ -381,18 +437,18 @@ export function FlowCanvas({ onExpandProps, inactive = false }: { onExpandProps?
       {ctxMenu && (
         <>
           <div style={{ position: 'fixed', inset: 0, zIndex: 40 }} onClick={() => setCtxMenu(null)} onContextMenu={(e) => { e.preventDefault(); setCtxMenu(null) }} />
-          <div style={{ position: 'fixed', left: Math.min(ctxMenu.x, window.innerWidth - 180), top: Math.min(ctxMenu.y, window.innerHeight - 140), zIndex: 41, background: 'var(--fl-surface)', border: '1px solid var(--fl-border)', borderRadius: 'var(--fl-radius-sm)', boxShadow: 'var(--fl-shadow-lg)', minWidth: 160, padding: 4 }}>
-            {selectedCount <= 1 && SINGLE_OK.has(ctxMenu.nodeType) && !wsReadOnly && (
+          <div style={{ position: 'fixed', left: Math.min(ctxMenu.x, window.innerWidth - 180), top: Math.min(ctxMenu.y, window.innerHeight - 218), zIndex: 41, background: 'var(--fl-surface)', border: '1px solid var(--fl-border)', borderRadius: 'var(--fl-radius-sm)', boxShadow: 'var(--fl-shadow-lg)', minWidth: 160, padding: 4 }}>
+            {selectedCount <= 1 && SINGLE_OK.has(ctxMenu.nodeType) && steps.enabled && (
               <button style={ctxItem} onClick={() => { useEditorStore.getState().focusNode(ctxMenu.nodeId); onExpandProps?.(); setCtxMenu(null) }}>이 노드 테스트 설정</button>
             )}
-            <button disabled={wsReadOnly} style={ctxItem} onClick={() => { duplicateSelection(); setCtxMenu(null) }}>⧉ {selectedCount > 1 ? `선택 ${selectedCount}개 복제` : '복제'} (Ctrl+D)</button>
-            <button disabled={wsReadOnly} style={{ ...ctxItem, color: 'var(--fl-fail)' }} onClick={() => { if (selectedCount > 1) deleteSelection(); else deleteNode(ctxMenu.nodeId); setCtxMenu(null) }}>× {selectedCount > 1 ? `선택 ${selectedCount}개 삭제` : '삭제'} (Delete)</button>
+            {selectedCount<=1 && steps.enabled && ctxMenu.nodeType!=='note' && ctxMenu.nodeType!=='group' &&
+              <button style={ctxItem} onClick={()=>{setCtxMenu(null); steps.open({x:ctxMenu.x,y:ctxMenu.y})}}>단계 추가</button>}
+            {selectedCount<=1 && steps.enabled && canBypass(nodes,edges,ctxMenu.nodeId) &&
+              <button style={ctxItem} onClick={()=>{useEditorStore.getState().bypassNode(ctxMenu.nodeId);setCtxMenu(null)}}>이 단계만 삭제하고 잇기</button>}
+            <button disabled={!steps.enabled} style={ctxItem} onClick={() => { duplicateSelection(); setCtxMenu(null) }}>⧉ {selectedCount > 1 ? `선택 ${selectedCount}개 복제` : '복제'} (Ctrl+D)</button>
+            <button disabled={!steps.enabled} style={{ ...ctxItem, color: 'var(--fl-fail)' }} onClick={() => { if (selectedCount > 1) deleteSelection(); else deleteNode(ctxMenu.nodeId); setCtxMenu(null) }}>× {selectedCount > 1 ? `선택 ${selectedCount}개 삭제` : '삭제'} (Delete)</button>
           </div>
         </>
-      )}
-      {addMenu && (
-        <NodeAddMenu x={addMenu.x} y={addMenu.y} onPick={addFromMenu} onClose={() => setAddMenu(null)}
-          title={addMenu.from ? '연결할 노드 추가 — 검색' : '노드 추가 — 검색'} />
       )}
     </div>
   )

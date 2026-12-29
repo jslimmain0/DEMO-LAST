@@ -15,9 +15,9 @@ export function makeNode(type: NodeType, x: number, y: number): GraphNode {
         vars: [{ id: newId(), key: '', value: '', secret: false }],
       }
     case 'if':
-      return { id, name: 'IF 조건', type: 'if', cat: 'if', x, y, condition: '{{ id }} != null' }
+      return { id, name: 'IF 조건', type: 'if', cat: 'if', x, y, condition: '' }
     case 'assert':
-      return { id, name: '검증', type: 'assert', cat: 'assert', x, y, condition: "{{ resultCode }} == '0000'" }
+      return { id, name: '검증', type: 'assert', cat: 'assert', x, y, condition: '' }
     case 'switch':
       return {
         id, name: '스위치', type: 'switch', cat: 'switch', x, y,
@@ -67,11 +67,11 @@ export function makeNode(type: NodeType, x: number, y: number): GraphNode {
     case 'http':
     default:
       return {
-        id, name: 'HTTP 요청', type: 'http', cat: 'generic',
-        method: 'GET', baseUrl: 'https://api.example.com', path: '/resource',
+        id, name: 'API 호출', type: 'http', cat: 'generic',
+        method: 'GET', baseUrl: '', path: '',
         bodyType: 'json', respType: 'json', reqMode: 'server', charset: 'UTF-8', x, y,
         fields: { params: [], headers: [], body: [] },
-        outputs: [{ key: 'data', type: 'object' }, { key: 'id', type: 'string' }],
+        outputs: [],
       }
   }
 }

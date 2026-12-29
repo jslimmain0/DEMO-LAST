@@ -1,8 +1,7 @@
 export interface PlacementRect { x: number; y: number; width: number; height: number }
 
 /** Click additions use nearby free space; existing nodes and explicit drag positions stay unchanged. */
-export function findNodePlacement(view: PlacementRect, size: { width: number; height: number }, occupied: PlacementRect[]) {
-  const gap = 24
+export function findNodePlacement(view: PlacementRect, size: { width: number; height: number }, occupied: PlacementRect[], gap = 24) {
   const preferred = { x: view.x + (view.width - size.width) / 2, y: view.y + (view.height - size.height) / 2 }
   const free = (point: { x: number; y: number }) => !occupied.some(rect =>
     point.x < rect.x + rect.width + gap && point.x + size.width + gap > rect.x &&

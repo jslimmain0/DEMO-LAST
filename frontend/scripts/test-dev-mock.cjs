@@ -104,8 +104,10 @@ test('데스크톱: 실행 진행, 입력·브라우저·폼·콜백 재개, 중
   run = api('POST', `${base}/flows/demo-interactive/runs`, {})
   step(run); step(run)
   assert.equal(run.pendingInput.nodeId, 'user')
+  assert.ok(Date.parse(run.waitDeadline)>Date.now())
   api('POST', `${base}/executions/${run.id}/resume`, { nodeId: 'user', formValues: { orderId: 'TEST' } })
   assert.equal(run.pendingClient.nodeId, 'browser')
+  assert.equal(run.waitDeadline,null)
   assert.ok(run.pendingClient.url.startsWith('http://127.0.0.1:5174/'))
   api('POST', `${base}/executions/${run.id}/resume`, { nodeId: 'browser', body: '{"status":"ok"}', status: 200 })
   assert.equal(run.pendingForm.nodeId, 'popup')
@@ -213,4 +215,93 @@ test('mock API는 잘못된 요청을 JSON 오류로 응답하고 일반 페이�
   assert.equal((await request('/mock/ws/public/payments', '{}')).statusCode, 404)
   assert.equal((await request('/relay/local/example/cb/wait', '{}')).statusCode, 404)
   assert.equal((await request('/flows', '')).passed, true)
+})
+
+test('Mock 폴더 이동은 전체 검증 후 적용하고 삭제하면 상위 폴더로 돌려놓는다', async () => {
+  const {createMockApi} = await import('../dev/mock-api.mjs')
+  const api = createMockApi()
+  const create = (path,body)=>api('POST','/api/v1/'+path,body)
+  const folder = create('folders',{name:'승인', parentId:'demo-folder'})
+  const first = create('mock-servers',{name:'카드',slug:'pay-card',folderId:folder.id})
+  const second = create('mock-servers',{name:'요청',slug:'pay-request'})
+  const move = ids=>api('PUT','/api/v1/folders/mock-servers',{ids,folderId:folder.id})
+  const where = m=>api('GET','/api/v1/mock-servers/'+m.id).folderId
+  const count = ()=>api('GET','/api/v1/folders').find(f=>f.id===folder.id).mockCount
+  assert.equal(count(),1)
+  assert.throws(()=>move([second.id, 'missing']),{status:400})
+  assert.throws(()=>move([second.id,second.id]),{status:400})
+  assert.equal(where(second),null)
+  move([first.id,second.id])
+  assert.equal(where(second),folder.id)
+  assert.equal(count(),2)
+  api('DELETE','/api/v1/folders/'+folder.id)
+  assert.equal(where(first),'demo-folder')
+  assert.equal(where(second),'demo-folder')
+})
+
+test('폴더 가져오기와 다시 보내기는 Mock 주소 충돌과 실행 위치를 같이 해결한다', async () => {
+  const {createMockApi} = await import('../dev/mock-api.mjs')
+  const example = require('../../demo-payment-app/FlowLink-Payment-App-Folder.json')
+  const desktop = createMockApi({origin:'local'})
+  const server = createMockApi()
+  const from = '/api/v1/workspaces/local/folder-delivery'
+  const to = '/api/v1/workspaces/public/folder-delivery'
+  const root = desktop('POST',from,{data:example})
+  const pack = desktop('GET',from+'/'+root.id)
+  assert.equal(pack.data.flows[0].graph.nodes[2].executionAgent,'local')
+  assert.equal(example.flows[0].graph.nodes[2].executionAgent,'server')
+  const outer = server('POST',to,{data:pack.data})
+  const nested = server('POST',to,{data:pack.data,parentId:outer.id})
+  const combined = server('GET',to+'/'+outer.id)
+  assert.equal(combined.data.folders.length,2)
+  assert.equal(combined.data.mocks.length,2)
+  const clone = server('GET',to+'/'+nested.id).data
+  assert.equal(clone.mocks[0].slug,'pay-app-demo-2')
+  assert.equal(clone.flows[0].graph.nodes[2].agentMock,clone.mocks[0].slug)
+  assert.equal(clone.flows[0].graph.nodes[2].executionAgent,'server')
+  const linked = server('GET','/api/v1/mock-servers/fleet').servers.find(m=>m.slug===clone.mocks[0].slug)
+  assert.equal(linked.usedBy.length,1)
+  assert.equal(linked.usedBy[0].workspaceId,'public')
+  assert.equal(linked.usedBy[0].name,'앱 스킴 결제')
+  assert.deepEqual(server('GET','/api/v1/mock-servers/usages')[linked.id],linked.usedBy)
+  const finish = from+'/'+root.id+'/finish'
+  assert.throws(()=>desktop('POST',finish,{revision:'changed',confirm:true}),{status:409})
+  assert.equal(desktop('POST',finish,{revision:pack.revision,confirm:true}).removed,true)
+  assert.throws(()=>desktop('GET',from+'/'+root.id),{status:400})
+})
+
+
+test('개발용 실행기의 입력 마감이 지나면 늦게 제출해도 진행되지 않는다', async () => {
+  const { createMockApi } = await import('../dev/mock-api.mjs')
+  const api = createMockApi()
+  const run = api('POST','/api/v1/flows/demo-interactive/runs',{})
+  const url = '/api/v1/executions/' + run.id
+  api('GET',url)
+  api('GET',url)
+  assert.equal(run.pendingInput.nodeId,'user')
+  const realNow = Date.now
+  const deadline = Date.parse(run.waitDeadline)
+  try {
+    Date.now = () => deadline + 1
+    const late = api('POST',url+'/resume',{nodeId:'user',formValues:{orderId:'LATE'}})
+    assert.equal(late.status,'FAILED')
+    assert.match(late.error,/입력 시간/)
+    assert.equal(late.waitDeadline,null)
+    assert.equal(late.pendingInput,null)
+    assert.equal(api('GET',url).status,'FAILED')
+  } finally { Date.now=realNow }
+})
+
+test('제작실 최근 실행은 공간과 워크플로별 한 건만 반환하고 입력 단계는 진행시키지 않는다', async () => {
+  const { createMockApi } = await import('../dev/mock-api.mjs')
+  const api = createMockApi()
+  const latest = '/api/v1/executions/latest'
+  assert.equal(api('GET', latest).filter(item => item.flowId === 'demo-flow').length, 1)
+  const run = api('POST', '/api/v1/flows/demo-flow/runs', {})
+  const row = { id: run.id, flowId: run.flowId, status: 'RUNNING', startedAt: run.startedAt }
+  for (let i = 0; i < 3; i++) assert.deepEqual(api('GET', latest).filter(item=>item.flowId === 'demo-flow'), [row])
+  assert.equal(run.nodes.length, 0)
+  assert.deepEqual(api('GET', latest+'?workspaceId=elsewhere'), [])
+  api('DELETE', '/api/v1/flows/demo-flow')
+  assert.equal(api('GET', latest).some(item => item.flowId === 'demo-flow'), false)
 })

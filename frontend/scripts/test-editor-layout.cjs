@@ -17,6 +17,35 @@ function load(fileName, context = {}) {
 }
 
 const { editorLayout } = load('lib/editorLayout.ts')
+// A read-only canvas must not even enter the two-click connection state.
+let connectionsEnabled = false
+const { StepHandle } = load('canvas/StepButtons.tsx', {
+  require: name => ({
+    '@xyflow/react': { Handle: 'port' },
+    'react/jsx-runtime': require('react/jsx-runtime'),
+    './stepActions': { useStepActions: () => ({ enabled: connectionsEnabled }) },
+  })[name],
+})
+for (connectionsEnabled of [false, true]) {
+  const { props } = StepHandle({ id: 'true', type: 'source', position: 'bottom' })
+  assert.equal(props.id, 'true')
+  for (const field of ['isConnectable', 'isConnectableStart', 'isConnectableEnd']) {
+    assert.equal(props[field], connectionsEnabled)
+  }
+}
+// A port click is handled before the enclosing React Flow node receives its selection event.
+// A normal card click must still reach that selection handler.
+const { stopPortSelection } = load('canvas/stepActions.ts', {
+  require: () => ({ createContext: value => value }),
+})
+for (const port of [true, false]) {
+  let stopped = false
+  stopPortSelection({
+    target: { closest: selector => port && selector === '.react-flow__handle' },
+    stopPropagation: () => { stopped = true },
+  })
+  assert.equal(stopped, port)
+}
 const preferred = Object.freeze({ paletteVisible: true, property: 'open', paletteW: 450, propertyW: 960, runH: 580 })
 const fit = (width, overrides) => editorLayout({ ...preferred, width, height: 980, ...overrides })
 const wide = fit(1920)
@@ -41,6 +70,12 @@ for (const width of [410, 360, 320]) {
   assert.equal(fit(width).propertyW, width)
 }
 assert.deepEqual(fit(1920), wide)
+for (const width of [768, 850, 1024, 1060, 1100, 1400]) {
+  const layout = fit(width, { propertyW:400 })
+  assert.equal(layout.propertyDrawer,false, 'a selected card must stay outside the inspector at width '+width)
+}
+assert.equal(fit(850, {propertyW:790}).propertyDrawer,true, 'an expanded inspector can take the full narrow screen')
+assert.equal(fit(640, {propertyW:400}).propertyDrawer,true)
 
 // Reproject the measured card through React Flow's new pan and zoom.
 const { revealNodeViewport } = load('canvas/revealNode.ts')

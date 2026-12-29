@@ -1,5 +1,8 @@
+import { AppSchemeSettings } from './AppSchemeSettings'
+import { AppHandoff } from './AppHandoff'
+import { usesApp } from './appScheme'
 import { reachableNodes } from '../lib/reachable'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import type { ExecutionDetail, FlowGraph, WorkScreen } from '../api/types'
 import { AppIcon } from '../components/AppIcon'
 import { ResizeHandle } from '../components/ResizeHandle'
@@ -26,10 +29,10 @@ interface Props extends PageExecution {
   execution: ExecutionDetail | null
   savingFirst: boolean
   runGraph?: FlowGraph
+  recovery?: ReactNode
 }
 
-export function ScreenBuilder({designer, width, preferredWidth, onWidth, onWidthEnd, disabled, execution, savingFirst, onRun, runGraph, ...actions}: Props) {
-  const [phone, setPhone] = useState(false)
+export function ScreenBuilder({designer, width, preferredWidth, onWidth, onWidthEnd, disabled, execution, savingFirst, onRun, runGraph, recovery, ...actions}: Props) {
   const result = useRef<HTMLElement>(null)
   const previousRun = useRef(execution?.id)
   const previousStatus = useRef(execution?.status)
@@ -59,6 +62,9 @@ export function ScreenBuilder({designer, width, preferredWidth, onWidth, onWidth
       <button type="button" className="wk-btn" onClick={() => designer.change(initialPage({ ...graph, nodes: graph.nodes.map(n => ({ ...n, workScreen: undefined })) }, name))}>새 초안으로 수정</button>
     </div>
   }
+  if (recovery) return <section className="fl-page-designer" inert={!designer.open}>
+    <div className="fl-page-stage"><div className="fl-page-preview">{recovery}</div></div>
+  </section>
   const patch = (changes: Partial<WorkScreen>) => designer.change({ ...screen, ...changes })
   const canRun = !disabled && !!steps.length
   const addStep = (afterId?: string) => {
@@ -74,10 +80,6 @@ export function ScreenBuilder({designer, width, preferredWidth, onWidth, onWidth
       title?.select()
     })
   }
-  const sizes = <div className="fl-page-sizes" role="group" aria-label="보기 크기">
-    <button type="button" aria-pressed={!phone} onClick={() => setPhone(false)}><AppIcon name="monitor" size={15}/> 데스크톱</button>
-    <button type="button" aria-pressed={phone} onClick={() => setPhone(true)}><AppIcon name="phone" size={15}/> 모바일</button>
-  </div>
   const meta = <div className="fl-page-titles">
     <label>페이지 제목<input value={screen.title} maxLength={120} onChange={e => patch({title:e.target.value})}/></label>
     <label>버튼 이름<input value={screen.submit ?? ''} maxLength={40} placeholder="실행" onChange={e => patch({submit:e.target.value})}/></label>
@@ -88,14 +90,14 @@ export function ScreenBuilder({designer, width, preferredWidth, onWidth, onWidth
   const inputKeys = keysFor(steps, 'input')
   const canAdd = !!insertionPoint(graph)
   const empty = !steps.length && canAdd && !screen.fields.length && !inputKeys.length
-  if (pages.steps.length || actions.pending) return <InputPages {...actions}
-    screen={screen} designer={designer} nodes={steps} edges={graph.edges} pages={pages} execution={execution}
-    disabled={disabled} settingsWidth={side} sizes={sizes} phone={phone} resize={resize} meta={meta}
+  if (pages.steps.length || actions.pending || (designer.focused && steps.some(usesApp))) return <InputPages {...actions}
+    screen={screen} designer={designer} nodes={steps} executedNodes={runGraph?.nodes} edges={graph.edges} pages={pages} execution={execution}
+    disabled={disabled} settingsWidth={side} resize={resize} meta={meta}
     savingFirst={savingFirst} onRun={onRun} onInsert={id => insertionPoint(graph, id) ? () => addStep(id) : undefined}/>
   return <section className="fl-page-designer" aria-label="페이지 편집" inert={!designer.open}>
     <section className="wk fl-page-stage" aria-label="실행자 화면">
-      {sizes}
-      <div className={'fl-page-preview' + (phone ? ' is-phone' : '')}>
+      {!actions.running && <AppSchemeSettings nodes={steps} disabled={disabled}/>}
+      <div className="fl-page-preview">
         <article className="wk-card">
           <span className="wk-glyph form"><AppIcon name="file" size={21}/></span>
           <h1>{screen.title || '페이지 제목'}</h1>
@@ -122,6 +124,7 @@ export function ScreenBuilder({designer, width, preferredWidth, onWidth, onWidth
             {execution && <span className={'wk-status ' + execution.status}>{statusNames[execution.status]}</span>}
           </div>
           {execution && pageFailure(execution) && <p role="alert">{pageFailure(execution)}</p>}
+          <AppHandoff nodes={runGraph?.nodes ?? steps} execution={execution}/>
           <TaskResults results={screen.results} steps={steps} execution={execution}/>
         </section>}
       </div>
@@ -137,7 +140,7 @@ export function ScreenBuilder({designer, width, preferredWidth, onWidth, onWidth
         {!empty && canAdd && <button type="button" className="ip-add-step" onClick={() => addStep()}>
           <AppIcon name="plus" size={15}/>시작 뒤에 입력 단계 추가
         </button>}
-        {!empty && <PageFields screen={screen} steps={steps} inputKeys={inputKeys} onChange={designer.change}
+        {!empty && <PageFields resultEntry={designer.selection} screen={screen} steps={steps} inputKeys={inputKeys} onChange={designer.change}
           section={!screen.fields.length && !inputKeys.length ? 'results' : undefined}/>}
       </fieldset>
     </aside>

@@ -5,6 +5,7 @@ import org.springframework.context.annotation.Profile
 import org.springframework.web.socket.CloseStatus
 import org.springframework.web.socket.TextMessage
 import org.springframework.web.socket.WebSocketSession
+import org.springframework.web.socket.config.annotation.EnableWebSocket
 import org.springframework.web.socket.config.annotation.WebSocketConfigurer
 import org.springframework.web.socket.config.annotation.WebSocketHandlerRegistry
 import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorator
@@ -18,6 +19,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /** 원격 공동 편집도 앱의 로그인 세션을 사용한다. JWT를 브라우저에 전달하지 않는다. */
 @Configuration
+@EnableWebSocket
 @Profile("desktop")
 class DesktopPresence(private val connection: DesktopConnection,
     @org.springframework.beans.factory.annotation.Value("\${server.port}") private val port: Int) : TextWebSocketHandler(), WebSocketConfigurer {
@@ -34,10 +36,13 @@ class DesktopPresence(private val connection: DesktopConnection,
             }.toMap()
             val flow = UUID.fromString(query["flowId"] ?: error("flowId 필요"))
             val name = URLEncoder.encode(query["name"].orEmpty().take(80), Charsets.UTF_8)
-            val uri = URI.create(connection.serverUrl().replaceFirst("https:", "wss:").replaceFirst("http:", "ws:") +
-                "/ws/presence?flowId=$flow&name=$name&token=${connection.token()}")
+            // 같은 시점의 주소와 세션만 사용한다. 연결 중 계정이나 대상 서버가 바뀌면 중계를 폐기한다.
+            val active = connection.snapshot()
+            val token = URLEncoder.encode(requireNotNull(active.token), Charsets.UTF_8)
+            val uri = URI.create(active.serverUrl.replaceFirst("https:", "wss:").replaceFirst("http:", "ws:") +
+                "/ws/presence?flowId=$flow&name=$name&token=$token")
             val downstream = ConcurrentWebSocketSessionDecorator(session, 10_000, 1024 * 1024)
-            val upstream = connection.client.newWebSocketBuilder().buildAsync(uri, object : WebSocket.Listener {
+            val upstream = connection.client.newWebSocketBuilder().connectTimeout(java.time.Duration.ofSeconds(10)).buildAsync(uri, object : WebSocket.Listener {
                 private val text = StringBuilder()
                 override fun onOpen(socket: WebSocket) { socket.request(1) }
                 override fun onText(socket: WebSocket, data: CharSequence, last: Boolean): java.util.concurrent.CompletionStage<*>? {
@@ -52,7 +57,18 @@ class DesktopPresence(private val connection: DesktopConnection,
                 override fun onError(socket: WebSocket, error: Throwable) { peers.remove(session.id); if (downstream.isOpen) downstream.close(CloseStatus.SERVER_ERROR) }
             }).join()
             peers[session.id] = downstream to upstream
-        } catch (_: Exception) { session.close(CloseStatus.POLICY_VIOLATION) }
+            val current = connection.snapshot()
+            if (active.token != current.token || active.serverUrl != current.serverUrl ||
+                !downstream.isOpen || upstream.isInputClosed || upstream.isOutputClosed) {
+                peers.remove(session.id)
+                upstream.abort()
+                if (downstream.isOpen) downstream.close(CloseStatus.POLICY_VIOLATION)
+            }
+        } catch (e: Exception) {
+            val status = ((e.cause ?: e) as? java.net.http.WebSocketHandshakeException)?.response?.statusCode()
+            val denied = status in listOf(401, 403, 404) || e is IllegalArgumentException
+            if (session.isOpen) session.close(if (denied) CloseStatus.POLICY_VIOLATION else CloseStatus.SERVER_ERROR)
+        }
     }
 
     override fun handleTextMessage(session: WebSocketSession, message: TextMessage) {

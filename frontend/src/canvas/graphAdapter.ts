@@ -44,14 +44,23 @@ export function toRF(graph: FlowGraph): { nodes: Node[]; edges: Edge[] } {
     data: n as unknown as Record<string, unknown>,
     ...rfExtras(n.type),
   }))
-  // id 없는 엣지(API/손편집 그래프)도 렌더되게 결정적 fallback id — React Flow 는 엣지 id 가 없으면 선을 그리지 않는다
-  const edges: Edge[] = (Array.isArray(graph.edges) ? graph.edges : []).map((e) => ({
-    id: e.id || `e-${e.from}-${e.fromPort ?? 'out'}-${e.to}`,
-    source: e.from,
-    target: e.to,
-    sourceHandle: e.fromPort ?? 'out',
-    type: 'deletable',
-  }))
+  // 기존 id가 뒤에 나와도 우선 보존한다. 중복되거나 빠진 id만 결정적으로
+  // 부여해 한 연결선을 선택·삭제할 때 다른 연결선까지 바뀌지 않도록 한다.
+  const wires = Array.isArray(graph.edges) ? graph.edges : []
+  const reserved = new Set(wires.map(e => e.id))
+  const used = new Set<string>()
+  const suffix = new Map<string, number>()
+  const edges: Edge[] = wires.map(e => {
+    const base = e.id || `e-${e.from}-${e.fromPort ?? 'out'}-${e.to}`
+    let id = base
+    if (used.has(id) || (!e.id && reserved.has(id))) {
+      let n = suffix.get(base) ?? 2
+      do { id = `${base}-${n++}` } while (used.has(id) || reserved.has(id))
+      suffix.set(base, n)
+    }
+    used.add(id)
+    return { id, source: e.from, target: e.to, sourceHandle: e.fromPort ?? 'out', type: 'deletable' }
+  })
   return { nodes, edges }
 }
 

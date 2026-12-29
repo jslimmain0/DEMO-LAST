@@ -1,3 +1,6 @@
+import { BulkMockFolder, MockFolders, MockFolderSelect } from '../work/MockFolders'
+import { CollectMocks } from '../work/CollectMocks'
+import { useMockFolders } from '../work/useMockFolders'
 import { PageHeader } from '../components/PageHeader'
 import { AppIcon } from '../components/AppIcon'
 import { useApi, useWorkspace } from '../app/WorkspaceContext'
@@ -50,8 +53,8 @@ export function MockServers() {
   const fleet = useQuery({ queryKey: ['mock-fleet', 'server', scope.remoteKey], queryFn: centralApi.mocksApi.fleet, enabled: scope.connected, refetchInterval: 5000, retry: false })
   const pcFleet = useQuery({ queryKey: ['mock-fleet', 'local', localId], queryFn: localApi.mocksApi.fleet, enabled: !!desktop, refetchInterval: 5000, retry: false })
   const serverWorkspace = params.get('serverSpace') ?? ''
-  const setServerWorkspace = (value: string) => { const next = new URLSearchParams(params); if (value) next.set('serverSpace', value); else next.delete('serverSpace'); catalog.update({ page: 1 }, next.toString()) }
-  const f = useMemo(() => {
+  const setServerWorkspace = (value: string) => { const next = new URLSearchParams(params); next.delete('mockFolder'); if (value) next.set('serverSpace', value); else next.delete('serverSpace'); catalog.update({ page: 1 }, next.toString()) }
+  const combined = useMemo(() => {
     const pc = pcFleet.data ? locatedFleet(pcFleet.data, 'local') : null
     const server = scope.connected && fleet.data ? locatedFleet(fleet.data, 'server') : null
     if (!pc && !server) return undefined
@@ -59,16 +62,32 @@ export function MockServers() {
       servers: [...(pc?.servers ?? []), ...(server?.servers ?? []).filter(s => !serverWorkspace || s.workspaceId === `server:${serverWorkspace}`)],
       ports: [...(pc?.ports ?? []), ...(server?.ports ?? []).filter(p => !serverWorkspace || !p.workspaceId || p.workspaceId === `server:${serverWorkspace}`)] }
   }, [pcFleet.data, fleet.data, scope.connected, serverWorkspace])
+  const folder = useMockFolders(combined?.workspaces ?? [], params.get('mockFolder') ?? '')
+  const { value: folderKey, match: inFolder } = folder
+  const folderWorkspace = folder.group?.ws.id
+  const f = useMemo(() => {
+    if (!combined || !folderKey) return combined
+    const servers = combined.servers.filter(inFolder)
+    const ids = new Set(servers.map(s => s.id))
+    return {
+      ...combined, servers,
+      workspaces: combined.workspaces.filter(w => !folderWorkspace || folderWorkspace === w.id),
+      ports: combined.ports.filter(p => !p.mockId || ids.has(p.mockId)),
+    }
+  }, [combined, folderKey, inFolder, folderWorkspace])
   const servers = useMemo(() => f?.servers ?? [], [f])
   const host = new URL(mockBaseUrl('')).hostname
   const wsWritable = useMemo(() => (f?.workspaces ?? []).filter((w) => w.myRole === 'OWNER' || w.myRole === 'EDITOR'), [f])
-  const wsDestinations = useMemo(() => (f?.workspaces ?? []).filter(w => w.myRole === 'OWNER' || w.myRole === 'EDITOR').sort((a, b) => a.name.localeCompare(b.name, 'ko')), [f])
+  const wsDestinations = useMemo(() => (combined?.workspaces ?? []).filter(w => w.myRole === 'OWNER' || w.myRole === 'EDITOR').sort((a, b) => a.name.localeCompare(b.name, 'ko')), [combined])
   const wsName = (id: string) => f?.workspaces.find((w) => w.id === id)?.name ?? '공용'
 
   // 만들기/가져오기 대상 워크스페이스 — 대시보드와 같은 마지막 선택(fl:workspace) 기억
-  const [createWs, setCreateWs] = useState<string>(desktop ? `local:${localId}` : 'server:public')
+  const [createFolder, setCreateFolder] = useState('')
+  const [createWs, setCreateWs] = useState<string>(scope.current.origin + ':' + scope.current.id)
+  const canCreate = canEditGlobal && wsWritable.length > 0 && (!folder.value || folder.value === 'none' || !!folder.current)
   const createLocation = mockLocation(createWs)
-  const mocksApi = useMemo(() => agentApi(createLocation.origin, createLocation.id).mocksApi, [agentApi, createLocation.origin, createLocation.id])
+  const createApi = useMemo(() => agentApi(createLocation.origin, createLocation.id), [agentApi, createLocation.origin, createLocation.id])
+  const { mocksApi } = createApi
   const apiFor = (s: MockFleetServer) => { const location = mockLocation(s.workspaceId); return scope.agentApi(location.origin, location.id).mocksApi }
   const findMock = (id: string) => servers.find(s => s.id === id)!
   useEffect(() => { if (f && !fleet.isFetching && wsWritable.length && !wsWritable.some((w) => w.id === createWs)) setCreateWs(wsWritable[0].id) }, [f, fleet.isFetching, wsWritable, createWs])
@@ -98,12 +117,42 @@ export function MockServers() {
   const [slug, setSlug] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [importing, setImporting] = useState(false)
+  const [collecting, setCollecting] = useState('')
   const [exporting, setExporting] = useState<MockServerDetail | null>(null)
   const [ask, setAsk] = useState<AskSpec | null>(null)
 
-  const invalidate = () => { qc.invalidateQueries({ queryKey: ['mock-fleet'] }); qc.invalidateQueries({ queryKey: ['mock-servers'] }); qc.invalidateQueries({ queryKey: ['mock-explorer'] }) }
+  const chooseFolder = (value: string) => {
+    const next = new URLSearchParams(params)
+    if (value) next.set('mockFolder', value)
+    else next.delete('mockFolder')
+    setSelected(new Set())
+    setBulkDestination('')
+    setSelectMode(false)
+    setCreating(null)
+    setCreateFolder('')
+    setCollecting('')
+    catalog.update({ page: 1, search: '', filter: 'all', kind: 'all' }, next.toString(), false)
+  }
+  const showImport = () => {
+    if (!canCreate) return
+    setCreating(null)
+    setCreateWs(folder.group?.ws.id ?? (wsWritable.some(w => w.id === createWs) ? createWs : wsWritable[0].id))
+    setCreateFolder(folder.current?.id ?? '')
+    setImporting(true)
+  }
+  const showCreate = (kind: Kind, id = folder.group?.ws.id ?? createWs) => {
+    setCreateWs(id)
+    setCreateFolder(folder.group?.ws.id === id ? folder.current?.id ?? '' : '')
+    setCreating(kind)
+    setError(null)
+  }
+  const invalidate = () => {
+    for (const key of ['delivery', 'mock-fleet', 'mock-servers', 'mock-explorer']) void qc.invalidateQueries({ queryKey: [key] })
+    // 제작실로 돌아갈 때 개수를 갱신한다. Mock 화면에서 모든 공간의 폴더를 다시 받지 않는다.
+    void qc.invalidateQueries({ queryKey: ['folders'], refetchType: 'none' })
+  }
   const create = useMutation({
-    mutationFn: () => mocksApi.create({ name: name.trim() || slug.trim(), slug: slug.trim(), type: creating ?? 'HTTP', workspaceId: createLocation.id }),
+    mutationFn: () => mocksApi.create({ name: name.trim() || slug.trim(), slug: slug.trim(), type: creating ?? 'HTTP', workspaceId: createLocation.id, folderId: createFolder || null }),
     onSuccess: () => { setName(''); setSlug(''); setError(null); setCreating(null); invalidate() },
     onError: (e) => setError(apiErrorMessage(e)),
   })
@@ -119,7 +168,7 @@ export function MockServers() {
       const d = await api.get(mockLocation(s.id).id)
       let n = 2; let candidate = `${s.slug}-${n}`.slice(0, 40)
       for (; n < 30; n++) { candidate = `${s.slug.slice(0, 40 - String(n).length - 1)}-${n}`; if ((await api.slugCheck(candidate)).available) break }
-      const created = await api.create({ name: `${s.name} (복제)`, slug: candidate, type: s.kind === 'TCP' ? 'TCP' : 'HTTP', workspaceId: mockLocation(s.workspaceId).id })
+      const created = await api.create({ name: `${s.name} (복제)`, slug: candidate, type: s.kind === 'TCP' ? 'TCP' : 'HTTP', workspaceId: mockLocation(s.workspaceId).id, folderId: s.folderId ?? null })
       const spec = d.spec?.tcp ? { ...d.spec, tcp: { ...d.spec.tcp, port: (d.spec.tcp.port ?? 9091) + 1 } } : d.spec // TCP 포트 충돌 방지 — 포트 +1 · 꺼서 복제
       await api.updateSpec(created.id, spec ?? { routes: [] }, { note: `${s.slug} 복제` })
       if (d.spec?.tcp) await api.update(created.id, { enabled: false })
@@ -129,10 +178,18 @@ export function MockServers() {
     onError: (e) => toast(apiErrorMessage(e, '복제 실패'), 'error'),
   })
   const bulk = useMutation({
-    mutationFn: async (op: { kind: 'on' | 'off' | 'delete' | 'move'; workspaceId?: string }) => {
-      const ids = [...selected]
+    mutationFn: async (op: {kind:'on'|'off'|'delete'} | {kind:'move'; workspaceId:string} | {kind:'folder'; workspaceId:string; folderId:string; ids?:string[]}) => {
+      const ids = op.kind === 'folder' && op.ids ? op.ids : [...selected]
+      if (op.kind === 'folder') {
+        const editable = new Set(combined?.servers.filter(s => s.workspaceId === op.workspaceId && s.readable && (s.myRole === 'OWNER' || s.myRole === 'EDITOR')).map(s => s.id))
+        if (!ids.length || ids.some(id => !editable.has(id))) throw new Error('같은 워크스페이스의 Mock만 선택하세요.')
+        const dest = mockLocation(op.workspaceId)
+        await scope.agentApi(dest.origin, dest.id).foldersApi.assignMocks(ids.map(id => mockLocation(id).id), op.folderId || null)
+        setSelected(new Set())
+        return ids.length
+      }
       if (op.kind === 'move') {
-        const target = mockLocation(op.workspaceId!)
+        const target = mockLocation(op.workspaceId)
         if (ids.some(id => mockLocation(id).origin !== target.origin)) throw new Error('같은 실행 위치의 Mock만 한 번에 이동할 수 있습니다. 내 PC와 서버 사이에는 복제해서 옮겨주세요.')
       }
       let completed = 0
@@ -140,7 +197,7 @@ export function MockServers() {
         for (const id of ids) {
           const api = apiFor(findMock(id)), source = mockLocation(id)
           if (op.kind === 'delete') await api.remove(source.id)
-          else if (op.kind === 'move') await api.update(source.id, { workspaceId: mockLocation(op.workspaceId!).id })
+          else if (op.kind === 'move') await api.update(source.id, { workspaceId: mockLocation(op.workspaceId).id })
           else await api.update(source.id, { enabled: op.kind === 'on' })
           completed++
           setSelected(previous => { const remaining = new Set(previous); remaining.delete(id); return remaining })
@@ -150,7 +207,7 @@ export function MockServers() {
       }
       return ids.length
     },
-    onSuccess: (n, op) => { invalidate(); setBulkDestination(''); toast(`${n}개 ${op.kind === 'delete' ? '삭제' : op.kind === 'on' ? '켜기' : op.kind === 'off' ? '끄기' : '이동'} 완료`, 'ok') },
+    onSuccess: (n, op) => { invalidate(); setBulkDestination(''); if (op.kind === 'folder') setSelectMode(false); toast(`${n}개 ${op.kind === 'delete' ? '삭제' : op.kind === 'on' ? '켜기' : op.kind === 'off' ? '끄기' : '이동'} 완료`, 'ok') },
     onError: (e) => { invalidate(); toast(apiErrorMessage(e, '일괄 작업 실패'), 'error') },
   })
 
@@ -203,7 +260,13 @@ export function MockServers() {
       case 'duplicate': duplicate.mutate(s); break
       case 'export': apiFor(s).get(mockLocation(s.id).id).then(setExporting).catch((e) => toast(apiErrorMessage(e, '불러오기 실패'), 'error')); break
       case 'move': if (arg && arg !== s.workspaceId) move.mutate({ id: s.id, workspaceId: arg }); break
-      case 'goFlow': if (arg) navigate(`/flows/${arg}?space=${encodeURIComponent(s.workspaceId)}`); break
+      case 'goFlow': {
+        if (!arg) break
+        const space = s.usedBy?.find(f => f.id === arg)?.workspaceId
+        const key = space ? mockLocation(s.workspaceId).origin + ':' + space : s.workspaceId
+        navigate('/flows/' + arg + '?space=' + encodeURIComponent(key))
+        break
+      }
       case 'delete': setAsk({ title: 'Mock 서버 삭제', danger: true, confirmLabel: '삭제', message: `'${s.name}' Mock 서버를 삭제할까요? 되돌릴 수 없습니다.${(s.usedBy?.length ?? 0) ? ` 이 Mock 을 쓰는 워크플로 ${s.usedBy!.length}개가 호출에 실패하게 됩니다.` : ''}`, onConfirm: () => remove.mutate(s.id) }); break
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -212,7 +275,7 @@ export function MockServers() {
     setSelectMode(true)
     setSelected((p) => { const n = new Set(p); if (n.has(s.id)) n.delete(s.id); else n.add(s.id); return n })
   }, [])
-  const onCreateIn = useCallback((wsId: string) => { setCreateWs(wsId); setCreating('HTTP'); setError(null) }, [])
+  const onCreateIn = (wsId: string) => showCreate('HTTP', wsId)
   const onOpen = (s: MockFleetServer) => { const link = catalog.detail(mockLocation(s.id).id, mockLocation(s.workspaceId)); navigate(link.to, { state: link.state }) }
 
   const stats = {
@@ -224,29 +287,36 @@ export function MockServers() {
     unmatched: servers.filter((s) => s.unmatchedRequests > 0).length,
     fav: servers.filter(s => favs.has(s.id)).length,
   }
+  const candidates = canCreate && folder.current && folderWorkspace ? (combined?.servers ?? []).filter(s =>
+    s.workspaceId === folderWorkspace && s.folderId !== folder.current!.id && s.readable && (s.myRole === 'OWNER' || s.myRole === 'EDITOR')) : []
+  const collect = candidates.length && !selectMode && !bulk.isPending ? () => setCollecting(folderKey) : undefined
   const selectedServers = servers.filter((s) => selected.has(s.id))
   const selectedEditable = canEditGlobal && selectedServers.every((s) => s.readable && s.myRole !== 'VIEWER')
   const selectedOrigins = new Set(selectedServers.map(s => mockLocation(s.id).origin))
   const canMoveSelection = selectedOrigins.size === 1
+  const from = selectedServers[0]?.workspaceId
+  const sameWorkspace = from && selectedServers.every(s => s.workspaceId === from)
 
   return (
-    <AppShellTier1 sidebarExtra={<MockNavigator />}>
+    <AppShellTier1 sidebarExtra={<MockNavigator picker={folder} onFolder={chooseFolder}/>}>
       <div className="fl-page fl-mock-catalog">
-        <PageHeader title="Mock" count={servers.length} description="내 PC와 서버의 테스트 대상을 함께 관리합니다. Mock을 열어 응답 규칙을 편집하세요." actions={<>
-          {canEditGlobal && <button onClick={() => setImporting(true)} style={ghostBtn} title="내보내기 JSON을 가져와 새 Mock 만들기"><AppIcon name="upload" size={16} /> 가져오기</button>}
-          {canEditGlobal && <button onClick={() => { setCreating('TCP'); setError(null) }} style={ghostBtn}>+ TCP Mock</button>}
-          {canEditGlobal && <button onClick={() => { setCreating('HTTP'); setError(null) }} style={primaryBtn}>+ HTTP Mock</button>}
+        <PageHeader title="Mock" count={servers.length} actions={<>
+          {canCreate && <button onClick={showImport} style={ghostBtn} title="Mock 또는 폴더 JSON 가져오기"><AppIcon name="upload" size={16} /> 가져오기</button>}
+          {canCreate && <button onClick={() => showCreate('TCP')} style={ghostBtn}>+ TCP Mock</button>}
+          {canCreate && <button onClick={() => showCreate('HTTP')} style={primaryBtn}>+ HTTP Mock</button>}
         </>} />
 
         <ResourceLocationBar combined serverWorkspaceId={serverWorkspace} onServerWorkspaceChange={setServerWorkspace} label="표시 범위" />
+        {combined && <MockFolders picker={folder} servers={combined.servers} canEdit={canEditGlobal} select={chooseFolder} onCollect={servers.length ? collect : undefined}/>}
         {creating && (
           <div style={createRow}>
             <span style={{ ...kindPill, background: creating === 'TCP' ? 'var(--fl-cat-tcp)' : 'var(--fl-primary)' }}>{creating === 'TCP' ? 'TCP' : 'HTTP'}</span>
-            <select aria-label="만들 워크스페이스" value={createWs} onChange={(e) => setCreateWs(e.target.value)} style={selectStyle} title="어느 워크스페이스에 만들지">
+            <select aria-label="만들 워크스페이스" value={createWs} onChange={e => { setCreateWs(e.target.value); setCreateFolder('') }} style={selectStyle} title="어느 워크스페이스에 만들지">
               {(wsWritable.length ? wsWritable : [{ id: createWs, name: createLocation.origin === 'local' ? '내 PC' : '서버 · 공용', kind: createLocation.origin === 'local' ? 'PERSONAL' : 'PUBLIC' }]).map((w) => (
                 <option key={w.id} value={w.id}>{w.kind === 'PERSONAL' ? '개인 ·' : w.kind === 'TEAM' ? '팀 ·' : '공용 ·'} {w.name}</option>
               ))}
             </select>
+            <MockFolderSelect workspace={createWs} label="만들 Mock 폴더" value={createFolder} onChange={setCreateFolder}/>
             <input style={input} placeholder={creating === 'TCP' ? '이름 (예: 코어뱅킹 잔액조회)' : '이름 (예: 결제 게이트웨이)'} value={name} onChange={(e) => setName(e.target.value)} autoFocus aria-label="이름" />
             <span style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
               <input style={{ ...input, fontFamily: 'var(--fl-font-mono)', paddingRight: 84, borderColor: slugTaken === true ? 'var(--fl-fail)' : 'var(--fl-border)' }} aria-label="slug"
@@ -303,6 +373,9 @@ export function MockServers() {
             {selected.size > 0 && <button style={miniBtn} onClick={() => setSelected(new Set())}>선택 비우기</button>}
             <button style={miniBtn} disabled={!selected.size || !selectedEditable || bulk.isPending} onClick={() => bulk.mutate({ kind: 'on' })}>● 켜기</button>
             <button style={miniBtn} disabled={!selected.size || !selectedEditable || bulk.isPending} onClick={() => bulk.mutate({ kind: 'off' })}>○ 끄기</button>
+            {sameWorkspace && <BulkMockFolder key={from} workspace={from} count={selected.size} disabled={!selectedEditable || bulk.isPending}
+              apply={folderId => bulk.mutate({kind: 'folder', workspaceId: from, folderId})}/>}
+            {from && !sameWorkspace && <small>같은 공간의 Mock을 선택하면 폴더로 이동할 수 있습니다.</small>}
             {wsDestinations.length > 1 && (
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               <select aria-label="선택 Mock을 이동할 워크스페이스" value={bulkDestination} disabled={!selected.size || !selectedEditable || !canMoveSelection || bulk.isPending} onChange={(e) => setBulkDestination(e.target.value)} style={{ ...selectStyle, height: 30, padding: '4px 8px' }}>
@@ -323,29 +396,53 @@ export function MockServers() {
           <div style={{ marginTop: 14 }}>
             <div style={sectionHead}>
               <span style={sectionLabel}>{matched.length}개 Mock</span>
-              <span style={{ ...metaMono, marginLeft: 'auto' }}>{new Date(f.generatedAt).toLocaleTimeString()} 갱신 · 이름을 눌러 편집</span>
+              <span style={{ ...metaMono, marginLeft: 'auto' }}>{new Date(f.generatedAt).toLocaleTimeString()} 갱신</span>
             </div>
             {!matched.length ? <div role="status" style={emptyBox}>조건에 맞는 Mock이 없습니다. <button onClick={() => { setQ(''); setFilter('all'); setKindFilter('all') }} style={miniBtn}>필터 초기화</button></div> : <MockInventory fleet={f} host={host} tenant={me?.tenant} match={matchActive ? match : null} sort={sort} pageNumber={catalog.view.page} pageSize={catalog.view.size} onPage={page => catalog.update({ page })} onSize={size => catalog.update({ size, page: 1 })} selected={selected} selectMode={selectMode} favs={favs}
               canEditGlobal={canEditGlobal} wsOptions={wsDestinations} onOpen={onOpen} onToggleSelect={onToggleSelect} onAction={onAction} onCreateIn={onCreateIn} />}
           </div>
         )}
 
-        {f && servers.length === 0 && !creating && (
+        {f && !!folder.value && !servers.length && !creating && <div className="mf-empty" style={emptyBox}>
+          {folder.group?.query.isLoading ? '폴더를 확인하고 있습니다.' : folder.value !== 'none' && !folder.current ?
+            '폴더를 찾을 수 없습니다. 다른 폴더를 선택하세요.' : '이 폴더에는 Mock이 없습니다.'}
+          {collect && <button type="button" style={primaryBtn} onClick={collect}>기존 Mock 가져오기</button>}
+          {canCreate && <button type="button" style={ghostBtn} onClick={() => showCreate('HTTP')}>HTTP Mock 만들기</button>}
+        </div>}
+        {f && !folder.value && servers.length === 0 && !creating && (
           <div style={emptyBox}>
             <div style={{ fontFamily: 'var(--fl-font-head)', fontWeight: 700, fontSize: 18 }}>첫 Mock 서버를 만들어 보세요</div>
             <div style={{ color: 'var(--fl-text-muted)', fontSize: 14, marginTop: 6, maxWidth: 520, marginInline: 'auto' }}>
               <b>HTTP</b>는 이 공간 전용 URL에서 요청을 받고, <b>TCP</b>는 지정한 포트에서 전문을 받습니다. 이름과 응답 규칙을 정해 테스트를 시작하세요.
             </div>
             <div style={{ display: 'flex', gap: 8, justifyContent: 'center', marginTop: 18, flexWrap: 'wrap' }}>
-              {canEditGlobal && <button onClick={() => { setCreating('HTTP'); setError(null) }} style={primaryBtn}>+ HTTP Mock</button>}
-              {canEditGlobal && <button onClick={() => { setCreating('TCP'); setError(null) }} style={ghostBtn}>+ TCP Mock</button>}
-              {canEditGlobal && <button onClick={() => setImporting(true)} style={ghostBtn}><AppIcon name="upload" size={16} /> 내보낸 JSON 가져오기</button>}
+              {canCreate && <button onClick={() => showCreate('HTTP')} style={primaryBtn}>+ HTTP Mock</button>}
+              {canCreate && <button onClick={() => showCreate('TCP')} style={ghostBtn}>+ TCP Mock</button>}
+              {canCreate && <button onClick={showImport} style={ghostBtn}><AppIcon name="upload" size={16} /> 내보낸 JSON 가져오기</button>}
             </div>
           </div>
         )}
       </div>
       {ask && <AskDialog spec={ask} onClose={() => setAsk(null)} />}
-      {importing && <MockImportDialog workspaceId={createLocation.id} api={mocksApi} onClose={() => setImporting(false)} onImported={() => invalidate()} />}
+      {collecting && collecting === folderKey && folder.group && folder.current &&
+        <CollectMocks group={folder.group} target={folder.current.id} items={candidates} busy={bulk.isPending}
+          onMove={ids => bulk.mutate({kind:'folder', ids, workspaceId:folder.group!.ws.id, folderId:folder.current!.id},
+            {onSuccess:()=>setCollecting('')})} onClose={()=>setCollecting('')}/>}
+      {importing && <MockImportDialog workspaceId={createLocation.id} api={createApi}
+        destination={createWs} spaces={wsWritable} selectSpace={id=>{setCreateWs(id);setCreateFolder('')}}
+        folderId={createFolder} selectFolder={setCreateFolder} onClose={()=>setImporting(false)}
+        onImported={id=>{
+          invalidate()
+          const link = catalog.detail(id, createLocation)
+          navigate(link.to, {state:link.state})
+        }}
+        onFolder={id=>{
+          invalidate()
+          void qc.invalidateQueries({ queryKey: ['folders'] })
+          void qc.invalidateQueries({ queryKey: ['flows'] })
+          chooseFolder(createWs + ':' + id)
+        }}
+      />}
       {exporting && <MockExportDialog mock={exporting} onClose={() => setExporting(null)} />}
     </AppShellTier1>
   )

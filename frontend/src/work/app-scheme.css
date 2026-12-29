@@ -1,0 +1,29 @@
+.fl-app-config {
+  border: 1px solid var(--fl-border); border-radius: 12px; background: var(--fl-surface);
+  padding: 10px 14px; max-width: 640px; box-sizing: border-box; margin: 0 auto 16px; min-width: 0; font-size: 13px;
+}
+.fl-app-config[data-compact=true] { margin: 10px 0; padding: 9px; font-size: 12px; }
+.fl-app-line, .fl-app-line button, .fl-app-qr, .fl-app-qr span { display: flex; align-items: center; gap: 7px; }
+.fl-app-line { flex-wrap: wrap; }
+.fl-app-line > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--fl-text-muted); flex: 1; }
+.fl-app-line button { font: inherit; font-weight: 630; background: transparent; color: var(--fl-text); border: 0; cursor: pointer; padding: 4px 0; }
+.fl-app-line button[aria-expanded] { color: var(--fl-primary); margin-left: auto; }
+.fl-app-line button[aria-expanded=true] svg { transform: rotate(180deg); }
+.fl-app-line button[disabled] { opacity: .58; cursor: default; }
+.fl-app-line i { width: 29px; padding: 3px; background: var(--fl-control-border); border-radius: 20px; box-sizing: border-box; }
+.fl-app-line i::after { content: ''; display: block; width: 12px; height: 12px; background: white; border-radius: 50%; }
+.fl-app-line [aria-checked=true] i { background: var(--fl-primary); }
+.fl-app-line [aria-checked=true] i::after { margin-left: auto; }
+.fl-app-fields { display: grid; gap: 9px; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 12px; }
+.fl-app-fields label { display: grid; gap: 5px; font-weight: 550; color: var(--fl-text-soft); }
+.fl-app-config :is(input,select,textarea) { width: 100%; min-width: 0; font: inherit; font-weight: 450; padding: 8px; box-sizing: border-box; border: 1px solid var(--fl-control-border-soft); color: var(--fl-text); border-radius: 7px; background: var(--fl-surface); }
+.fl-app-line select { flex: 1 1 100px; padding: 4px; max-width: 100%; }
+.fl-app-config textarea { grid-column: 1 / -1; resize: vertical; font: 12px/1.5 var(--fl-font-mono); }
+.fl-app-config small { display: block; grid-column: 1 / -1; font-size: 12px; color: var(--fl-text-muted); line-height: 1.5; }
+.fl-app-config small[role=alert], .fl-app-missing { color: var(--fl-fail); }
+.fl-app-qr { margin: 14px auto; background: var(--fl-surface); border: 1px solid var(--fl-border); border-radius: 14px; flex-wrap: wrap; justify-content: center; gap: 20px; padding: 18px; color: var(--fl-text); }
+.fl-app-code { width: min(196px, 100%); flex-shrink: 0; padding: 0; border: 0; background: white; cursor: zoom-in; border-radius: 9px; }
+.fl-app-code svg { width: 100%; height: auto; display: block; border-radius: inherit; }
+.fl-app-qr[data-large=true] .fl-app-code { width: min(408px, 100%); cursor: zoom-out; }
+.fl-app-qr > div { min-width: 0; display: grid; justify-items: start; gap: 9px; overflow-wrap: anywhere; font-size: 15px; }
+.fl-app-qr > div > span, .fl-app-missing { font-size: 13px; color: var(--fl-text-muted); line-height: 1.6; }

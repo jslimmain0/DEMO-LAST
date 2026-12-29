@@ -19,7 +19,7 @@ const { executionAgentPatch } = load(path.join(__dirname, '../src/lib/executionA
 test('MCP vertical layout survives load, import, undo, redo, save and collaboration', () => {
   const legacy = { nodes: [{id:'s',type:'start',x:0,y:0},{id:'a',type:'set',x:264,y:0},{id:'e',type:'end',x:528,y:0}], edges:[{id:'sa',from:'s',to:'a'},{id:'ae',from:'a',to:'e'}] }
   store.setState({readOnly:false})
-  store.getState().loadGraph('layout', 'layout', legacy)
+  store.getState().loadGraph('layout', 'layout', legacy, 1)
   assert.equal(Object.hasOwn(store.getState().getGraph(),'layoutDirection'),false,'legacy graphs retain their existing handles')
   const vertical = {...legacy, name:'new layout', palette:[{id:'new',name:'new',items:[]}], layoutDirection:'TB', nodes:legacy.nodes.map((n,i)=>({...n,x:85,y:i*178}))}
   store.getState().importGraph(vertical)
@@ -34,7 +34,7 @@ test('MCP vertical layout survives load, import, undo, redo, save and collaborat
   assert.equal(store.getState().flowName,'new layout')
   assert.equal(store.getState().palette[0].id,'new')
   store.getState().autoLayout()
-  assert.equal(store.getState().layoutDirection,undefined,'horizontal automatic placement also restores horizontal handles')
+  assert.equal(store.getState().layoutDirection,'TB','automatic placement preserves vertical handles')
   store.getState().undo()
   assert.equal(store.getState().layoutDirection,'TB')
   store.getState().applyRemoteGraph(store.getState().nodes,store.getState().edges,'LR')
@@ -45,7 +45,7 @@ test('MCP vertical layout survives load, import, undo, redo, save and collaborat
 
 test('authoring exports public resource intent while preserving imported node destinations and raw data', () => {
   const graph = { name: 'legacy', nodes: [{ id: 'tcp', type: 'tcp', protocolId: 'private-legacy-id', executionAgent: 'local', agentWorkspaceId: 'original-space', agentEnvironment: 'legacy-stage', tcpValues: { value: '{{ TOKEN@env }}' }, customPayload: { nested: ['원본', 4] } }], edges: [], palette: [{ id: 'group', name: 'imported', items: [] }] }
-  store.getState().loadGraph('flow', 'legacy', graph)
+  store.getState().loadGraph('flow', 'legacy', graph, 1)
   const exported = JSON.parse(JSON.stringify(store.getState().getGraph()))
   assert.equal(exported.resourceWorkspaceId, 'public', 'future scheduled/API runs retain the UI shared-resource intent')
   assert.equal(Object.hasOwn(exported, 'envSource'), false, 'a per-run PC source is not frozen into the flow graph')

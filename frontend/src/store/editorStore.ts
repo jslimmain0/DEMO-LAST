@@ -1,9 +1,12 @@
-import { addEdge, applyEdgeChanges, applyNodeChanges } from '@xyflow/react'
+import { applyEdgeChanges, applyNodeChanges } from '@xyflow/react'
 import type { Connection, Edge, EdgeChange, Node, NodeChange } from '@xyflow/react'
 import { create } from 'zustand'
 import type { FlowGraph, GraphNode, NodeType, PaletteGroup } from '../api/types'
 import { asGraphNode, fromRF, rfExtras, rfNodeType, toRF } from '../canvas/graphAdapter'
 import { makeNode } from '../canvas/nodeFactory'
+import { placeLinkedEnd } from '../canvas/stepPlacement'
+import { arrangeSteps } from '../canvas/arrangeSteps'
+import { bypassStep, canLink, createCanvasNode, deselectEdges, newLink, prepareStep, selectOnly, stepPorts, type StepTarget } from '../canvas/stepEdit'
 import { newId } from '../lib/ids'
 import type { RunView } from '../lib/runProgress'
 import { executionAgentPatch, type ExecutionAgent } from '../lib/executionAgentSelection'
@@ -11,11 +14,14 @@ import { executionAgentPatch, type ExecutionAgent } from '../lib/executionAgentS
 // D2: 고빈도 캔버스 상태(nodes/edges/selection)는 zustand 단일 진실원. react-query 서버상태와 분리.
 interface EditorState {
   flowId: string | null
+  savedVersion: number | null
   flowName: string
   nodes: Node[]
   edges: Edge[]
   layoutDirection?: 'TB' | 'LR'
   selectedId: string | null
+  newNodeFocusId: string | null
+  clearNewNodeFocus: (id: string) => void
   // 노드 바로가기 신호 — focusNode 로 증가. FlowCanvas 가 구독해 focusId 노드로 setCenter.
   focusTick: number
   focusId: string | null
@@ -28,11 +34,11 @@ interface EditorState {
   // 실행 경과 표시(노드 상태·엣지 진행 애니메이션) — 폴링된 ExecutionDetail 로 계산. dirty 와 무관.
   runView: RunView | null
   // 실행취소/다시실행 스택(캔버스 스냅샷) — Ctrl+Z / Ctrl+Shift+Z
-  past: Array<{ nodes: Node[]; edges: Edge[]; layoutDirection?: 'TB' | 'LR'; flowName?: string; palette?: PaletteGroup[] }>
-  future: Array<{ nodes: Node[]; edges: Edge[]; layoutDirection?: 'TB' | 'LR'; flowName?: string; palette?: PaletteGroup[] }>
+  past: Snapshot[]
+  future: Snapshot[]
 
   setReadOnly: (v: boolean) => void
-  loadGraph: (flowId: string, name: string, graph: FlowGraph) => void
+  loadGraph: (flowId: string, name: string, graph: FlowGraph, savedVersion: number) => void
   importGraph: (graph: FlowGraph) => void
   // 공동 편집 — 원격 참여자의 그래프 스냅샷을 적용(로컬 선택 하이라이트는 보존, 히스토리 미적재)
   applyRemoteGraph: (nodes: Node[], edges: Edge[], layoutDirection?: 'TB' | 'LR') => void
@@ -41,6 +47,10 @@ interface EditorState {
   onEdgesChange: (changes: EdgeChange[]) => void
   onConnect: (conn: Connection) => void
   removeEdge: (id: string) => void
+  removeElements: (nodeIds: string[], edgeIds: string[]) => void
+  bypassNode: (id: string) => boolean
+  insertStep: (node: NodeType | GraphNode, target: StepTarget, onwardPort?: string) => string | null
+  insertExistingStep: (id: string, target: StepTarget, onwardPort?: string) => boolean
   addNode: (type: NodeType, pos: { x: number; y: number }) => string
   addNodeFromTemplate: (template: GraphNode, pos: { x: number; y: number }) => string
   updateNodeData: (id: string, patch: Partial<GraphNode>) => void
@@ -52,7 +62,7 @@ interface EditorState {
   focusNode: (id: string) => void
   deleteNode: (id: string) => void
   setName: (name: string) => void
-  markSaved: () => void
+  markSaved: (savedVersion: number) => void
   selectedNode: () => GraphNode | null
   addPaletteGroup: (group: PaletteGroup) => void
   removePaletteGroup: (groupId: string) => void
@@ -78,6 +88,14 @@ interface EditorState {
   redo: () => void
 }
 
+type Snapshot = Pick<EditorState, 'nodes' | 'edges' | 'layoutDirection' | 'selectedId'>
+  & Partial<Pick<EditorState, 'flowName' | 'palette'>>
+
+function graphOf({ nodes, edges, layoutDirection, flowName, palette }: Pick<EditorState,
+  'nodes' | 'edges' | 'layoutDirection' | 'flowName' | 'palette'>): FlowGraph {
+  return { ...fromRF(nodes, edges, flowName), ...(layoutDirection ? { layoutDirection } : {}), palette, resourceWorkspaceId: 'public' }
+}
+
 // 노드 클립보드(localStorage) — 워크플로 간 이동/새로고침에도 유지된다.
 const CLIP_KEY = 'fl:node-clipboard'
 
@@ -101,22 +119,53 @@ function remapNodeRefs(node: GraphNode, idMap: Map<string, string>): GraphNode {
 export const useEditorStore = create<EditorState>()((set, get) => {
   // --- 실행취소(undo/redo) 히스토리 — 캔버스(nodes/edges) 스냅샷. 갱신이 전부 불변식이라 얕은 참조로 안전 ---
   const HISTORY_MAX = 100
+  // Compare only data that would actually be saved. Selection and measured card sizes do not create versions.
+  let savedGraph: string | undefined
+  const changedAfter = (snapshot: Snapshot) => !savedGraph || JSON.stringify(graphOf({ ...get(), ...snapshot })) !== savedGraph
   let lastDataEdit: { nodeId: string; at: number } | null = null // 속성 타이핑 병합(연타를 한 항목으로)
   let dragInProgress = false // 드래그는 시작 시 1회만 스냅샷(중간 이동은 흘려보냄 → undo 는 드래그 전 위치로)
-  const pushHistory = () => {
+  const snapshot = (change: Partial<Snapshot> = {}): Snapshot => {
+    const { nodes, edges, layoutDirection, flowName, palette, selectedId } = get()
+    // 가져오기처럼 이름·팔레트까지 교체한 작업만 되돌린다. 단계 이력이 이후의 이름 수정을 덮지 않게 한다.
+    return { nodes, edges, layoutDirection, selectedId,
+      ...('flowName' in change ? { flowName } : {}),
+      ...('palette' in change ? { palette } : {}),
+    }
+  }
+  // 노드·연결·선택과 이력을 한 번에 적용해 협업이나 자동 저장에 중간 상태가 노출되지 않게 한다.
+  const history = (change?: Partial<Snapshot>) => {
     lastDataEdit = null
-    set({
-      past: [...get().past.slice(-(HISTORY_MAX - 1)), { nodes: get().nodes, edges: get().edges, layoutDirection: get().layoutDirection, flowName: get().flowName, palette: get().palette }],
-      future: [],
-    })
+    return { past: [...get().past.slice(-(HISTORY_MAX - 1)), snapshot(change)], future: [] }
+  }
+  const commit = (patch: Partial<EditorState>) => {
+    if (get().readOnly) return
+    set({ ...history(patch), ...patch, dirty: true })
+  }
+  const add = (input: NodeType | GraphNode, position: Node['position']) => {
+    const { nodes, edges, readOnly } = get()
+    if (readOnly) return ''
+    const node = createCanvasNode(input, nodes, position)
+    if (!node) return ''
+    commit({ ...selectOnly([...nodes, node], edges, node.id), newNodeFocusId: input === 'http' || input === 'input' ? node.id : null })
+    return node.id
+  }
+  const remove = (nodes: Node[], edges: Edge[]) => {
+    const current = get().selectedId
+    const selectedId = nodes.some(n => n.id === current) ? current : nodes.find(n => n.selected)?.id ?? null
+    commit({ nodes, edges, selectedId, newNodeFocusId: selectedId === get().newNodeFocusId ? selectedId : null })
   }
 
   return {
   flowId: null,
+  savedVersion: null,
   flowName: '',
   nodes: [],
   edges: [],
   selectedId: null,
+  newNodeFocusId: null,
+  clearNewNodeFocus: (id) => {
+    if (get().newNodeFocusId === id) set({ newNodeFocusId: null })
+  },
   focusTick: 0,
   focusId: null,
   dirty: false,
@@ -127,7 +176,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
   past: [],
   future: [],
 
-  loadGraph: (flowId, name, graph) => {
+  loadGraph: (flowId, name, graph, savedVersion) => {
     const { nodes, edges } = toRF(graph)
     lastDataEdit = null
     dragInProgress = false
@@ -137,22 +186,25 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       const dn = makeNode('start', 60, 160)
       nodes.push({ id: dn.id, type: rfNodeType(dn.type), position: { x: 60, y: 160 }, data: dn as unknown as Record<string, unknown>, ...rfExtras(dn.type) })
     }
-    set({ flowId, flowName: name, nodes, edges, layoutDirection: graph.layoutDirection === 'TB' ? 'TB' : undefined, selectedId: null, dirty: seeded, palette: graph.palette ?? [], runView: null, past: [], future: [] })
+    const layoutDirection = graph.layoutDirection ?? (seeded ? 'TB' : undefined)
+    const loaded = { flowName: name, nodes, edges, layoutDirection, palette: graph.palette ?? [] }
+    savedGraph = seeded ? undefined : JSON.stringify(graphOf(loaded))
+    set({ ...loaded, flowId, savedVersion, selectedId: null, newNodeFocusId: null, dirty: seeded, runView: null, past: [], future: [] })
   },
 
   // 현재 플로우(flowId 유지)의 캔버스를 가져온 그래프로 교체. 저장 가능하도록 dirty=true.
   importGraph: (graph) => {
-    pushHistory() // 가져오기 전 캔버스로 되돌릴 수 있게
+    if (get().readOnly) return
     const { nodes, edges } = toRF(graph)
     // 양 끝 노드가 실제로 존재하는 엣지만 유지(가져온 그래프의 댕글링 엣지를 React Flow가 조용히 버리는 것 방지)
     const ids = new Set(nodes.map((n) => n.id))
     const cleanEdges = edges.filter((e) => ids.has(e.source) && ids.has(e.target))
-    set({
+    commit({
       nodes,
       edges: cleanEdges,
-      layoutDirection: graph.layoutDirection === 'TB' ? 'TB' : undefined,
+      layoutDirection: graph.layoutDirection,
       selectedId: null,
-      dirty: true,
+      newNodeFocusId: null,
       flowName: graph.name && graph.name.trim() ? graph.name : get().flowName,
       palette: graph.palette ?? get().palette,
       runView: null,
@@ -162,124 +214,160 @@ export const useEditorStore = create<EditorState>()((set, get) => {
   // 공동 편집 — 원격 스냅샷을 그대로 반영. 로컬 selectedId 하이라이트만 유지(내 선택은 안 뺏김),
   // dirty=true(받은 쪽도 저장 가능), 히스토리 미적재(내 undo 스택 오염 방지). 에코 방지는 collab 이 담당.
   applyRemoteGraph: (nodes, edges, layoutDirection) => {
-    const sel = get().selectedId
+    const current = get()
+    if ((current.layoutDirection === 'TB') === (layoutDirection === 'TB') &&
+        JSON.stringify(fromRF(current.nodes, current.edges, '')) === JSON.stringify(fromRF(nodes, edges, ''))) return
+    // 이전 전체 스냅샷을 되살리면 협업자의 변경까지 덮어쓰게 된다.
+    lastDataEdit = null
+    dragInProgress = false
+    const sel = nodes.some(n => n.id === current.selectedId) ? current.selectedId : null
     set({
+      past: [],
+      future: [],
       nodes: nodes.map((n) => ({ ...n, selected: n.id === sel })),
       edges,
+      selectedId: sel,
+      newNodeFocusId: null,
       layoutDirection: layoutDirection === 'TB' ? 'TB' : undefined,
       dirty: true,
     })
   },
 
-  getGraph: () => ({ ...fromRF(get().nodes, get().edges, get().flowName), ...(get().layoutDirection ? { layoutDirection: get().layoutDirection } : {}), palette: get().palette, resourceWorkspaceId: 'public' }),
+  getGraph: () => graphOf(get()),
 
   onNodesChange: (changes) => {
-    // 드래그 시작 시 1회 스냅샷 · 삭제(Delete 키)도 스냅샷
-    if (!dragInProgress && changes.some((c) => c.type === 'position' && c.dragging === true)) {
-      pushHistory()
-      dragInProgress = true
+    const state = get()
+    // 읽기 전용에서도 선택과 실제 카드 크기 측정은 필요하다.
+    if (state.readOnly) changes = changes.filter(c => c.type === 'select' || c.type === 'dimensions')
+    if (changes.some(c => c.type === 'remove' || c.type === 'replace')) {
+      const ids = new Set(state.nodes.map(n => n.id))
+      changes = changes.filter(c => c.type === 'add' || ids.has(c.id))
     }
-    if (changes.some((c) => c.type === 'remove')) pushHistory()
-    let dirty = get().dirty
-    let selectedId = get().selectedId
+    if (!changes.length) return
+    const startDrag = !dragInProgress && changes.some(c => c.type === 'position' && c.dragging === true)
+    if (startDrag) dragInProgress = true
+    const removed = new Set(changes.filter(c => c.type === 'remove').map(c => c.id))
+    const structural = removed.size > 0 || changes.some(c => c.type === 'add' || c.type === 'replace')
+    let dirty = state.dirty || structural
+    let selectedId = state.selectedId
     for (const c of changes) {
       if (c.type === 'position' && c.dragging === false) {
         dirty = true
         dragInProgress = false
-      } else if (c.type === 'remove' || c.type === 'add' || c.type === 'replace') dirty = true
-      else if (c.type === 'select') {
+      } else if (c.type === 'select') {
         if (c.selected) selectedId = c.id
         else if (selectedId === c.id) selectedId = null
       }
     }
-    const nodes = applyNodeChanges(changes, get().nodes)
+    const nodes = applyNodeChanges(changes, state.nodes)
     // 다중 선택 중 마지막으로 본 노드만 해제했다면 남은 선택을 패널에 계속 표시한다.
     if (changes.some(c => c.type === 'select' || c.type === 'remove') &&
         (!selectedId || !nodes.some(n => n.id === selectedId && n.selected))) {
       selectedId = nodes.find(n => n.selected)?.id ?? null
     }
-    set({ nodes, dirty, selectedId })
+    const edges = removed.size ? state.edges.filter(e => !removed.has(e.source) && !removed.has(e.target)) : state.edges
+    const newNodeFocusId = selectedId === state.newNodeFocusId ? selectedId : null
+    set({ ...(startDrag || structural ? history() : {}), nodes, edges, dirty, selectedId, newNodeFocusId })
   },
 
   onEdgesChange: (changes) => {
-    if (changes.some((c) => c.type === 'remove')) pushHistory()
-    const dirty = get().dirty || changes.some((c) => c.type === 'remove' || c.type === 'add')
-    set({ edges: applyEdgeChanges(changes, get().edges), dirty })
+    const state = get()
+    if (state.readOnly) changes = changes.filter(c => c.type === 'select')
+    const ids = new Set(state.edges.map(e => e.id))
+    changes = changes.filter(c => c.type === 'add' || ids.has(c.id))
+    if (!changes.length) return
+    const edges = applyEdgeChanges(changes, state.edges)
+    for (const c of changes) {
+      if ((c.type === 'add' || c.type === 'replace') && !canLink(state.nodes, edges, c.item, c.item.id)) return
+    }
+    if (changes.some(c => c.type !== 'select')) commit({ edges })
+    else set({ edges })
   },
 
   onConnect: (conn) => {
-    // 같은 소스포트→타깃 중복(평행) 엣지 방지 — 유령 중복 실행 제거
-    const dup = get().edges.some((e) => e.source === conn.source && e.target === conn.target && (e.sourceHandle ?? 'out') === (conn.sourceHandle ?? 'out'))
-    if (dup) return
-    pushHistory()
-    const edge: Edge = {
-      id: 'e' + newId(),
-      source: conn.source,
-      target: conn.target,
-      sourceHandle: conn.sourceHandle ?? 'out',
-      type: 'deletable',
-    }
-    set({ edges: addEdge(edge, get().edges), dirty: true })
+    const { nodes, edges, layoutDirection, readOnly } = get()
+    if (readOnly || !canLink(nodes, edges, conn)) return
+    const link = newLink(conn.source, conn.target, conn.sourceHandle ?? 'out')
+    commit({ nodes: placeLinkedEnd(nodes, edges, link, layoutDirection === 'TB'), edges: [...edges, link] })
   },
 
-  removeEdge: (id) => {
-    pushHistory()
-    set({ edges: get().edges.filter((e) => e.id !== id), dirty: true })
+  removeEdge: (id) => get().removeElements([], [id]),
+
+  removeElements: (nodeIds, edgeIds) => {
+    const { nodes, edges, readOnly } = get()
+    if (readOnly) return
+    const requested = new Set(nodeIds)
+    const deletedNodes = new Set(nodes.filter(n => requested.has(n.id)).map(n => n.id))
+    const deletedEdges = new Set(edgeIds)
+    const nextNodes = deletedNodes.size ? nodes.filter(n => !deletedNodes.has(n.id)) : nodes
+    const nextEdges = edges.filter(e => !deletedEdges.has(e.id) && !deletedNodes.has(e.source) && !deletedNodes.has(e.target))
+    if (nextNodes.length === nodes.length && nextEdges.length === edges.length) return
+    remove(nextNodes, nextEdges)
   },
 
-  addNode: (type, pos) => {
-    pushHistory()
-    const dn = makeNode(type, pos.x, pos.y)
-    const rf: Node = {
-      id: dn.id,
-      type: rfNodeType(dn.type),
-      position: { x: pos.x, y: pos.y },
-      data: dn as unknown as Record<string, unknown>,
-      selected: true,
-      ...rfExtras(dn.type),
-    }
-    set({
-      nodes: [...get().nodes.map((n) => ({ ...n, selected: false })), rf],
-      selectedId: dn.id,
-      dirty: true,
-    })
-    return dn.id
+  bypassNode: (id) => {
+    const { nodes, edges, readOnly } = get()
+    if (readOnly) return false
+    const next = bypassStep(nodes, edges, id)
+    if (!next) return false
+    remove(next.nodes, next.edges)
+    return true
   },
 
-  addNodeFromTemplate: (template, pos) => {
-    pushHistory()
-    const id = newId()
-    const dn: GraphNode = { ...template, id, x: pos.x, y: pos.y }
-    const rf: Node = {
-      id,
-      type: rfNodeType(dn.type),
-      position: { x: pos.x, y: pos.y },
-      data: dn as unknown as Record<string, unknown>,
-      selected: true,
-      ...rfExtras(dn.type),
-    }
-    set({
-      nodes: [...get().nodes.map((n) => ({ ...n, selected: false })), rf],
-      selectedId: id,
-      dirty: true,
-    })
-    return id
+  insertStep: (input, target, onwardPort) => {
+    const state = get()
+    if (state.readOnly) return null
+    const step = createCanvasNode(input, state.nodes, { x: 0, y: 0 })
+    if (!step) return null
+    const next = prepareStep(state, step, target, onwardPort)
+    if (!next) return null
+    commit({ ...next, newNodeFocusId: input === 'http' || input === 'input' ? next.selectedId : null })
+    return next.selectedId
   },
+
+  insertExistingStep: (id, target, onwardPort) => {
+    const { nodes, edges, layoutDirection, readOnly } = get()
+    if (readOnly || edges.some(e => e.source === id || e.target === id)) return false
+    const step = nodes.find(n => n.id === id)
+    if (!step || step.data.type === 'end') return false
+    const remaining = nodes.filter(n => n.id !== id)
+    if (remaining.length !== nodes.length - 1) return false
+    const next = prepareStep({ nodes: remaining, edges, layoutDirection }, step, target, onwardPort)
+    if (!next) return false
+    commit({ ...next, newNodeFocusId: null })
+    return true
+  },
+
+  addNode: add,
+  addNodeFromTemplate: add,
 
   updateNodeData: (id, patch) => {
-    if (get().readOnly) return
+    const { readOnly, nodes, edges } = get()
+    const current = nodes.find(n => n.id === id)
+    if (readOnly || !current) return
+    const data = { ...current.data, ...patch }
+    const updated = nodes.map(n => n === current ? { ...n, data } : n)
+    // 트랙을 추가/삭제하면 연결도 한 번에 반영한다. 이름 타이핑과 묶으면 안 된다.
+    if (current.data.type === 'switch' && patch.switchPorts) {
+      const before = stepPorts(asGraphNode(current.data))
+      const ports = stepPorts(asGraphNode(data))
+      if (patch.switchPorts.length < 2 || ports.length < 2) return
+      if (before.length !== ports.length || ports.some((p, i) => p.id !== before[i].id)) {
+        const enabled = new Set(ports.map(p => p.id))
+        const removed = new Set(before.map(p => p.id).filter(port => !enabled.has(port)))
+        if (!enabled.has(data.switchActive ?? '1')) data.switchActive = ports[0].id
+        commit({ nodes: updated, edges: removed.size
+          ? edges.filter(e => e.source !== id || !removed.has(e.sourceHandle ?? 'out'))
+          : edges })
+        return
+      }
+    }
     // 속성 타이핑은 900ms 안의 같은 노드 연속 수정을 한 히스토리 항목으로 병합(키 입력마다 스택이 넘치지 않게)
     const now = Date.now()
-    if (!lastDataEdit || lastDataEdit.nodeId !== id || now - lastDataEdit.at > 900) {
-      pushHistory()
-    }
+    const startEdit = !lastDataEdit || lastDataEdit.nodeId !== id || now - lastDataEdit.at > 900
+    const changes = startEdit ? history() : {}
     lastDataEdit = { nodeId: id, at: now }
-    set({
-      nodes: get().nodes.map((n) =>
-        n.id === id ? { ...n, data: { ...n.data, ...patch } as Record<string, unknown> } : n,
-      ),
-      dirty: true,
-    })
+    set({ ...changes, nodes: updated, dirty: true })
   },
 
   setSelectionAgent: (agent, owner) => {
@@ -293,13 +381,13 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       return { ...node, data: { ...node.data, ...patch } }
     })
     if (!changed) return 0
-    pushHistory()
-    set({ nodes, dirty: true })
+    commit({ nodes })
     return changed
   },
 
   // 노드 접기/펴기 — data.collapsed 토글. dirty(저장·협업 반영)로 표시하되 undo 스택엔 안 쌓는다(편집 아님).
   toggleNodeCollapse: (id) => {
+    if (get().readOnly || !get().nodes.some(n => n.id === id)) return
     set({
       nodes: get().nodes.map((n) =>
         n.id === id ? { ...n, data: { ...n.data, collapsed: !(n.data as { collapsed?: boolean }).collapsed } as Record<string, unknown> } : n,
@@ -310,6 +398,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
 
   // 모두 접기/펴기 — 주석(note/group)은 제외(본문이 콘텐츠라 접을 게 없음).
   setAllCollapsed: (collapsed) => {
+    if (get().readOnly) return
     set({
       nodes: get().nodes.map((n) => {
         const t = (n.data as { type?: string }).type
@@ -321,34 +410,33 @@ export const useEditorStore = create<EditorState>()((set, get) => {
   },
 
   selectNode: (id) => {
+    if (id && !get().nodes.some(n => n.id === id)) return
     set({
-      selectedId: id,
-      nodes: get().nodes.map((n) => ({ ...n, selected: n.id === id })),
+      ...selectOnly(get().nodes, get().edges, id),
+      newNodeFocusId: id === get().newNodeFocusId ? id : null,
     })
   },
 
   focusNode: (id) => {
     if (!get().nodes.some((n) => n.id === id)) return
     set((s) => ({
-      selectedId: id,
-      nodes: s.nodes.map((n) => ({ ...n, selected: n.id === id })),
+      ...selectOnly(s.nodes, s.edges, id),
+      newNodeFocusId: id === s.newNodeFocusId ? id : null,
       focusId: id,
       focusTick: s.focusTick + 1,
     }))
   },
 
-  deleteNode: (id) => {
-    pushHistory()
-    set({
-      nodes: get().nodes.filter((n) => n.id !== id),
-      edges: get().edges.filter((e) => e.source !== id && e.target !== id),
-      selectedId: get().selectedId === id ? null : get().selectedId,
-      dirty: true,
-    })
-  },
+  deleteNode: (id) => get().removeElements([id], []),
 
-  setName: (name) => set({ flowName: name, dirty: true }),
-  markSaved: () => set({ dirty: false }),
+  setName: (name) => {
+    if (!get().readOnly) set({ flowName: name, dirty: true })
+  },
+  markSaved: (savedVersion) => {
+    savedGraph = JSON.stringify(graphOf(get()))
+    lastDataEdit = null
+    set({ dirty: false, savedVersion })
+  },
   selectedNode: () => {
     const id = get().selectedId
     if (!id) return null
@@ -356,7 +444,12 @@ export const useEditorStore = create<EditorState>()((set, get) => {
     return n ? asGraphNode(n.data) : null
   },
 
-  setReadOnly: (v) => set((s) => (s.readOnly === v ? {} : { readOnly: v })),
+  setReadOnly: (readOnly) => {
+    if (get().readOnly === readOnly) return
+    dragInProgress = false
+    lastDataEdit = null
+    set({ readOnly, newNodeFocusId: null })
+  },
   setWaitingNode: (id) => set({ waitingNodeId: id }),
   setRunView: (view) => set({ runView: view }),
 
@@ -389,8 +482,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
     } catch {
       clip = null
     }
-    if (!clip || !Array.isArray(clip.nodes) || clip.nodes.length === 0) return 0
-    pushHistory()
+    if (!clip || !Array.isArray(clip.nodes) || !Array.isArray(clip.edges) || clip.nodes.length === 0) return 0
     const idMap = new Map<string, string>()
     for (const n of clip.nodes) idMap.set(n.id, newId())
     const rfNodes: Node[] = clip.nodes.map((gn) => {
@@ -415,11 +507,11 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         sourceHandle: e.fromPort ?? 'out',
         type: 'deletable',
       }))
-    set({
+    commit({
       nodes: [...get().nodes.map((n) => ({ ...n, selected: false })), ...rfNodes],
-      edges: [...get().edges, ...rfEdges],
+      edges: [...deselectEdges(get().edges), ...rfEdges],
       selectedId: rfNodes[0]?.id ?? get().selectedId,
-      dirty: true,
+      newNodeFocusId: null,
     })
     return rfNodes.length
   },
@@ -433,13 +525,9 @@ export const useEditorStore = create<EditorState>()((set, get) => {
 
   deleteSelection: () => {
     if (get().readOnly) return 0
-    const ids = new Set(get().nodes.filter(n => n.selected).map(n => n.id))
-    if (!ids.size) return 0
-    pushHistory()
-    set({ nodes: get().nodes.filter(n => !ids.has(n.id)),
-      edges: get().edges.filter(e => !ids.has(e.source) && !ids.has(e.target)),
-      selectedId: ids.has(get().selectedId ?? '') ? null : get().selectedId, dirty: true })
-    return ids.size
+    const ids = get().nodes.filter(n => n.selected).map(n => n.id)
+    if (ids.length) get().removeElements(ids, [])
+    return ids.length
   },
 
   setSelectionCollapsed: (collapsed) => {
@@ -451,105 +539,57 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       return { ...n, data: { ...n.data, collapsed } }
     })
     if (!changed) return 0
-    pushHistory()
-    set({ nodes, dirty: true })
+    commit({ nodes })
     return changed
   },
 
-  // 자동 정렬 — 위상 레벨(진입차수 BFS)로 좌→우, 같은 레벨은 세로로. 주석 노드는 그대로 둔다.
   autoLayout: () => {
-    const nodes = get().nodes
-    const edges = get().edges
-    if (nodes.length === 0) return
-    pushHistory()
-    const isAnno = (n: Node) => { const t = (n.data as { type?: string }).type; return t === 'note' || t === 'group' }
-    const gnodes = nodes.filter((n) => !isAnno(n))
-    const ids = new Set(gnodes.map((n) => n.id))
-    const indeg = new Map<string, number>()
-    const adj = new Map<string, string[]>()
-    gnodes.forEach((n) => indeg.set(n.id, 0))
-    edges.forEach((e) => {
-      if (ids.has(e.source) && ids.has(e.target)) {
-        indeg.set(e.target, (indeg.get(e.target) ?? 0) + 1)
-        adj.set(e.source, [...(adj.get(e.source) ?? []), e.target])
-      }
-    })
-    const level = new Map<string, number>()
-    const rem = new Map(indeg)
-    const q = gnodes.filter((n) => (indeg.get(n.id) ?? 0) === 0).map((n) => n.id)
-    q.forEach((id) => level.set(id, 0))
-    while (q.length) {
-      const id = q.shift() as string
-      const l = level.get(id) ?? 0
-      for (const t of adj.get(id) ?? []) {
-        level.set(t, Math.max(level.get(t) ?? 0, l + 1))
-        rem.set(t, (rem.get(t) ?? 1) - 1)
-        if ((rem.get(t) ?? 0) === 0) q.push(t)
-      }
-    }
-    const maxLevel = level.size ? Math.max(...level.values()) : 0
-    gnodes.forEach((n) => { if (!level.has(n.id)) level.set(n.id, maxLevel + 1) }) // 사이클/고립은 끝 열로
-    const COLW = 264, ROWH = 110, X0 = 60, Y0 = 80 // 그리드(22) 배수
-    const perLevel = new Map<number, number>()
-    const pos = new Map<string, { x: number; y: number }>()
-    const ordered = [...gnodes].sort((a, b) => ((level.get(a.id) as number) - (level.get(b.id) as number)) || (a.position.y - b.position.y))
-    for (const n of ordered) {
-      const l = level.get(n.id) as number
-      const row = perLevel.get(l) ?? 0
-      perLevel.set(l, row + 1)
-      pos.set(n.id, { x: X0 + l * COLW, y: Y0 + row * ROWH })
-    }
-    set({
-      nodes: nodes.map((n) => {
-        const p = pos.get(n.id)
-        return p ? { ...n, position: p, data: { ...n.data, x: p.x, y: p.y } } : n
-      }),
-      layoutDirection: undefined,
-      dirty: true,
-    })
+    const { nodes, edges, layoutDirection, readOnly } = get()
+    if (readOnly) return
+    const arranged = arrangeSteps(nodes, edges, layoutDirection)
+    if (arranged.some((node, i) => node !== nodes[i])) commit({ nodes: arranged })
   },
 
   updateEdge: (oldEdgeId, conn) => {
-    if (!conn.source || !conn.target) return
-    // 재연결 결과가 기존 다른 엣지와 중복이면 무시
-    const dup = get().edges.some((e) => e.id !== oldEdgeId && e.source === conn.source && e.target === conn.target && (e.sourceHandle ?? 'out') === (conn.sourceHandle ?? 'out'))
-    if (dup) { set({ edges: get().edges.filter((e) => e.id !== oldEdgeId) }); return }
-    pushHistory()
-    set({
-      edges: get().edges.map((e) => e.id === oldEdgeId
-        ? { ...e, source: conn.source!, target: conn.target!, sourceHandle: conn.sourceHandle ?? 'out', targetHandle: conn.targetHandle ?? null }
+    const { nodes, edges, readOnly } = get()
+    if (readOnly || !canLink(nodes, edges, conn, oldEdgeId)) return
+    const original = edges.find(e => e.id === oldEdgeId)
+    const sourceHandle = conn.sourceHandle ?? 'out'
+    if (!original || (original.source === conn.source && original.target === conn.target &&
+        (original.sourceHandle ?? 'out') === sourceHandle && original.targetHandle == null)) return
+    commit({
+      edges: edges.map(e => e === original
+        ? { ...e, source: conn.source, target: conn.target, sourceHandle, targetHandle: null }
         : e),
-      dirty: true,
     })
   },
 
   nudgeSelection: (dx, dy) => {
+    if (get().readOnly) return
     const sel = get().nodes.filter((n) => n.selected)
     if (sel.length === 0) return
-    pushHistory()
-    set({
+    commit({
       nodes: get().nodes.map((n) => {
         if (!n.selected) return n
         const x = n.position.x + dx, y = n.position.y + dy
         return { ...n, position: { x, y }, data: { ...n.data, x, y } }
       }),
-      dirty: true,
     })
   },
 
-  selectAll: () => set({ nodes: get().nodes.map((n) => ({ ...n, selected: true })) }),
+  selectAll: () => set({ newNodeFocusId: null, edges: deselectEdges(get().edges), nodes: get().nodes.map((n) => ({ ...n, selected: true })) }),
 
   alignNodes: (edge) => {
+    if (get().readOnly) return
     const sel = get().nodes.filter((n) => n.selected)
     if (sel.length < 2) return
-    pushHistory()
     const xs = sel.map((n) => n.position.x), ys = sel.map((n) => n.position.y)
     const ws = sel.map((n) => n.measured?.width ?? 230), hs = sel.map((n) => n.measured?.height ?? 80)
     const left = Math.min(...xs), right = Math.max(...sel.map((n, i) => n.position.x + ws[i]))
     const top = Math.min(...ys), bottom = Math.max(...sel.map((n, i) => n.position.y + hs[i]))
     const cx = (left + right) / 2, cy = (top + bottom) / 2
     const snap = (v: number) => Math.round(v / 22) * 22
-    set({
+    commit({
       nodes: get().nodes.map((n) => {
         if (!n.selected) return n
         const w = n.measured?.width ?? 230, h = n.measured?.height ?? 80
@@ -562,82 +602,72 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         else if (edge === 'centerY') y = snap(cy - h / 2)
         return { ...n, position: { x, y }, data: { ...n.data, x, y } }
       }),
-      dirty: true,
     })
   },
 
   distributeNodes: (axis) => {
+    if (get().readOnly) return
     const sel = get().nodes.filter((n) => n.selected)
     if (sel.length < 3) return
-    pushHistory()
     const key = axis === 'x' ? 'x' : 'y'
     const sorted = [...sel].sort((a, b) => a.position[key] - b.position[key])
     const first = sorted[0].position[key], last = sorted[sorted.length - 1].position[key]
     const step = (last - first) / (sorted.length - 1)
     const posById = new Map(sorted.map((n, i) => [n.id, Math.round((first + i * step) / 22) * 22]))
-    set({
+    commit({
       nodes: get().nodes.map((n) => {
         if (!posById.has(n.id)) return n
         const v = posById.get(n.id)!
         const position = axis === 'x' ? { x: v, y: n.position.y } : { x: n.position.x, y: v }
         return { ...n, position, data: { ...n.data, x: position.x, y: position.y } }
       }),
-      dirty: true,
     })
   },
 
   undo: () => {
-    const past = get().past
-    if (past.length === 0) return
-    const cur = { nodes: get().nodes, edges: get().edges, layoutDirection: get().layoutDirection, flowName: get().flowName, palette: get().palette }
-    const prev = past[past.length - 1]
+    const { readOnly, past, future } = get()
+    if (readOnly || !past.length) return
+    const previous = past[past.length - 1]
     lastDataEdit = null
     dragInProgress = false
-    const ids = new Set(prev.nodes.map((n) => n.id))
-    const sel = get().selectedId
     set({
+      ...previous,
       past: past.slice(0, -1),
-      future: [...get().future.slice(-(HISTORY_MAX - 1)), cur],
-      nodes: prev.nodes,
-      edges: prev.edges,
-      layoutDirection: prev.layoutDirection,
-      flowName: prev.flowName ?? get().flowName,
-      palette: prev.palette ?? get().palette,
-      selectedId: sel && ids.has(sel) ? sel : null,
-      dirty: true,
+      future: [...future.slice(-(HISTORY_MAX - 1)), snapshot(previous)],
+      newNodeFocusId: null,
+      dirty: changedAfter(previous),
     })
   },
 
   redo: () => {
-    const future = get().future
-    if (future.length === 0) return
-    const cur = { nodes: get().nodes, edges: get().edges, layoutDirection: get().layoutDirection, flowName: get().flowName, palette: get().palette }
+    const { readOnly, past, future } = get()
+    if (readOnly || !future.length) return
     const next = future[future.length - 1]
     lastDataEdit = null
     dragInProgress = false
-    const ids = new Set(next.nodes.map((n) => n.id))
-    const sel = get().selectedId
     set({
+      ...next,
       future: future.slice(0, -1),
-      past: [...get().past.slice(-(HISTORY_MAX - 1)), cur],
-      nodes: next.nodes,
-      edges: next.edges,
-      layoutDirection: next.layoutDirection,
-      flowName: next.flowName ?? get().flowName,
-      palette: next.palette ?? get().palette,
-      selectedId: sel && ids.has(sel) ? sel : null,
-      dirty: true,
+      past: [...past.slice(-(HISTORY_MAX - 1)), snapshot(next)],
+      newNodeFocusId: null,
+      dirty: changedAfter(next),
     })
   },
 
-  addPaletteGroup: (group) => set({ palette: [...get().palette, group], dirty: true }),
-  removePaletteGroup: (groupId) => set({ palette: get().palette.filter((g) => g.id !== groupId), dirty: true }),
-  removePaletteItem: (groupId, itemId) =>
+  addPaletteGroup: (group) => {
+    if (!get().readOnly) set({ palette: [...get().palette, group], dirty: true })
+  },
+  removePaletteGroup: (groupId) => {
+    if (!get().readOnly) set({ palette: get().palette.filter((g) => g.id !== groupId), dirty: true })
+  },
+  removePaletteItem: (groupId, itemId) => {
+    if (get().readOnly) return
     set({
       palette: get().palette
         .map((g) => (g.id === groupId ? { ...g, items: g.items.filter((it) => it.id !== itemId) } : g))
         .filter((g) => g.items.length > 0),
       dirty: true,
-    }),
+    })
+  },
   }
 })

@@ -1,0 +1,60 @@
+.fl-agent-settings {
+  position: relative;
+  margin-bottom: 12px;
+  color: var(--fl-text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.fl-agent-settings > * { grid-column: 1 / -1; }
+.fl-agent-line, .fl-agent-line label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.fl-agent-line { column-gap: 14px; }
+.fl-agent-line > strong, .fl-agent-line label {
+  color: var(--fl-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+.fl-agent-line select { max-width: 100%; }
+.fl-agent-environment span { margin-inline-end: 8px; }
+.fl-agent-environment strong { color: var(--fl-text); font-weight: 600; }
+.fl-agent-line button {
+  min-width: 0;
+  min-height: 32px;
+  padding: 5px 8px;
+  border: 1px solid var(--fl-border);
+  border-radius: var(--fl-radius-sm);
+  background: var(--fl-surface);
+  color: var(--fl-primary);
+  font: inherit;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+/* 안내를 펼쳐도 요약 행과 열기 버튼의 위치를 유지한다. */
+.fl-agent-line:has(select) { padding-inline-end: 46px; }
+.fl-agent-settings > details { margin: 0; }
+.fl-agent-settings > details > summary {
+  position: absolute;
+  inset-inline-end: 0;
+  top: 0;
+  min-height: 36px;
+  padding: 0 3px;
+  color: var(--fl-text-muted);
+}
+.fl-agent-settings summary:hover, .fl-agent-settings details[open] summary { color: var(--fl-primary); }
+.fl-agent-settings :is(summary, button):focus-visible { outline: 2px solid var(--fl-focus); outline-offset: 2px; }
+.fl-agent-settings p { margin: 6px 0 0; }
+.fl-agent-settings .fl-agent-warning { color: var(--fl-waiting); }
+@container (max-width: 380px) {
+  .fl-agent-line { column-gap: 8px; }
+  .fl-agent-line label { column-gap: 5px; }
+  .fl-agent-line:has(select) { padding-inline-end: 42px; }
+  .fl-agent-environment span { margin-inline-end: 5px; }
+}

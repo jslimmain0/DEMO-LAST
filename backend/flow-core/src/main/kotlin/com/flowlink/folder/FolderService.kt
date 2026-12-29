@@ -24,11 +24,13 @@ class FolderService(
         val tenant = tenant()
         val wsId = workspace.resolveId(workspaceIdRaw)
         workspace.requireRead(workspace.currentUsername(), wsId)
-        // 폴더별 워크플로 수를 group by 1 쿼리로 — 폴더당 count 재조회 N+1 제거
+        // 목록은 폴더마다 다시 조회하거나 Mock 본문을 가져오지 않고 종류별로 한 번씩 집계한다.
         val counts = flowRepo.countGroupByFolder(tenant).associate { it[0] as UUID to it[1] as Long }
+        val mockCounts = mocks.countGroupByFolder(tenant, wsId?.toString() ?: "public")
+            .associate { it[0] as UUID to it[1] as Long }
         return folderRepo.findByTenantIdOrderByNameAsc(tenant)
             .filter { it.workspaceId == wsId }
-            .map { FolderSummary.from(it, counts[it.id] ?: 0L) }
+            .map { FolderSummary.from(it, counts[it.id] ?: 0L, mockCounts[it.id] ?: 0L) }
     }
 
     @Transactional
@@ -52,7 +54,7 @@ class FolderService(
     fun rename(id: UUID, name: String): FolderSummary {
         val f = load(id)
         f.name = name
-        return FolderSummary.from(f, flowRepo.countByTenantIdAndFolderIdAndArchivedFalse(tenant(), id))
+        return summary(f)
     }
 
     /**
@@ -83,8 +85,14 @@ class FolderService(
             }
             f.parentId = parent.id
         }
-        return FolderSummary.from(f, flowRepo.countByTenantIdAndFolderIdAndArchivedFalse(tenant(), id))
+        return summary(f)
     }
+
+    private fun summary(f: Folder): FolderSummary = FolderSummary.from(
+        f,
+        flowRepo.countByTenantIdAndFolderIdAndArchivedFalse(tenant(), f.id),
+        mocks.countByTenantIdAndWorkspaceKeyAndFolderId(tenant(), f.workspaceId?.toString() ?: "public", f.id),
+    )
 
     @Transactional
     fun delete(id: UUID) {
@@ -106,6 +114,22 @@ class FolderService(
         if (mock.workspaceId != ws || (folderId != null && load(folderId).workspaceId != ws))
             throw BadRequestException("같은 공간 안의 폴더를 선택하세요.")
         mock.folderId = folderId
+    }
+
+    /** 여러 Mock을 옮길 때 대상 공간과 모든 원본을 먼저 확인한다. 한 건이라도 달라지면 전체를 취소한다. */
+    @Transactional
+    fun assignMocks(ids: List<UUID>, workspaceId: String, folderId: UUID?) {
+        if (ids.isEmpty() || ids.toSet().size != ids.size) throw BadRequestException("이동할 Mock을 중복 없이 선택하세요.")
+        val ws = workspace.resolveId(workspaceId)
+        workspace.requireWrite(workspace.currentUsername(), ws)
+        if (folderId != null && load(folderId).workspaceId != ws) throw BadRequestException("같은 공간 안의 폴더를 선택하세요.")
+        // Oracle IN 절 한도를 넘지 않도록 나누고, 잠금은 일관된 순서로 획득한다.
+        val selected = ids.sortedBy { it.toString() }.chunked(500).flatMap {
+            mocks.findByTenantIdAndWorkspaceKeyAndIdInOrderByIdAsc(tenant(), ws?.toString() ?: "public", it)
+        }
+        if (selected.size != ids.size || selected.any { it.workspaceId != ws })
+            throw BadRequestException("이동할 Mock을 모두 찾을 수 없습니다. 같은 워크스페이스의 Mock만 선택하세요.")
+        selected.forEach { it.folderId = folderId }
     }
 
     private fun load(id: UUID): Folder {

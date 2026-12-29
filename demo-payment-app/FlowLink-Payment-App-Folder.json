@@ -1,0 +1,96 @@
+{
+  "kind": "flowlink-workspace",
+  "version": 1,
+  "name": "결제 앱 연동",
+  "rootRef": "payment",
+  "space": "public",
+  "origin": "server",
+  "folders": [
+    { "ref": "payment", "name": "결제 앱 연동" }
+  ],
+  "flows": [
+    {
+      "name": "앱 스킴 결제",
+      "folderRef": "payment",
+      "graph": {
+        "name": "앱 스킴 결제",
+        "layoutDirection": "TB",
+        "resourceWorkspaceId": "public",
+        "nodes": [
+          {
+            "id": "start", "type": "start", "name": "시작", "x": 432, "y": 28,
+            "workScreen": {
+              "title": "결제 앱 인증", "submit": "인증 요청", "fields": [],
+              "results": [
+                { "node": "pay", "key": "orderId", "label": "주문 번호" },
+                { "node": "order", "key": "amount", "label": "결제 금액 (원)" },
+                { "node": "check", "key": "confirmation", "label": "모의 인증" }
+              ]
+            }
+          },
+          {
+            "id": "order", "type": "input", "name": "결제 정보", "x": 310, "y": 148,
+            "waitMsg": "결제 앱 연결 테스트입니다. 실제로 결제되지 않습니다.",
+            "waitFields": [
+              { "id": "amount", "key": "amount", "label": "결제 금액 (원)", "type": "number", "min": 1, "max": 99999999, "integer": true }
+            ]
+          },
+          {
+            "id": "pay", "type": "http", "name": "결제 인증 요청", "x": 310, "y": 296,
+            "method": "GET", "reqMode": "server", "executionAgent": "server",
+            "agentMock": "pay-app-demo", "path": "/approve", "respType": "json",
+            "appScheme": { "responseKey": "appScheme" },
+            "fields": { "params": [{ "id": "amount", "key": "amount", "value": "{{ amount@order }}" }] },
+            "outputs": [{ "key": "orderId", "type": "string" }, { "key": "appScheme", "type": "string" }]
+          },
+          {
+            "id": "check", "type": "input", "name": "모의 인증 확인", "x": 310, "y": 446,
+            "waitMsg": "{{ amount@order }}원 · 예제용 QR입니다. 앱 없이 아래에서 인증을 완료하세요.",
+            "waitFields": [
+              { "id": "confirmation", "key": "confirmation", "type": "radio", "label": "인증 결과",
+                "options": [{ "label": "모의 인증 완료", "value": "완료" }] }
+            ]
+          },
+          { "id": "end", "type": "end", "name": "완료", "x": 432, "y": 600 }
+        ],
+        "edges": [
+          { "id": "a", "from": "start", "to": "order" },
+          { "id": "b", "from": "order", "to": "pay" },
+          { "id": "c", "from": "pay", "to": "check" },
+          { "id": "d", "from": "check", "to": "end" }
+        ]
+      }
+    }
+  ],
+  "mocks": [
+    {
+      "folderRef": "payment", "name": "결제 인증 Mock", "kind": "HTTP", "slug": "pay-app-demo", "enabled": true,
+      "spec": {
+        "routes": [
+          {
+            "id": "request", "method": "GET", "path": "/approve",
+            "expect": {
+              "query": [{ "key": "amount", "example": "32000" }],
+              "header": [{ "key": "User-Agent", "example": "Android Mobile" }]
+            },
+            "rules": [
+              {
+                "id": "mobile",
+                "when": [
+                  { "source": "header", "key": "User-Agent", "op": "contains", "value": "Mobile" },
+                  { "source": "query", "key": "amount", "op": "regex", "value": "^[1-9][0-9]{0,7}$" }
+                ],
+                "status": 200, "contentType": "json",
+                "body": "{\"appScheme\":\"flowlinkpay://approve?order=DEMO-1048&amount={{query.amount}}\",\"orderId\":\"DEMO-1048\"}"
+              },
+              {
+                "id": "other", "status": 400, "contentType": "json",
+                "body": "{\"message\":\"모바일 User-Agent와 결제 금액을 확인하세요.\"}"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

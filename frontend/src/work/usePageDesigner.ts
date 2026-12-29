@@ -3,23 +3,23 @@ import type { WorkScreen } from '../api/types'
 import { useEditorStore } from '../store/editorStore'
 import { initialPage, preparePage } from './pageDraft'
 
-type PageSelection = { id: string; run?: string }
+export type PageSelection = { id: string; run?: string; source?: string }
 type Draft = { flowId: string; startId: string; base: string; screen: WorkScreen }
 
 /** 페이지 탭을 보는 것만으로 그래프가 바뀌지 않는다. 편집 중인 초안은 탭을 바꿔도 유지한다. */
-export function usePageDesigner(flowId: string, startOnPage: boolean) {
-  const [mode, setMode] = useState({ flowId, open: startOnPage, visited: startOnPage, selection: undefined as PageSelection | undefined })
+export function usePageDesigner(flowId: string, startOnPage: boolean, startFocused = false) {
+  const [mode, setMode] = useState({ flowId, open: startOnPage, visited: startOnPage, focused: startFocused, selection: undefined as PageSelection | undefined })
   const [pending, setPending] = useState<Draft>()
   const [error, setError] = useState('')
   const start = useEditorStore(s => s.flowId === flowId ? s.nodes.find(n => n.data.type === 'start') : undefined)
   if (mode.flowId !== flowId) {
-    setMode({ flowId, open: startOnPage, visited: startOnPage, selection: undefined })
+    setMode({ flowId, open: startOnPage, visited: startOnPage, focused: startFocused, selection: undefined })
     setPending(undefined)
     setError('')
   }
   const draft = pending?.flowId === flowId ? pending : undefined
-  const select = (open: boolean, selection?: PageSelection) => setMode(prev => ({
-    flowId, open, visited: prev.visited || open, selection: selection ?? prev.selection,
+  const select = (open: boolean, selection?: PageSelection, focused?: boolean) => setMode(prev => ({
+    flowId, open, focused: open && (focused ?? prev.focused), visited: prev.visited || open, selection: selection ?? prev.selection,
   }))
   const change = (screen: WorkScreen) => {
     if (!start) return
@@ -49,7 +49,7 @@ export function usePageDesigner(flowId: string, startOnPage: boolean) {
       return true
     } catch (e) {
       setError(e instanceof Error ? e.message : '페이지 설정을 확인하세요.')
-      select(true)
+      select(true, undefined, false)
       return false
     }
   }
@@ -65,6 +65,6 @@ export function usePageDesigner(flowId: string, startOnPage: boolean) {
       select(true)
     }
   }
-  return { runScreen, selection: mode.selection, fields: Array.isArray(screen?.fields) ? screen.fields.filter(Boolean) : [], open: mode.open, visited: mode.visited, attached: !!start?.data.workScreen, draft: draft?.screen,
+  return { runScreen, results: Array.isArray(screen?.results) ? screen.results : [], focused: mode.focused, selection: mode.selection, fields: Array.isArray(screen?.fields) ? screen.fields.filter(Boolean) : [], open: mode.open, visited: mode.visited, attached: !!start?.data.workScreen, draft: draft?.screen,
     dirty: !!draft, error, select, change, discard, apply }
 }

@@ -1,7 +1,7 @@
 import { choiceList, isChoice } from '../lib/choiceFields'
 import { reachableNodes } from '../lib/reachable'
 import type { FlowGraph, GraphNode, WorkScreen } from '../api/types'
-import { keyOK, keysFor, screenOf } from './model'
+import { keyOK, keysFor, resultKeyOK, resultKeys, screenOf } from './model'
 
 export function initialPage(graph: FlowGraph, name: string): WorkScreen {
   const existing = screenOf(graph)
@@ -41,6 +41,23 @@ export function isSecretResult(node: GraphNode, key: string): boolean {
     || node.vars?.some(v => v.secret && overlaps(v.key)))
 }
 
+function hasEmptySegment(key: string) {
+  return key.startsWith('.') || key.endsWith('.') || key.includes('..')
+}
+
+/** 새 결과의 후보만 제한한다. 기존 페이지와 직접 입력한 경로는 그대로 둔다. */
+export function publicResultKeys(node?: GraphNode): string[] {
+  if (!node || ['start', 'end', 'note', 'group'].includes(node.type)) return []
+  // AgentRequestBuilder는 명시한 반환 목록을 우선한다. 빈 목록이면 아무 값도 전달하지 않는다.
+  const agent = node.type === 'tcp' || node.type === 'transform' || (node.type === 'http' && node.reqMode !== 'client')
+  const explicit = agent ? node.agentOutputs : undefined
+  if (explicit != null && !Array.isArray(explicit)) return []
+  const keys = explicit == null ? resultKeys(node) : [...new Set(explicit.filter(resultKeyOK))]
+  return keys.filter(key => !hasEmptySegment(key)
+    && !(agent && /^_tcpTransport(?:$|\.|\[)/.test(key))
+    && !isSecretResult(node, key))
+}
+
 export function preparePage(graph: FlowGraph, draft: WorkScreen): WorkScreen {
   const start = graph.nodes.find(n => n.type === 'start')
   if (!start) throw new Error('워크플로에 시작 노드가 필요합니다.')
@@ -73,7 +90,7 @@ export function preparePage(graph: FlowGraph, draft: WorkScreen): WorkScreen {
       throw new Error(`${i + 1}번 결과의 노드를 다시 선택하세요.`)
     }
     if (!label || !key) throw new Error(`${i + 1}번 결과의 이름과 경로를 입력하세요.`)
-    if (key.startsWith('.') || key.endsWith('.') || key.includes('..')) {
+    if (hasEmptySegment(key)) {
       throw new Error(`${i + 1}번 결과 경로의 형식을 확인하세요.`)
     }
     if (isSecretResult(node, key)) throw new Error(`${i + 1}번 결과에 시크릿을 표시할 수 없습니다.`)

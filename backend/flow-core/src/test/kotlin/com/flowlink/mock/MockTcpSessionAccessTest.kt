@@ -33,16 +33,34 @@ class MockTcpSessionAccessTest {
     private val view = TcpMockListenerRuntime.SessionView(id = UUID.randomUUID(), remoteAddress = "127.0.0.1", remotePort = 50000,
         connectedAt = now, lastActivityAt = now, idleTimeoutMs = 30000, state = "waiting", expiresAt = now.plusSeconds(30),
         remainingMs = 30000, receivedMessages = 1)
+    private val environment = mock(Environment::class.java)
+    private val resources = mock(ResourceWorkspace::class.java)
     private val service = MockServerService(repo, JsonService(jacksonObjectMapper()), registry, mock(MockRuntimeStore::class.java),
         workspace, mock(MockSecretProvider::class.java), mock(TransformRegistry::class.java), mock(MockServerVersionRepository::class.java),
         mock(FlowRepository::class.java), mock(FlowVersionRepository::class.java), mock(ProtocolService::class.java),
-        mock(ProtocolRepository::class.java), mock(Environment::class.java), mock(ResourceWorkspace::class.java))
+        mock(ProtocolRepository::class.java), environment, resources,
+        mock(com.flowlink.core.repository.FolderRepository::class.java))
 
     init {
         `when`(workspace.currentUsername()).thenReturn("viewer")
         `when`(repo.findByIdAndTenantId(mockServer.id, TenantContext.getTenantId())).thenReturn(Optional.of(mockServer))
         `when`(registry.sessions(mockServer.id)).thenReturn(listOf(view))
         `when`(registry.extendSession(mockServer.id, view.id, 60000)).thenReturn(view.copy(remainingMs = 90000, expiresAt = now.plusSeconds(90)))
+    }
+
+    @Test fun httpAgentUsesMockOriginOnlyOnDesktop() {
+        val demo = MockServer.create(TenantContext.SHARED_FLOW_TENANT, "승인", "approval", MockServer.Kind.HTTP, "{}").apply {
+            workspaceId = owner
+            isEnabled = true
+        }
+        `when`(environment.getProperty("local.server.port")).thenReturn("18185")
+        `when`(environment.getProperty("server.servlet.context-path")).thenReturn("/flowlink")
+        `when`(resources.key(owner)).thenReturn(owner.toString())
+        `when`(repo.findByTenantIdAndWorkspaceKeyAndSlug(TenantContext.SHARED_FLOW_TENANT, owner.toString(), demo.slug)).thenReturn(Optional.of(demo))
+        `when`(workspace.localRuntime).thenReturn(true)
+        assertThat(service.resolveAgentTarget(demo.slug, owner).baseUrl).isEqualTo("http://localhost:18185/flowlink/mock/ws/$owner/approval")
+        `when`(workspace.localRuntime).thenReturn(false)
+        assertThat(service.resolveAgentTarget(demo.slug, owner).baseUrl).isEqualTo("http://127.0.0.1:18185/flowlink/mock/ws/$owner/approval")
     }
 
     @AfterEach fun clearTenant() = TenantContext.clear()

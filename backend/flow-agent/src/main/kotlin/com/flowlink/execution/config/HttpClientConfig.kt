@@ -20,10 +20,12 @@ import java.time.Duration
 class HttpClientConfig {
 
     @Bean(NODE_REST_CLIENT)
-    fun nodeRestClient(props: ExecutionProperties): RestClient {
+    fun nodeRestClient(props: ExecutionProperties): RestClient = client(props, HttpClient.Redirect.NORMAL)
+
+    internal fun client(props: ExecutionProperties, redirects: HttpClient.Redirect): RestClient {
         val httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofMillis(props.http.connectTimeoutMs.toLong()))
-            .followRedirects(HttpClient.Redirect.NORMAL) // HttpURLConnection 리다이렉트 추종과 유사(무회귀)
+            .followRedirects(redirects)
             .build()
         val factory = JdkClientHttpRequestFactory(httpClient)
         factory.setReadTimeout(Duration.ofMillis(props.http.readTimeoutMs.toLong()))

@@ -1,0 +1,88 @@
+.fl-first-step,.fl-step-tail,.fl-rejoin,.fl-add-start,.fl-pick-note,.fl-wire-actions,.fl-add-menu {
+  font-family:var(--fl-font-ui);
+}
+.fl-first-step,.fl-step-tail,.fl-rejoin,.fl-add-start,.fl-pick-note {
+  display:flex; align-items:center; justify-content:center; gap:6px; font-size:13px; font-weight:600;
+  background:var(--fl-surface); color:var(--fl-primary); border:1px solid var(--fl-border); white-space:nowrap;
+  border-radius:10px; position:absolute; z-index:5; box-shadow:var(--fl-shadow);
+}
+.fl-first-step {top:calc(100% + 48px);left:50%;transform:translateX(-50%);padding:6px;gap:2px;border-radius:15px;box-shadow:var(--fl-shadow-lg)}
+.fl-first-step::before,.fl-step-tail::before {content:'';pointer-events:none;position:absolute;left:50%;bottom:100%;height:40px;border-left:1.5px dashed var(--fl-primary);opacity:.58}
+.fl-first-step button,.fl-palette-more {display:flex;align-items:center;gap:8px;background:none;color:var(--fl-text);border:0;cursor:pointer;border-radius:9px;font:inherit;padding:9px 14px}
+.fl-first-step button:last-child {color:var(--fl-text-muted);padding:13px 10px}
+.fl-first-step button:hover,.fl-first-step button:focus-visible,.fl-palette-more:hover {background:var(--fl-surface-hover);color:var(--fl-primary)}
+.fl-step-tail,.fl-rejoin {font-size:12px;gap:4px;line-height:1.2;padding:6px 10px;border-radius:22px;cursor:pointer;max-width:130px}
+.fl-step-tail span {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fl-step-tail svg {flex-shrink:0}
+.fl-step-tail[data-vertical=true] {top:calc(100% + 34px);transform:translateX(-50%)}
+.fl-step-tail[data-vertical=true]::before {height:26px}
+.fl-step-tail[data-vertical=false] {left:calc(100% + 34px);transform:translateY(-50%)}
+.fl-step-tail[data-vertical=false]::before {width:26px;height:0;border:0;border-top:1.5px dashed currentColor;right:100%;left:auto;bottom:50%}
+.fl-step-tail[data-route=true] {color:var(--fl-ok)}
+.fl-step-tail[data-route=false] {color:var(--fl-fail)}
+.fl-rejoin {top:calc(100% + 12px);left:50%;transform:translateX(-50%)}
+.fl-pick-note,.fl-add-start {left:50%;top:20px;transform:translateX(-50%);padding:9px 15px;z-index:12;cursor:pointer}
+.fl-add-start {color:var(--fl-text)}
+.fl-pick-note span{margin-left:8px;color:var(--fl-text-muted);font-weight:500;font-size:12px}
+.fl-pick-note:hover,.fl-step-tail:hover,.fl-add-start:hover,.fl-rejoin:hover {border-color:currentColor;box-shadow:var(--fl-shadow-lg)}
+.fl-canvas[data-picking=source] .react-flow__node:has(.target):hover .fl-editor-node,
+.fl-canvas[data-picking=target] .react-flow__node:has(.source):hover .fl-editor-node {outline:2px solid var(--fl-primary)}
+.fl-wire-actions {position:absolute;pointer-events:all;display:flex;align-items:center;justify-content:center}
+.fl-wire-actions button {cursor:pointer;width:25px;height:25px;border-radius:50%;padding:0;display:grid;place-items:center;
+  color:var(--fl-primary);background:var(--fl-surface);border:1px solid color-mix(in srgb,var(--fl-primary) 30%,var(--fl-border));box-shadow:var(--fl-shadow)}
+.fl-wire-actions button:hover,.fl-wire-actions button:focus-visible,.fl-wire-actions[data-selected=true] .fl-insert-step {
+  background:var(--fl-action-primary-bg);border-color:var(--fl-action-primary-bg);color:var(--fl-action-primary-ink)
+}
+.fl-wire-actions .fl-cut-wire {position:absolute;left:calc(100% + 5px);border-color:var(--fl-border);color:var(--fl-fail)}
+.fl-wire-actions .fl-cut-wire:hover {background:var(--fl-surface-2);border-color:var(--fl-fail);color:var(--fl-fail)}
+.fl-palette-context {font-size:12px;color:var(--fl-primary);padding:3px 7px 6px;flex-shrink:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:600}
+.fl-palette-more {margin-top:6px;font-size:12px;color:var(--fl-text-muted);padding:9px 5px;white-space:normal;line-height:1.5;text-align:left}
+.fl-palette-more svg {flex-shrink:0}
+.fl-editor-palette button[draggable=true] {cursor:pointer}
+.fl-add-shade {position:fixed;inset:0;z-index:190}
+.fl-add-menu {position:fixed;display:flex;flex-direction:column;width:min(308px,calc(100vw - 16px));max-height:min(494px,calc(100dvh - 16px));
+  background:var(--fl-surface);border:1px solid var(--fl-border);color:var(--fl-text);border-radius:15px;box-shadow:var(--fl-shadow-lg);overflow:hidden;
+  font-size:13px;box-sizing:border-box}
+.fl-add-menu header {display:flex;align-items:center;gap:8px;justify-content:space-between;padding:14px 14px 12px}
+.fl-add-menu header>div {display:grid;flex:1;min-width:0;gap:4px}
+.fl-add-menu strong {font-size:14px;font-weight:670}
+.fl-add-menu small {font-size:12px;color:var(--fl-text-muted);text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+.fl-add-menu button {display:inline-flex;align-items:center;gap:9px;cursor:pointer;color:inherit;border:0;border-radius:8px;font:inherit;background:transparent;font-weight:540}
+.fl-add-menu header button {padding:6px;color:var(--fl-text-muted)}
+.fl-add-menu header button:hover,.fl-add-list button[aria-selected=true] {background:var(--fl-surface-hover);color:var(--fl-primary)}
+.fl-add-menu button:focus-visible,.fl-add-find:focus-within,.fl-step-tail:focus-visible,.fl-first-step button:focus-visible,
+.fl-rejoin:focus-visible,.fl-wire-actions button:focus-visible {outline:2px solid var(--fl-focus);outline-offset:1px}
+.fl-add-find {display:flex;align-items:center;gap:7px;margin:0 13px 9px;padding:0 10px;color:var(--fl-text-muted);border-radius:8px;background:var(--fl-surface-2)}
+.fl-add-find input {flex:1;min-width:0;border:0;outline:0 !important;background:transparent;font:inherit;color:var(--fl-text);height:34px}
+.fl-add-list {overflow-y:auto;overscroll-behavior:contain;min-height:0;padding:0 7px 7px;scroll-padding:4px;scrollbar-width:thin}
+.fl-add-list button {padding:6px 8px;width:100%;text-align:left;min-height:38px}
+.fl-add-list button>span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.fl-add-list button>small {margin-left:auto;max-width:45%;flex-shrink:0}
+.fl-add-list p {margin:12px 8px;color:var(--fl-text-muted)}
+.fl-add-tabs {display:flex;align-items:center;gap:4px;padding:3px;border-radius:8px;margin:0 12px 11px;background:var(--fl-surface-2)}
+.fl-add-tabs button {flex:1;justify-content:center;padding:6px 4px;color:var(--fl-text-muted);font-size:12px}
+.fl-add-tabs button[aria-pressed=true] {background:var(--fl-surface);box-shadow:var(--fl-shadow);color:var(--fl-primary)}
+.fl-add-menu button.fl-remove-wire {flex-shrink:0;border-top:1px solid var(--fl-border);border-radius:0;color:var(--fl-fail);font-size:12px;padding:12px 16px;gap:6px}
+.fl-add-menu button.fl-remove-wire:hover {background:color-mix(in srgb,var(--fl-fail) 7%,var(--fl-surface))}
+@media(max-width:580px){.fl-first-step button {font-size:12px;gap:5px;padding:9px 7px}.fl-first-step button:last-child{padding:12px 5px}}
+
+.fl-step-warning{display:flex;gap:7px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.fl-rejoin-inline{display:inline-flex;align-items:center;gap:5px;color:var(--fl-primary);font-weight:650;font-size:12px;white-space:nowrap;border:1px solid var(--fl-border);border-radius:6px;cursor:pointer;padding:5px 8px;background:var(--fl-surface)}
+.fl-rejoin-inline:hover{border-color:currentColor}
+.fl-canvas.connecting :is(.fl-wire-actions,.fl-step-tail,.fl-first-step,.fl-rejoin,.fl-wire-label){visibility:hidden;pointer-events:none}
+.fl-mock-icon {display:grid;place-items:center;width:28px;height:28px;color:var(--fl-primary);border-radius:7px;background:var(--fl-surface-2)}
+.fl-first-step button:nth-child(3) svg {color:var(--fl-primary)}
+.fl-canvas {container-type:inline-size}
+@container (max-width: 495px) {
+  .fl-first-step {display:grid;grid-template-columns:1fr 1fr;gap:0;width:242px}
+  .fl-first-step button {padding:8px;justify-content:flex-start;font-size:12px}
+  .fl-first-step button:nth-child(3),.fl-first-step button:last-child {padding:12px 8px 12px 12px}
+}
+
+.fl-wire-actions[data-tight] button {width:19px;height:19px}
+.fl-wire-actions[data-tight=y] {margin-left:30px}
+.fl-wire-actions[data-tight=x] {margin-top:30px}
+.fl-wire-actions[data-tight]::before {content:'';pointer-events:none;position:absolute;opacity:.68;color:var(--fl-primary)}
+.fl-wire-actions[data-tight=y]::before {right:100%;width:20px;border-top:1px dashed}
+.fl-wire-actions[data-tight=x]::before {bottom:100%;height:20px;border-left:1px dashed}
+.fl-canvas.connecting .react-flow__node .fl-terminal-orb:hover {outline:2px solid var(--fl-primary)}

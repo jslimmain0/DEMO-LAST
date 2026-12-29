@@ -73,6 +73,7 @@ export type WorkScreen = { title: string; submit?: string; description?: string;
 
 export interface GraphNode {
   workScreen?: WorkScreen
+  appScheme?: { userAgent?: string; responseKey?: string } // 선택한 HTTP 요청에만 적용
   executionAgent?: 'local' | 'server'
   agentEnvironment?: string // '' = 명시적으로 공통만 사용
   tcpPortEnvKey?: string
@@ -227,6 +228,7 @@ export interface FolderSummary {
   name: string
   parentId?: string | null // 상위 폴더(null = 루트) — 중첩(트리) 지원
   flowCount: number
+  mockCount?: number // 이전 서버에서는 생략. 현 폴더 직속 Mock 수
   createdAt: string
 }
 
@@ -559,7 +561,7 @@ export interface MockServerSummary {
   unmatchedRequests?: number // 규칙 무매칭(404) 요청 수 — 대시보드 현황
   currentVersion?: number
 }
-export interface MockFlowRef { id: string; name: string }
+export interface MockFlowRef { id: string; name: string; workspaceId?: string }
 
 // 서버 현황(fleet) — 모든 워크스페이스의 Mock 을 "실제 서버처럼"(워크스페이스·포트·실제 리스너 상태)
 export type WorkspaceRole = 'OWNER' | 'EDITOR' | 'VIEWER'

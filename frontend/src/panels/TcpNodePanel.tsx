@@ -1,3 +1,4 @@
+import { NodeMockTarget } from '../work/NodeMockTarget'
 import { useNodeResources } from '../components/AgentSettings'
 // frontend/src/panels/TcpNodePanel.tsx — TCP 노드 속성: 프로토콜·전문 선택 → 필드 값 입력(바이트 카운터·ascii 경고) → 미리보기 / 응답 전문 → 출력 키
 import { useQuery } from '@tanstack/react-query'
@@ -51,11 +52,12 @@ export function TcpRequestPanel({ node, update, sources, canEdit, preview, previ
   const errFor = (name: string) => preview?.errors.find((e) => e.field === name)?.message
   return (
     <>
-      <label style={label}>연결 대상</label>
+      <div className="fl-target-label"><label style={label}>연결 대상</label>
+        <NodeMockTarget node={node} disabled={!canEdit} update={update}/>
+      </div>
       {node.agentMock ? <div style={{ fontSize: 12, lineHeight: 1.6 }}>
-        <span style={{ color: 'var(--fl-text-muted)' }}>기존 Mock 연결 · {node.agentMock}</span>
-        <button type="button" disabled={!canEdit} style={{ ...singleBtn, marginTop: 6 }} onClick={() => update({ agentMock: undefined, tcpHost: '', tcpPort: undefined, tcpPortEnvKey: undefined })}>연결 해제 후 주소 직접 입력</button>
-        <p style={{ color: 'var(--fl-text-muted)' }}>새 호스트와 포트를 입력한 뒤 저장하세요.</p>
+        <span style={{ color: 'var(--fl-text-muted)' }}>Mock · {node.agentMock}</span>
+        <button type="button" disabled={!canEdit} style={{ ...singleBtn, marginTop: 6 }} onClick={() => update({ agentMock: undefined, tcpHost: '', tcpPort: undefined, tcpPortEnvKey: undefined })}>주소 직접 입력</button>
       </div> : <>
       <HostPortInput node={node} update={update} canEdit={canEdit} />
       {node.tcpPortEnvKey && <p style={{ fontSize: 12, color: 'var(--fl-text-muted)' }}>포트는 기존 환경 키 <code>{node.tcpPortEnvKey}</code>를 사용합니다. 포트를 입력하면 해당 값으로 바뀝니다.</p>}

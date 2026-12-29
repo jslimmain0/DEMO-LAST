@@ -4,6 +4,20 @@ const fs = require('node:fs')
 const vm = require('node:vm')
 const ts = require('typescript')
 
+function load(file, modules = {}) {
+  const source = fs.readFileSync(require.resolve('../src/' + file + '.ts'), 'utf8')
+  const { outputText } = ts.transpileModule(source, { compilerOptions: {
+    target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS,
+  } })
+  const exports = {}
+  vm.runInNewContext(outputText, { exports, require: name => modules[name] })
+  return exports
+}
+const addresses = load('lib/httpAddress', {
+  '../canvas/graphAdapter': load('canvas/graphAdapter'),
+  './runProgress': load('lib/runProgress'),
+  './tokenGrammar': load('lib/tokenGrammar'),
+})
 const source = fs.readFileSync(require.resolve('../src/work/Launch.tsx'), 'utf8')
 const { outputText } = ts.transpileModule(source, { compilerOptions: {
   target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX,
@@ -13,7 +27,7 @@ const flow = { id: 'order', currentVersion: 3, workspaceId: 'pc', graph: {
 } }
 const input = { orderId: '주문-42', amount: 0 }
 
-function fixture(onStarted) {
+function fixture(onStarted, openInput) {
   const slots = [], effects = [], runs = [], prepared = [], paths = []
   let index, dirty, launch
   function useState(value) {
@@ -50,17 +64,27 @@ function fixture(onStarted) {
     react: { useState, useRef: current => useState({ current })[0], useEffect, useLayoutEffect: useEffect },
     'react/jsx-runtime': require('react/jsx-runtime'),
     '@tanstack/react-query': { useQueryClient: () => ({ setQueryData() {}, invalidateQueries() {} }) },
-    'react-router-dom': { useLocation: () => ({ key: 'task' }), useNavigate: () => path => paths.push(path) },
+    'react-router-dom': { useLocation: () => ({ key: 'task' }), useNavigate: () => (path, options) => {
+      state.lastNavigation = options?.state
+      paths.push(path)
+    } },
     '../app/WorkspaceContext': { useWorkspace: () => scope },
     '../components/ExecutionPlanDialog': { ExecutionPlanDialog: 'plan' },
     '../components/RunEnvironmentPrompt': { RunEnvironmentPrompt: 'prompt' },
     '../components/Modal': { Modal: 'problem' },
     '../lib/environments': { useEnvironment: () => state.env },
     '../lib/useAgentEnvironmentBindings': { useAgentEnvironmentBindings: () => bindings },
+    '../lib/useCatalogNavigation': { useCatalogNavigation: () => ({ detail: id => ({
+      to: '/flows/' + id + '?space=local%3Apc', state: { catalogReturn: 'list' },
+    }) }) },
+    '../lib/httpAddress': addresses,
     '../lib/choiceFields': { inputIssue: () => undefined },
     '../lib/reachable': { reachableNodes: graph => graph.nodes },
     '../lib/runEnvironment': { needsEnvironment: graph => graph === flow.graph },
     '../lib/apiError': { apiErrorMessage: error => error.message },
+    './runSession': { browserStartKey: (...key) => key },
+    './appScheme': { schemeIssue: () => undefined, usesApp: node => !!node.appScheme },
+    './inputSteps': { inputSteps: graph => ({ direct: graph.direct, steps: graph.nodes.filter(node => node.type === 'input') }) },
     './model': { screenOf: () => null, at: path => path },
     './pageDraft': { initialPage: graph => graph.screen ?? { fields: [] } },
     './taskValues': { runDefaults: (fields, saved) => ({ values: saved, needsInput: fields.some(f => !saved[f.key]) }) },
@@ -72,7 +96,7 @@ function fixture(onStarted) {
     for (let i = 0; i < 12; i++) {
       index = 0
       dirty = false
-      launch = exports.useLaunch(onStarted)
+      launch = exports.useLaunch(onStarted, openInput)
       effects.splice(0).forEach(effect => effect())
       await new Promise(resolve => setImmediate(resolve))
       if (!dirty) return launch
@@ -94,6 +118,116 @@ function fixture(onStarted) {
   }
   return { state, scope, bindings, server, local, prepared, runs, paths, render, start, props, chooseServer }
 }
+
+const begin = { id: 's', type: 'start' }
+const blank = { id: 'h', type: 'http', name: '주문 조회', baseUrl: ' ', path: '/orders' }
+const edge = (from, to, fromPort) => ({ from, to, fromPort })
+const missing = (nodes, edges) => addresses.missingRequiredHttpAddress({ nodes, edges })
+
+test('필수 요청은 실행 순서대로 찾고 미연결, 주석, 실행 순서를 거스르는 순환 연결은 제외한다', () => {
+  const first = { ...blank, id: 'first' }
+  assert.equal(missing([blank, first, begin], [edge('s', 'first'), edge('first', 'h')]), first)
+  assert.equal(missing([blank], []), undefined)
+  assert.equal(missing([begin, blank], []), undefined)
+  for (const type of ['note', 'group', 'end', 'unknown']) {
+    assert.equal(missing([begin, { id: 'a', type }, blank], [edge('s', 'a'), edge('a', 'h')]), undefined)
+  }
+  assert.equal(missing([begin, blank, { ...blank, baseUrl: 'https://example.test' }], [edge('s', 'h')]), undefined)
+  const cycle = [edge('s', 'a'), edge('a', 'h'), edge('h', 'a')]
+  const a = { id: 'a', type: 'set' }
+  assert.equal(missing([begin, blank, a], cycle), undefined)
+  assert.equal(missing([begin, a, blank], cycle), blank)
+})
+
+test('IF는 두 분기가 모두 지나는 요청만, 스위치는 선택 트랙과 실행기의 기본 트랙만 확인한다', () => {
+  const branch = { id: 'b', type: 'if' }
+  const a = { id: 'a', type: 'set' }
+  const nodes = [begin, branch, a, blank]
+  const arms = [edge('s', 'b'), edge('b', 'h', 'true'), edge('b', 'a', 'false')]
+  assert.equal(missing(nodes, arms), undefined)
+  assert.equal(missing(nodes, [...arms, edge('a', 'h')]), blank)
+  assert.equal(missing(nodes, [...arms, edge('s', 'h')]), blank)
+  const track = switchActive => missing([begin, { ...branch, type: 'switch', switchActive }, blank],
+    [edge('s', 'b'), edge('b', 'h', '1')])
+  assert.equal(track(undefined), blank)
+  assert.equal(track('  '), blank)
+  assert.equal(track('2'), undefined)
+  assert.equal(track('1'), blank)
+  assert.equal(track(2), undefined)
+  assert.equal(missing([begin, { id: 'b', type: 'switch', switchActive: 'out' }, blank],
+    [edge('s', 'b'), edge('b', 'h')]), blank)
+})
+
+test('주소가 실행 시 정해지거나 브라우저에서 해석할 수 있으면 안내 없이 통과한다', () => {
+  const check = patch => missing([begin, { ...blank, ...patch }], [edge('s', 'h')])
+  for (const patch of [
+    { agentMock: 'orders' }, { baseUrlBound: { sourceId: 'env', key: 'base' } },
+    { path: 'https://example.test/orders' }, { path: '{{ url@previous }}' }, { path: 'http{{ suffix@env }}://example.test' },
+    { baseUrl: '{{ url@input }}' }, { reqMode: 'client' }, { reqMode: 'client', path: '../orders' },
+    { reqMode: 'client', agentMock: 'old', path: '/orders' }, { path: { key: 'base' } },
+  ]) assert.equal(check(patch), undefined)
+  for (const patch of [
+    { path: '' }, { path: '/orders/{{ id@input }}' }, { path: '?id=5' }, { agentMock: '  ' },
+    { path: ' ', agentMock: 'orders', reqMode: 'client' },
+  ]) assert.equal(check(patch).id, blank.id)
+})
+
+test('저장된 필수 요청에 URL이 없으면 입력을 받거나 실행하지 않고 원래 목록을 보존해 그 요청으로 이동한다', async () => {
+  const f = fixture()
+  const graph = { nodes: [begin, blank], edges: [edge('s', 'h')], screen: { fields: [{ key: 'amount' }] } }
+  f.scope.api.flowsApi = { get: async () => ({ ...flow, graph }) }
+  let reads = 0
+  f.scope.api.runInputApi = { get: async () => { reads++; return { vars: {} } } }
+  await (await f.render()).start(flow)
+  assert.equal((await f.render()).pending, '')
+  assert.equal(reads, 0)
+  assert.equal(f.props('plan'), undefined)
+  assert.equal(f.props('fields'), undefined)
+  assert.deepEqual(f.prepared, [])
+  assert.deepEqual(f.runs, [])
+  const modal = f.props('problem')
+  assert.match(modal.children.find(c => c?.props.role === 'alert').props.children, /주문 조회.*요청 URL.*Mock/)
+  const buttons = modal.children.find(c => c?.type === 'div').props.children
+  buttons.find(b => b?.props.children === '요청 URL 입력').props.onClick()
+  assert.deepEqual(f.paths, ['/flows/order?space=local%3Apc'])
+  assert.equal(f.state.lastNavigation.missingHttpAddress, blank.id)
+  assert.equal(f.state.lastNavigation.catalogReturn, 'list')
+})
+
+test('입력 페이지도 빈 URL을 차단하고, 선택되지 않은 경로에만 있으면 원래 입력으로 한 번 실행한다', async () => {
+  const f = fixture()
+  const graph = { nodes: [begin, { id: 'b', type: 'switch', switchActive: '1' }, blank], edges: [edge('s','b'), edge('b','h','1')] }
+  const start = async () => {
+    await (await f.render()).start(flow, { ...flow, graph }, input)
+    await f.render()
+  }
+  await start()
+  assert.ok(f.props('problem'))
+  assert.deepEqual(f.runs, [])
+  f.props('problem').onClose()
+  graph.nodes[1].switchActive = '2'
+  await start()
+  const plan = f.props('plan')
+  plan.onClose()
+  plan.onRun({}, {})
+  await f.render()
+  assert.equal(f.runs.length, 1)
+  assert.deepEqual(f.runs[0].body.input, { orderId: '주문-42', amount: 0 })
+})
+
+test('브라우저 요청 안내는 Mock을 권하지 않고 계정이 바뀌면 편집 링크를 닫는다', async () => {
+  const f = fixture()
+  const graph = { nodes: [begin, { ...blank, reqMode: 'client', path: '' }], edges: [edge('s', 'h')] }
+  await (await f.render()).start(flow, { ...flow, graph }, input)
+  await f.render()
+  const message = f.props('problem').children.find(c => c?.props.role === 'alert').props.children
+  assert.match(message, /요청 URL/)
+  assert.doesNotMatch(message, /Mock/)
+  f.scope.remoteKey = 'other'
+  await f.render()
+  assert.equal(f.props('problem'), undefined)
+  assert.deepEqual(f.runs, [])
+})
 
 test('환경 선택 취소 후 다시 시작하면 입력을 보존하고 서버 환경 이름만 한 번 전송한다', async () => {
   const f = fixture()
@@ -260,4 +394,27 @@ test('제작실 목록의 버전이 바뀌면 실행하지 않고, 입력이 없
   await f.render()
   assert.ok(f.props('plan'))
   assert.equal(f.props('fields'),undefined)
+})
+
+test('바로 입력 가능한 질문은 확인 전에 실행하지 않고, 선행 요청과 앱 스킴은 생성된 실행으로 연결한다', async () => {
+  for (const type of ['direct', 'afterLookup', 'scheme']) {
+    const opened = []
+    const f = fixture(() => assert.fail('캔버스로 이동하면 안 됩니다.'), (...args) => opened.push(args))
+    const graph = { nodes: [type === 'scheme' ? {type:'http',appScheme:{}} : {type:'input'}], direct:type === 'direct' }
+    f.scope.api.flowsApi = { get:async () => ({...flow, graph}) }
+    await (await f.render()).start(flow)
+    await f.render()
+    assert.equal(f.runs.length, 0)
+    if (type === 'direct') {
+      assert.equal(f.props('plan'), undefined)
+      assert.deepEqual(opened, [['order']])
+    } else {
+      const plan = f.props('plan')
+      plan.onClose()
+      plan.onRun({}, {})
+      await f.render()
+      assert.equal(f.runs.length, 1)
+      assert.deepEqual(opened, [['order', 'receipt']])
+    }
+  }
 })

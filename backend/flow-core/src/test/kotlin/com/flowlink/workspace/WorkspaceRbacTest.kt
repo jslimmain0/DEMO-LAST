@@ -355,6 +355,93 @@ class WorkspaceRbacTest {
     }
 
     @Test
+    fun moveAllMocksTogetherOrNone() {
+        asUser("alice")
+        approveUser("alice")
+        val src = ws.createTeam("결제 일괄").id
+        val other = ws.createTeam("영수증 일괄").id
+        val folder = folderService.create("승인", null, src)
+        val elsewhere = folderService.create("타 공간", null, other)
+        fun create(space: String, slug: String) =
+            mockService.create(com.flowlink.mock.MockDtos.CreateMockServerRequest("결제", slug, "HTTP", space)).id
+        val pair = listOf(create(src, "pay-first"), create(src, "pay-second"))
+        val third = create(other, "pay-third")
+        fun count() = delivery.prepare(src, folder.id).data.path("mocks").size()
+        for (invalid in listOf(emptyList(), pair + pair.first(), pair + third, pair + UUID.randomUUID())) {
+            assertThrows(BadRequestException::class.java) { folderService.assignMocks(invalid, src, folder.id) }
+            assertEquals(0, count())
+        }
+        assertThrows(BadRequestException::class.java) { folderService.assignMocks(pair, src, elsewhere.id) }
+        assertEquals(0, count())
+        folderService.assignMocks(pair.reversed(), src, folder.id)
+        assertEquals(2, count())
+        assertEquals(2L, folderService.list(src).single { it.id == folder.id }.mockCount)
+        assertEquals(0L, folderService.list(other).single { it.id == elsewhere.id }.mockCount)
+        assertEquals(2L, folderService.rename(folder.id, "승인 요청").mockCount)
+        val parent = folderService.create("상위", null, src)
+        assertEquals(2L, folderService.move(folder.id, parent.id).mockCount)
+        assertEquals(0L, folderService.list(src).single { it.id == parent.id }.mockCount)
+        ws.putMember(UUID.fromString(src), "bob", WorkspaceMember.ROLE_VIEWER)
+        asUser("bob")
+        assertEquals(2L, folderService.list(src).single { it.id == folder.id }.mockCount)
+        assertThrows(ForbiddenException::class.java) { folderService.assignMocks(pair, src, null) }
+        asUser("alice")
+        assertEquals(2, count())
+        folderService.assignMocks(pair, src, null)
+        assertEquals(0, count())
+        assertEquals(0L, folderService.list(src).single { it.id == folder.id }.mockCount)
+    }
+
+    @Test
+    fun createMockInsideOwnFolderOnly() {
+        asUser("alice")
+        approveUser("alice")
+        val source = ws.createTeam("결제").id
+        val other = ws.createTeam("다른 작업").id
+        val target = folderService.create("승인", null, source)
+        val req = com.flowlink.mock.MockDtos.CreateMockServerRequest("결제", "pay-approval", "HTTP", source, target.id)
+        val created = mockService.create(req)
+        assertEquals(1, delivery.prepare(source, target.id).data.path("mocks").size())
+        folderService.assignMock(created.id, source, null)
+        assertEquals(0, delivery.prepare(source, target.id).data.path("mocks").size())
+        assertThrows(BadRequestException::class.java) { mockService.create(req.copy(workspaceId = other)) }
+        assertTrue(mockService.list(other).isEmpty())
+    }
+
+    @Test
+    fun mockLinksFollowLatestSavedWorkflowAndStayInTheirOwnWorkspace() {
+        asUser("alice")
+        approveUser("alice")
+        val owner = ws.createTeam("결제 사용처").id
+        val other = ws.createTeam("같은 주소를 쓰는 별도 결제").id
+        val m = mockService.create(com.flowlink.mock.MockDtos.CreateMockServerRequest("승인", "same-payment", "HTTP", owner))
+        val separate = mockService.create(com.flowlink.mock.MockDtos.CreateMockServerRequest("승인", "same-payment", "HTTP", other))
+        val flow = flowService.create(CreateFlowRequest("카드 결제", null, null, owner))
+        fun refs() = mockService.usages(owner)[m.id].orEmpty()
+        fun save(fields: String) {
+            val doc = """{"name":"카드 결제","nodes":[{"id":"s","type":"start"},
+                {"id":"h","type":"http","method":"GET","path":"/approve",$fields},{"id":"e","type":"end"}],
+                "edges":[{"id":"a","from":"s","to":"h"},{"id":"b","from":"h","to":"e"}]}"""
+            flowService.saveVersion(flow.id, com.fasterxml.jackson.databind.ObjectMapper().readTree(doc), null)
+        }
+        assertTrue(refs().isEmpty())
+        save(""""executionAgent":"server","agentMock":"same-payment"""")
+        assertEquals(flow.id, refs().single().id)
+        assertEquals(owner, refs().single().workspaceId)
+        assertTrue(mockService.usages(other)[separate.id].isNullOrEmpty())
+        assertTrue(mockService.usedOutsideTransfer(setOf(m.id), emptySet()))
+        assertTrue(!mockService.usedOutsideTransfer(setOf(m.id), setOf(flow.id)))
+        save(""""executionAgent":"local","agentMock":"same-payment"""")
+        assertTrue(refs().isEmpty())
+        save(""""baseUrl":"http://localhost/mock/ws/$owner/same-payment-2"""")
+        assertTrue(refs().isEmpty())
+        save(""""baseUrl":"http://localhost/mock/ws/$owner/same-payment/approve"""")
+        assertEquals(flow.id, refs().single().id)
+        flowService.archive(flow.id)
+        assertTrue(refs().isEmpty())
+    }
+
+    @Test
     fun `하위 폴더와 Mock을 복사하고 원본이 바뀌면 정리를 거부한다`() {
         asUser("alice")
         approveUser("alice")

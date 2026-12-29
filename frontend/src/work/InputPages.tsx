@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { ExecutionDetail, GraphEdge, GraphNode, PendingInputRequest, WorkScreen } from '../api/types'
+import { AppSchemeSettings } from './AppSchemeSettings'
+import { AppHandoff } from './AppHandoff'
+import { usesApp } from './appScheme'
 import { AppIcon } from '../components/AppIcon'
 import { NodeInputForm } from '../components/NodeInputForm'
 import { WaitFieldsEditor } from '../panels/PropertyPanel'
@@ -9,6 +12,7 @@ import { InputStage, StepHeading } from './InputStage'
 import { keysFor, statusNames } from './model'
 import { messageFields, outputUses, previewMessage, type OutputUse } from './messageFields'
 import { inputIssue } from '../lib/choiceFields'
+import { capturePreview, exampleValue, previewValues, type PreviewDraft } from './previewValues'
 import { PageFields } from './PageFields'
 import { TaskFields } from './TaskFields'
 import { TaskResults } from './TaskResults'
@@ -20,7 +24,9 @@ export interface PageExecution {
   pending: PendingInputRequest | null
   onAnswer: (values: Record<string, unknown> | null) => void
   onStop: () => void
+  onReset: () => void
   onLog: () => void
+  onFirstInput: (pageId: string) => void
   onNode: (id: string) => void
   onRun: (input: Record<string, unknown>, answer?: FirstAnswer) => void
 }
@@ -29,13 +35,12 @@ interface Props extends PageExecution {
   screen: WorkScreen
   designer: ReturnType<typeof usePageDesigner>
   nodes: GraphNode[]
+  executedNodes?: GraphNode[]
   edges: GraphEdge[]
   pages: ReturnType<typeof inputSteps>
   disabled: boolean
   execution: ExecutionDetail | null
   settingsWidth: number
-  phone: boolean
-  sizes: ReactNode
   resize: ReactNode
   meta: ReactNode
   savingFirst: boolean
@@ -134,15 +139,19 @@ function LiveOutline({ done, pending, initial }: {
   </ol>
 }
 
-export function InputPages({ screen, designer, nodes, edges, pages, disabled, execution, pending, running, onAnswer, onStop,
-  onRun, onNode, onLog, onInsert, settingsWidth, sizes, phone, resize, meta, savingFirst }: Props) {
+export function InputPages({ screen, designer, nodes, executedNodes, edges, pages, disabled, execution, pending, running, onAnswer, onStop,
+  onRun, onNode, onLog, onReset, onFirstInput, onInsert, settingsWidth, resize, meta, savingFirst }: Props) {
+  const focused = designer.focused
+  const flowName = useEditorStore(s => s.flowName)
   const initial = screen.fields.length > 0
   const choice = designer.selection
   const [metaOpen, setMetaOpen] = useState(false)
   const [field, setField] = useState<SelectedField>()
   const stage = useRef<HTMLElement>(null)
+  const [drafts, setDrafts] = useState(new Map<string, PreviewDraft>())
+  useEffect(() => { if (running) setDrafts(new Map()) }, [running])
   const items: Page[] = [
-    ...(initial ? [{ id: 'start', title: '시작 입력', count: screen.fields.length }] : []),
+    ...(initial || !pages.steps.length ? [{ id: 'start', title: '시작 입력', count: screen.fields.length }] : []),
     ...pages.steps.map(step => ({ id: nodeKey(step.node.id), title: step.node.name || '사용자 입력', count: step.request.fields.length || 1, step })),
     { id: 'results', title: '실행 결과', count: screen.results?.length ?? 0 },
   ]
@@ -163,7 +172,20 @@ export function InputPages({ screen, designer, nodes, edges, pages, disabled, ex
   const sources = step ? messageFields(nodes, edges, step.node.id) : []
   const issue = step && inputIssue([step.node])
   const add = active.id === 'results' ? undefined : onInsert(step?.node.id)
-  const select = (id: string) => { if (!disabled) { designer.select(true, { id, run: execution?.id }); setMetaOpen(false) } }
+  const select = (id: string) => {
+    if (disabled) return
+    const form = stage.current?.querySelector<HTMLFormElement>('.fl-page-preview > div:not([hidden]) form.fl-node-form')
+    if (step && form && active.id !== id && !form.querySelector('fieldset:disabled')) {
+      const draft = capturePreview(step.request, new FormData(form))
+      setDrafts(previous => new Map(previous).set(step.node.id, draft))
+    }
+    designer.select(true, { id, run: execution?.id })
+    setMetaOpen(false)
+  }
+  const example = (nodeId: string, path: string) => {
+    const source = pages.steps.find(s => s.node.id === nodeId)
+    return source && exampleValue(drafts.get(nodeId), source.request, path)
+  }
   const follow = (id?: string) => {
     if (!id) select('results')
     else if (items.some(item => item.id === nodeKey(id))) select(nodeKey(id))
@@ -182,13 +204,24 @@ export function InputPages({ screen, designer, nodes, edges, pages, disabled, ex
     }
   }, [visiblePage, designer.open])
 
+  // 편집 ↔ 실행 전환은 입력값을 지키려고 첫 폼을 재사용한다. 이때 autoFocus는 다시 발생하지 않는다.
+  const inputFirst = initial || !!pages.direct
+  const focusFirst = designer.open && focused && !disabled && !running && !index && inputFirst
+  useEffect(() => {
+    if (!focusFirst) return
+    const root = stage.current
+    if (!root || root.contains(document.activeElement) || root.closest('[inert]')) return
+    root.querySelector<HTMLElement>('.fl-page-preview > div:not([hidden]) :is(.fl-node-form .ip-control, .wk-fields) :is(input:not([type=hidden]),select,textarea,button):enabled')
+      ?.focus({preventScroll:true})
+  }, [focusFirst,visiblePage])
+
   const preview = (item: Page, position: number) => {
     const step = item.step
     const direct = !!step && position === 0 && step === pages.direct
     if (item.id === 'results') return <article className="wk-card fl-page-result ip-result" aria-label="페이지 실행 결과">
       <div className="wk-card-top">
         <span className={'wk-status ' + (execution?.status ?? '')}>{ended && execution ? statusNames[execution.status] : '미리보기'}</span>
-        {ended && <small>입력 {done.length + Number(initial)}단계</small>}
+        {ended && (initial || !!done.length) && <small>입력 {done.length + Number(initial)}단계</small>}
       </div>
       <h1>{screen.title}</h1>
       {execution && pageFailure(execution) && <p role="alert" className="fl-step-error">{pageFailure(execution)}</p>}
@@ -197,21 +230,32 @@ export function InputPages({ screen, designer, nodes, edges, pages, disabled, ex
           {done.map(node => <li key={node.id}><AppIcon name="check" size={16}/>{node.nodeName || '사용자 입력'}</li>)}
         </ol>}
       {(!ended || execution?.status === 'SUCCEEDED') && <TaskResults results={screen.results} steps={nodes} execution={execution}/>}
-      {!screen.results?.length && !ended && <p className="wk-muted">결과에 표시할 출력 필드를 선택하세요.</p>}
+      {!screen.results?.length && !ended && <p className="wk-muted">{nodes.some(usesApp)
+        ? '앱 주소를 받으면 QR 코드가 표시됩니다. 결과 항목은 선택 사항입니다.'
+        : '결과에 표시할 출력 필드를 선택하세요.'}</p>}
+      {!ended && !focused && <div className="wk-actions">
+        <small>{inputFirst ? items[0].title : '실제 실행'}</small>
+        <button type="button" className="wk-btn primary" disabled={disabled}
+          onClick={() => inputFirst ? onFirstInput(items[0].id) : onRun({})}>
+          <AppIcon name="play" size={15}/>{inputFirst ? '입력 후 실행' : startLabel}
+        </button>
+      </div>}
       {ended && <div className="wk-actions">
-        <button type="button" className="wk-btn" onClick={backToStart}><AppIcon name="undo" size={15}/>처음으로</button>
+        <button type="button" className="wk-btn" onClick={() => { backToStart(); onReset() }}><AppIcon name="undo" size={15}/>처음으로</button>
         <button type="button" className="wk-link" onClick={onLog}>실행 로그 보기<AppIcon name="chevronRight" size={14}/></button>
       </div>}
     </article>
     return <article className="wk-card ip-stage">
       <StepHeading number={position + 1} total={pages.branching ? undefined : items.length - 1}
         title={step ? item.title : screen.title}
-        message={step ? previewMessage(step.node.waitMsg, position === index ? sources : []) || (position === 0 ? screen.description : undefined) : screen.description}
+        message={step ? previewMessage(step.node.waitMsg, position === index ? sources : [], example) || (position === 0 ? screen.description : undefined) : screen.description}
         aside={step?.branch && <small className="ip-branch"><AppIcon name="branch" size={14}/>{step.branch}</small>}/>
       {step ? <>
         <NodeInputForm key={step.node.id} input={step.request} disabled={disabled || (!position && !direct)}
-          onEdit={!disabled && position === index && step.request.fields.length ? editFromPreview : undefined}
-          submit={startLabel} onConfirm={direct ? values => onRun({}, { request: step.request, values }) : undefined}/>
+          onEdit={!disabled && !focused && position === index && step.request.fields.length ? editFromPreview : undefined}
+          initial={previewValues(drafts.get(step.node.id), step.request)}
+          hint={direct && !focused ? savingFirst ? '저장 후 실제 실행' : '실제 실행' : undefined}
+          autoFocus={focused && direct} submit={startLabel} onConfirm={direct ? values => onRun({}, { request: step.request, values }) : undefined}/>
         {!direct && <div className="wk-actions">
           {position === 0 ? <>
             <small>앞 단계 실행 후 입력</small>
@@ -235,20 +279,21 @@ export function InputPages({ screen, designer, nodes, edges, pages, disabled, ex
     </article>
   }
 
-  return <section className="fl-page-designer ip-designer" aria-label="페이지 편집" inert={!designer.open}>
+  return <section className="fl-page-designer ip-designer" data-focused={focused} aria-label={focused ? '워크플로 실행' : '페이지 편집'} inert={!designer.open}>
     <section className="wk fl-page-stage" ref={stage} aria-label="실행자 화면">
-      {sizes}
-      <div className={'fl-page-preview' + (phone ? ' is-phone' : '')}>
-        <div className="ip-context">
+      {!focused && !running && <AppSchemeSettings nodes={nodes} disabled={disabled}/>}
+      <div className="fl-page-preview">
+        {(!focused || (screen.title !== flowName && active.id !== 'results')) && <div className="ip-context">
           <strong>{screen.title}</strong>
-          {!running && <div role="group" aria-label="단계 미리보기">
+          {!running && !focused && <div role="group" aria-label="단계 미리보기">
             <button type="button" aria-label="이전 화면" disabled={!index || disabled} onClick={() => select(items[index-1].id)}>
               <AppIcon name="chevronLeft" size={16}/></button>
-            <span>{index+1} / {items.length}</span>
+            <span>미리보기　{index+1} / {items.length}</span>
             <button type="button" aria-label="다음 화면" disabled={index === items.length - 1 || disabled}
               onClick={() => select(items[index+1].id)}><AppIcon name="chevronRight" size={16}/></button>
           </div>}
-        </div>
+        </div>}
+        {(running || active.id === 'results') && <AppHandoff nodes={executedNodes ?? nodes} execution={execution}/>}
         {running ? execution && pending ?
           <InputStage key={execution.id + '/' + pending.nodeId} input={pending} execution={execution} pages={pages} startFields={initial}
             onConfirm={onAnswer} onCancel={() => onAnswer(null)}/> :
@@ -263,8 +308,8 @@ export function InputPages({ screen, designer, nodes, edges, pages, disabled, ex
           </>}
       </div>
     </section>
-    {resize}
-    <aside className="fl-page-properties" aria-label="페이지 설정" style={{ width: settingsWidth }}>
+    {!focused && resize}
+    {!focused && <aside className="fl-page-properties" aria-label="페이지 설정" style={{ width: settingsWidth }}>
       <div className="fl-page-properties-head"><h2>{running ? '진행 상황' : '페이지 순서'}</h2>
         {!running && <button type="button" className="wk-link" aria-expanded={metaOpen} onClick={() => setMetaOpen(!metaOpen)}>
           <AppIcon name="settings" size={15}/>기본 설정</button>}
@@ -282,9 +327,9 @@ export function InputPages({ screen, designer, nodes, edges, pages, disabled, ex
           {issue && <p className="fl-step-error ip-field-error" role="alert">{issue.message}</p>}
           {step ? <NodeSettings key={step.node.id} step={step} sources={sources} disabled={disabled} onNode={onNode}
             selected={selected} open={openField} uses={uses} follow={follow}/> :
-            <PageFields key={active.id} screen={screen} steps={nodes} inputKeys={keysFor(nodes,'input')}
+            <PageFields resultEntry={designer.selection} key={active.id} screen={screen} steps={nodes} inputKeys={keysFor(nodes,'input')}
               section={active.id === 'results' ? 'results' : 'start'} onChange={designer.change}/>}
         </fieldset>}
-    </aside>
+    </aside>}
   </section>
 }

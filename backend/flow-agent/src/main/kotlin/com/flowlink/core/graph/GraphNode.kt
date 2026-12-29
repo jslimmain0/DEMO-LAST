@@ -78,6 +78,8 @@ data class GraphNode(
     val agentMock: String? = null,
     val agentOutputs: List<String>? = null,
     val tcpPortEnvKey: String? = null,
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    val appScheme: AppScheme? = null,
 ) {
     fun nodeType(): NodeType = NodeType.from(type)
 

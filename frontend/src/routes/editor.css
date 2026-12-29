@@ -25,7 +25,6 @@
 .fl-editor-tools > div:last-of-type { max-height:60dvh; overflow:auto; }
 .fl-editor-toolbar button { gap:6px; white-space:nowrap; }
 .fl-editor-primary-actions button { gap:6px; }
-.fl-editor-start-hint { padding:8px 16px; font-size:12px; color:var(--fl-text-muted); line-height:1.6; border-bottom:1px solid var(--fl-border); background:var(--fl-surface); }
 .fl-editor-run-summary { display:flex; align-items:center; gap:12px; text-align:left; border:0; border-top:1px solid var(--fl-border); background:var(--fl-surface); color:var(--fl-text-muted); padding:9px 16px; font-size:12px; flex-shrink:0; cursor:pointer; }
 .fl-editor-run-summary strong { color:var(--fl-text); font-size:13px; }
 .fl-editor-run-summary span:last-child { margin-left:auto; }
@@ -73,9 +72,13 @@
 .fl-editor-brand svg { color:var(--fl-primary); }
 .fl-editor-brand b { font-size:17px; letter-spacing:-.025em; }
 @media(max-width:1400px) { .fl-editor-brand b { display:none; } .fl-editor-brand { padding-right:8px; } }
-.fl-http-tabs { display:flex; gap:16px; margin-top:18px; border-bottom:1px solid var(--fl-border); }
-.fl-http-tabs button { padding:9px 0; border:0; border-bottom:2px solid transparent; color:var(--fl-text-muted); background:none; font:inherit; font-size:13px; font-weight:550; cursor:pointer; }
-.fl-http-tabs button[aria-pressed=true] { color:var(--fl-primary); border-bottom-color:var(--fl-primary); font-weight:700; }
+.fl-http-tabs { display:flex; flex-wrap:wrap; align-items:center; gap:4px 16px; margin-top:12px; border-bottom:1px solid var(--fl-border); }
+.fl-http-tabs .fl-app-config[data-compact=true] { display:contents; }
+.fl-http-tabs .fl-app-line { margin-left:auto; gap:8px; }
+.fl-http-tabs .fl-app-line button { min-height:32px; gap:4px; }
+.fl-http-tabs .fl-app-fields, .fl-http-tabs .fl-app-config > small { flex-basis:100%; margin:2px 0 10px; }
+.fl-http-tabs > button { padding:9px 0; border:0; border-bottom:2px solid transparent; color:var(--fl-text-muted); background:none; font:inherit; font-size:13px; font-weight:550; cursor:pointer; }
+.fl-http-tabs > button[aria-pressed=true] { color:var(--fl-primary); border-bottom-color:var(--fl-primary); font-weight:700; }
 
 /* 상단바 보조 동작은 테두리 없이 — 저장·실행만 무게를 갖는다 */
 .fl-editor-toolbar > button, .fl-editor-tools > button { border-color:transparent !important; background:transparent !important; box-shadow:none !important; }

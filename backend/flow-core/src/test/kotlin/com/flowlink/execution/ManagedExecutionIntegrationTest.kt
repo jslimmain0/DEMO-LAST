@@ -223,6 +223,22 @@ class ManagedExecutionIntegrationTest {
         assertThat(json.toJson(executions.listForFlow(id, 10))).doesNotContain("encryptedOptions", "FlowLink.ExecutionRequest.v1")
     }
 
+    @Test fun `단계 테스트도 편집기에서 확인한 버전을 실행하고 지정하지 않은 경우에만 최신 버전을 사용한다`() {
+        val id = flow("""{"id":"pay","type":"set","vars":[{"key":"order","value":"shown"}]}""")
+        val row = flows.findById(id).get()
+        val before = versions.findByFlowIdAndVersionNo(id, 1).get().graphJson
+        versions.save(FlowVersion.create(id, 2, row.name, before.replace("shown", "newer"), null, "dev"))
+        row.currentVersion = 2
+        flows.save(row)
+
+        val pinned = RunRequest(null, null, null, null).copy(versionNo = 1)
+        assertThat(executions.runSingleNode(id, "pay", pinned).output).isEqualTo(mapOf("order" to "shown"))
+        assertThat(executions.runSingleNode(id, "pay").output).isEqualTo(mapOf("order" to "newer"))
+        assertThrows<com.flowlink.common.error.NotFoundException> {
+            executions.runSingleNode(id, "pay", pinned.copy(versionNo = 9))
+        }
+    }
+
     @Test fun `계산 노드의 과거 목적지는 무시하고 전체 단일 관리 실행이 같은 환경을 사용한다`() {
         val id = flow(
             """{"id":"selected","type":"set","executionAgent":"local","agentWorkspaceId":"missing-team","agentEnvironment":"missing-env","agentMock":"missing-mock","agentOutputs":[],"vars":[{"key":"marker","value":"{{MARKER@env}}"},{"key":"amount","value":"{{amount@input}}"}]}""",

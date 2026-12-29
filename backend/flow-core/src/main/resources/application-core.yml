@@ -1,8 +1,10 @@
 # DB 연결·호스트 포트·인증 발급 설정은 server/desktop이 각각 소유한다.
 spring:
+  # JDK 21에서는 첫 화면의 동시 JSON 직렬화가 가상 스레드의 실행 스레드를 점유할 수 있다.
+  # 웹 요청은 Tomcat 풀로 처리한다. 별도 실행기와 에이전트 작업 풀에는 영향을 주지 않는다.
   threads:
     virtual:
-      enabled: true
+      enabled: false
   main:
     keep-alive: true
   jpa:

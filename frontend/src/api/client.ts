@@ -10,6 +10,7 @@ import type {
   FlowVersionSummary,
   FolderSummary,
   GraphNode,
+  MockServerSpec,
   ResumeRequest,
   RunRequest,
   SaveVersionRequest,
@@ -41,7 +42,7 @@ export const serverApi = axios.create({ baseURL: `${appBase()}/api/v1/remote`, h
 // Authentication discovery always addresses this process. Workspace calls use a captured transport.
 export const http = localApi
 
-export function createApi(transport: AxiosInstance, workspaceId = 'public', resourceBase?: string, expectedLogin?: string | null) {
+export function createApi(transport: AxiosInstance, workspaceId = 'public', resourceBase?: string, expectedLogin?: string | null, desktopMock = false) {
   const scoped = (config?: AxiosRequestConfig) => ({ ...config, params: { workspaceId, ...config?.params },
     headers: { ...config?.headers, ...(expectedLogin ? { 'X-FlowLink-Account': expectedLogin, 'X-FlowLink-Server': resourceBase } : {}) },
   })
@@ -133,6 +134,7 @@ const pluginsApi = {
 }
 
 const foldersApi = {
+  assignMocks: (ids:string[],folderId:string|null) => http.put('/folders/mock-servers',{ids,folderId}).then(()=>undefined),
   assignMock: (id:string,folderId:string|null) => http.put('/folders/mock-servers/'+id,{folderId}).then(()=>undefined),
   list: (workspaceId?: string) =>
     http.get<FolderSummary[]>('/folders', { params: workspaceId && workspaceId !== 'public' ? { workspaceId } : undefined }).then((r) => r.data),
@@ -147,9 +149,14 @@ const foldersApi = {
 
 const delivery = '/workspaces/' + encodeURIComponent(workspaceId) + '/folder-delivery'
 type Contents = {
+  kind: 'flowlink-workspace'
+  version: 1
+  rootRef: string
+  origin: 'server'|'local'
+  space: string
   folders: { ref:string; name:string; parentRef?:string }[]
-  flows: { name:string; folderRef:string }[]
-  mocks: { name:string; folderRef:string }[]
+  flows: { name:string; folderRef:string; graph:FlowGraph }[]
+  mocks: { name:string; folderRef:string; kind:string; slug:string; enabled?:boolean; spec?:MockServerSpec }[]
 }
 const workspacesApi = {
   pack: (id:string) => http.get<{data:Contents;revision:string}>(delivery+'/'+id).then(r=>r.data),
@@ -188,7 +195,7 @@ const mocksApi = {
   // slug 가용성은 선택 워크스페이스 안에서 검사한다.
   slugCheck: (slug: string) =>
     http.get<{ slug: string; available: boolean }>('/mock-servers/slug-check', { params: { slug } }).then((r) => r.data),
-  create: (body: { name: string; slug: string; type?: 'HTTP' | 'TCP'; workspaceId?: string | null }) =>
+  create: (body: { name: string; slug: string; type?: 'HTTP' | 'TCP'; workspaceId?: string | null; folderId?: string | null }) =>
     http.post<import('./types').MockServerDetail>('/mock-servers', { workspaceId, ...body }).then((r) => r.data),
   update: (id: string, body: { name?: string; enabled?: boolean; workspaceId?: string | null }) =>
     http.patch<import('./types').MockServerDetail>(`/mock-servers/${id}`, body).then((r) => r.data),
@@ -309,7 +316,12 @@ const runsApi = {
     const base = resourceBase ?? (import.meta.env.DEV ? `http://${window.location.hostname || 'localhost'}:18080` : `${window.location.origin}${appBase()}`)
     return `${base.replace(/\/+$/, '')}${path}`
   }
-  const mockBaseUrl = (slug: string, _tenant?: string | null, basePath?: string) => resourceUrl(basePath ?? `/mock/ws/${encodeURIComponent(workspaceId)}/${encodeURIComponent(slug)}`)
+  const mockBaseUrl = (slug: string, _tenant?: string | null, basePath?: string)  => {
+    const url = resourceUrl(basePath ?? '/mock/ws/' + encodeURIComponent(workspaceId) + '/' + encodeURIComponent(slug))
+    // PC의 Mock은 관리 화면과 다른 출처에서 동작한다. 복사한 주소도 바로 그곳으로 보낸다.
+    return desktopMock && import.meta.env.VITE_FRONTEND_MOCK !== 'true'
+      ? url.replace(/^http:\/\/127\.0\.0\.1(?=:|\/)/, 'http://localhost') : url
+  }
   const runtimeApi = { capabilities: () => http.get<import('./types').RuntimeCapabilities>('/runtime/capabilities').then(r => r.data) }
   return { flowsApi, triggersApi, secretsApi, suitesApi, transformsApi, pluginsApi, foldersApi, workspacesApi, adminApi, mocksApi, protocolsApi, codecsApi, environmentsApi, runInputApi, settingsApi, runsApi, mockBaseUrl, resourceUrl, runtimeApi }
 }

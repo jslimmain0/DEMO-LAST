@@ -1,29 +1,28 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
+const path = require('node:path')
 const ts = require('typescript')
 
-function load(file, imports = {}) {
-  const source = fs.readFileSync(require.resolve(file), 'utf8')
+const modules = new Map()
+function load(file) {
+  const filename = require.resolve(file)
+  if (modules.has(filename)) return modules.get(filename)
+  const source = fs.readFileSync(filename, 'utf8')
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   })
   const result = {}
-  new Function('exports', 'require', outputText)(result, name => imports[name])
+  modules.set(filename, result)
+  new Function('exports', 'require', outputText)(result, name =>
+    name.startsWith('.') ? load(path.resolve(path.dirname(filename), name + '.ts')) : require(name))
   return result
 }
 const fields = load('../src/lib/choiceFields.ts')
-const reachable = load('../src/lib/reachable.ts')
-const { inputSteps, completedInputs, answerMatches, pageFailure, submitFirst } = load('../src/work/inputSteps.ts', {
-  '../lib/choiceFields': fields, '../lib/reachable': reachable,
-})
-let seq = 0
-const ids = { newId: () => 'id' + (++seq) }
-const { insertInput, insertionPoint } = load('../src/work/insertInput.ts', {
-  '../lib/ids': ids, '../lib/choiceFields': fields,
-  '../canvas/nodeFactory': load('../src/canvas/nodeFactory.ts', { '../lib/ids': ids }),
-  '../canvas/nodeMeta': load('../src/canvas/nodeMeta.ts'),
-})
+const { inputSteps, completedInputs, answerMatches, pageFailure, submitFirst } = load('../src/work/inputSteps.ts')
+const { insertInput, insertionPoint } = load('../src/work/insertInput.ts')
+const { toRF } = load('../src/canvas/graphAdapter.ts')
+const { stepSize } = load('../src/canvas/arrangeSteps.ts')
 const start = { id: 's', type: 'start', x: 100, y: 40 }
 const end = { id: 'e', type: 'end', x: 100, y: 750 }
 const question = (id, data = {}) => ({
@@ -34,6 +33,13 @@ const edge = (from, to, fromPort) => ({ id: from + '-' + to, from, to, fromPort 
 const linear = (...nodes) => ({ nodes, edges: nodes.slice(1).map((n, i) => edge(nodes[i].id, n.id)) })
 const payment = JSON.parse(fs.readFileSync(require.resolve('../../demo-payment-app/FlowLink-Payment-Steps.json'), 'utf8'))
 const stepIds = graph => inputSteps(graph).steps.map(s => s.node.id)
+function assertSeparate(graph, a, b) {
+  const { nodes } = toRF(graph)
+  const first = stepSize(nodes.find(n => n.id === a.id))
+  const second = stepSize(nodes.find(n => n.id === b.id))
+  assert.ok(a.x + first.width <= b.x || b.x + second.width <= a.x ||
+    a.y + first.height <= b.y || b.y + second.height <= a.y, a.id + ' overlaps ' + b.id)
+}
 
 test('좌표·저장 순서와 관계없이 시작점에서 연결된 입력만 한 번씩 표시한다', () => {
   const graph = linear(start, question('a', { y: 700 }), { id: 'lookup', type: 'http' }, question('b', { y: 100 }), end)
@@ -136,6 +142,58 @@ test('빈 흐름에 단계 추가 시 단일 연결을 만들고 중간 삽입�
   assert.deepEqual(a.graph.nodes.find(n => n.id === a.id).waitFields, c.graph.nodes.find(n => n.id === a.id).waitFields)
 })
 
+test('첫 입력은 메모와 영역을 그대로 두고 기존 종료 노드를 한 번만 연결한다', () => {
+  const note = { id: 'note', type: 'note', x: 100, y: 210, noteText: '설명' }
+  const group = { id: 'group', type: 'group', x: 900, y: 20, groupW: 400, groupH: 850 }
+  const spare = { ...end, x: 900, y: -300, name: '기존 종료' }
+  const source = { ...start, workScreen: { title: '기존 제목', fields: [] } }
+  const blank = { name: '결제', layoutDirection: 'LR', nodes: [spare, note, source, group], edges: [] }
+  const before = structuredClone(blank)
+  const { graph, id } = insertInput(blank)
+  assert.deepEqual(blank, before)
+  assert.equal(graph.layoutDirection, 'TB')
+  assert.deepEqual(graph.edges.map(e => [e.from, e.fromPort, e.to]), [['s', 'out', id], [id, 'out', 'e']])
+  assert.equal(graph.nodes.length, 5)
+  for (const n of [note, source, group]) assert.deepEqual(graph.nodes.find(node => node.id === n.id), n)
+  const input = graph.nodes.find(n => n.id === id)
+  const terminal = graph.nodes.find(n => n.id === spare.id)
+  assert.equal(terminal.name, spare.name)
+  assert.ok(terminal.y > input.y && input.y > source.y)
+  assertSeparate(graph, input, note)
+  assertSeparate(graph, terminal, note)
+})
+
+test('세로·가로 흐름에서 긴 스위치를 피하고 이전 입력 형식·번호·간선 순서와 포트를 보존한다', () => {
+  for (const layoutDirection of ['TB', 'LR']) {
+    const vertical = layoutDirection === 'TB'
+    const source = { ...start, x: vertical ? 136 : -280, y: vertical ? -240 : 0 }
+    const legacy = question('q', { type: 'wait', name: '입력 1', x: 0, y: 0 })
+    const dest = { ...end, x: vertical ? 136 : 1000, y: vertical ? 800 : 0 }
+    const sw = { id: 'sw', type: 'switch', name: '입력 3', x: vertical ? 0 : 500, y: vertical ? 180 : -240,
+      switchPorts: Array.from({ length: 12 }, (_, i) => ({ id: 'p' + i })) }
+    const link = { from: 'q', to: 'e', ...(vertical ? { id: 'original', fromPort: 'out' } : {}), detail: '원본' }
+    const original = { version: 3, layoutDirection, resourceWorkspaceId: 'public', palette: [], nodes: [source, legacy, dest, sw],
+      edges: [edge('s', 'q'), link, edge('sw', 'e', 'p7')] }
+    const before = structuredClone(original)
+    const { graph, id } = insertInput(original, 'q')
+    assert.deepEqual(original, before)
+    const added = graph.nodes.find(n => n.id === id)
+    assert.equal(added.name, '입력 2')
+    assertSeparate(graph, added, sw)
+    assert.deepEqual(graph, { ...before, nodes: [...before.nodes, added],
+      edges: [before.edges[0], { ...link, to: id }, before.edges[2], { id: graph.edges.at(-1).id, from: id, fromPort: 'out', to: 'e' }] })
+  }
+})
+
+test('이미 입력이 있으면 연결이 없는 그 입력 뒤에만 추가하고 무관한 끝은 연결하지 않는다', () => {
+  const original = linear(start, question('a', { x: 80.25, y: 220 }))
+  original.nodes.push(end)
+  const { graph, id } = insertInput(original, 'a')
+  assert.deepEqual(graph.nodes.slice(0, -1), original.nodes)
+  assert.deepEqual(graph.edges.map(e => [e.from, e.to]), [['s', 'a'], ['a', id]])
+  assert.deepEqual(stepIds(graph), ['a', id])
+})
+
 test('연결이 하나일 때만 삽입하고 기존 분기와 별개인 노드 위치는 바꾸지 않는다', () => {
   const before = structuredClone(payment)
   const next = insertInput(payment, 'order')
@@ -149,6 +207,14 @@ test('연결이 하나일 때만 삽입하고 기존 분기와 별개인 노드 
   fork.edges.push(edge('a', 's'))
   assert.equal(insertInput(fork,'a'),undefined)
   assert.equal(insertInput({ nodes: [start, { ...start, id: 's2' }], edges: [] }), undefined)
+  const nodes = [start, question('a'), question('b'), end]
+  for (const edges of [
+    [edge('a', 'b'), edge('b', 'a')], [edge('a', 'missing')], [edge('a', 'b', 'bad')],
+    [edge('a', 'b'), { ...edge('b', 'e'), id: 'a-b' }],
+  ]) {
+    assert.equal(insertionPoint({ nodes, edges }, 'a'), undefined)
+    assert.equal(insertInput({ nodes, edges }, 'a'), undefined)
+  }
 })
 
 test('유효한 범위·선택지·중복 키를 확인하고 이전 입력 노드에도 똑같이 적용한다', () => {
@@ -196,11 +262,7 @@ test('시작 노드가 없으면 떠 있는 입력 노드에 대해 실행 페�
 })
 
 test('안내 문구는 선행 단계의 공개 출력만 제안하며 요청·시크릿·환경 참조를 미리보기에서 감춘다', () => {
-  const model = load('../src/work/model.ts', { '../lib/choiceFields': fields, '../lib/catalog': load('../src/lib/catalog.ts') })
-  const draft = load('../src/work/pageDraft.ts', { './model': model, '../lib/choiceFields': fields, '../lib/reachable': reachable })
-  const { messageFields, previewMessage, outputUses } = load('../src/work/messageFields.ts', {
-    './model': model, './pageDraft': draft, '../lib/tokenGrammar': load('../src/lib/tokenGrammar.ts'),
-  })
+  const { messageFields, previewMessage, outputUses } = load('../src/work/messageFields.ts')
   assert.deepEqual(outputUses(payment.nodes, undefined, 'order', 'amount').map(item => item.id), ['valid','benefits','limit','approved'])
   assert.deepEqual(outputUses([
     { id: 'q', type: 'input', waitMsg: '{{code}} {{code@req:order}} {{code@other}} {{codeExtra@order}}' },

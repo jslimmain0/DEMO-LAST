@@ -185,8 +185,8 @@ async function versions() {
   const hydration = find(tree, node => ts.isCallExpression(node) && node.expression.getText(tree) === 'useEffect' && node.arguments[1]?.getText(tree) === '[flowQuery.data, loadGraph]')
   const hydrationCode = ts.transpileModule(`exports.hydrate = ${hydration.arguments[0].getText(tree)}`, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText
   const hydrationExports = {}, hydratedFlowRef = { current: null }; let hydrationCount = 0
-  vm.runInNewContext(hydrationCode, { exports: hydrationExports, flowQuery: { data: { id: 'flow', graph: {} } },
-    useEditorStore: { getState: () => ({ flowId: 'flow', dirty: true }) }, hydratedFlowRef, savedVersionRef: { current: null }, loadGraph: () => { hydrationCount++ } })
+  vm.runInNewContext(hydrationCode, { exports: hydrationExports, flowQuery: { data: { id: 'flow', graph: {}, currentVersion: 4 } },
+    useEditorStore: { getState: () => ({ flowId: 'flow', dirty: true }) }, hydratedFlowRef, loadGraph: (_id, _name, _graph, version) => { assert.equal(version, 4); hydrationCount++ } })
   hydrationExports.hydrate()
   assert.equal(hydrationCount, 1, 're-entering a discarded flow loads the saved graph')
   hydrationExports.hydrate()
@@ -196,7 +196,7 @@ async function versions() {
   let graph = { name: 'B', nodes: [], edges: [] }, loaded = false
   const exported = {}, notices = []
   vm.runInNewContext(code, { exports: exported, getGraph: () => graph, flowQuery: { refetch: async () => ({ data: { id: 'flow', name: 'A', graph: { name: 'A' }, currentVersion: 2 } }) },
-    isCurrentEditor: () => true, useEditorStore: { getState: () => ({ dirty: true }) }, loadGraph: () => { loaded = true }, savedVersionRef: { current: null }, toast: text => notices.push(text) })
+    isCurrentEditor: () => true, useEditorStore: { getState: () => ({ dirty: true }) }, loadGraph: (_id, _name, _graph, version) => { assert.equal(version, 2); loaded = true }, toast: text => notices.push(text) })
   await exported.reload({ ...graph, name: 'A' })
   assert.equal(loaded, false); assert.equal(notices.length, 1)
   await exported.reload(graph)

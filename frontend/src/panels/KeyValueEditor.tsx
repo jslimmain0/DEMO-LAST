@@ -8,6 +8,7 @@ import { duplicateKeys, parseDotEnv } from '../lib/bulkPaste'
 import { Modal } from '../components/Modal'
 import { bindingToToken, isTokenizable } from '../lib/tokenGrammar'
 import { newId } from '../lib/ids'
+import { FieldLinks } from './FieldLinks'
 import './field-layout.css'
 import { ui } from '../design/ui'
 
@@ -29,6 +30,7 @@ export function KeyValueEditor({
   rows,
   onChange,
   sources,
+  connectValues = false,
   showType = false,
   warnDupes = true,
   readOnly = false,
@@ -36,6 +38,7 @@ export function KeyValueEditor({
   rows: NodeField[]
   onChange: (rows: NodeField[]) => void
   sources: BindableSource[]
+  connectValues?: boolean // HTTP 쿼리·본문의 필드 모드에서만 앞 단계 값 연결을 제공
   showType?: boolean // JSON 바디에서만 값 타입(따옴표 여부) 선택 노출
   warnDupes?: boolean // 중복 키 경고 — 중복이 유효한 곳(쿼리 params a=1&a=2)은 끈다
   readOnly?: boolean
@@ -53,9 +56,15 @@ export function KeyValueEditor({
     onChange([...rows, { id, key: '', value: '' }])
   }
   useEffect(() => {
+    if (!focusRow.current) return
     const element = Array.from(box.current?.querySelectorAll<HTMLInputElement>('[data-field-key]') ?? []).find(el => el.dataset.fieldKey === focusRow.current)
-    if (element) { element.focus(); element.scrollIntoView({ block: 'nearest' }); focusRow.current = null }
-  }, [rows.length, query, filter])
+    if (element) {
+      element.focus({ preventScroll: true })
+      const entry = element.closest('.fl-field-entry') ?? element
+      entry.scrollIntoView({ block: 'nearest' })
+      focusRow.current = null
+    }
+  }, [rows, query, filter])
   const remove = (id: string) => { if (!readOnly) onChange(rows.filter((r) => r.id !== id)) }
   const dup = (id: string) => {
     if (readOnly) return
@@ -73,6 +82,14 @@ export function KeyValueEditor({
 
   return (
     <div ref={box} className="fl-field-editor">
+      {connectValues && !readOnly && (
+        <FieldLinks sources={sources} rows={rows} json={showType} onConnect={(next, id) => {
+          focusRow.current = id
+          setQuery('')
+          setFilter('all')
+          onChange(next)
+        }} />
+      )}
       {dupSet.size > 0 && <p role="alert" style={{ fontSize: 12, color: 'var(--fl-put)', margin: '0 0 8px' }}>중복된 키: {[...dupSet].join(', ')}. 같은 키를 사용하려던 것인지 확인하세요.</p>}
       {(rows.length > 5 || query || filter !== 'all') && <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 8 }}>
         <input type="search" aria-label="필드 키 또는 값 검색" value={query} onChange={e => setQuery(e.target.value)} placeholder="키 또는 값 검색" style={{ ...input, flex: '1 1 140px' }} />

@@ -54,7 +54,8 @@ export const isValidSlug = (s: string): boolean => /^[a-z0-9-]{3,40}$/.test(s)
 
 /** 충돌 시 -2, -3 … 접미사 후보(40자 제한 안에서). */
 export function nextSlugCandidate(slug: string, n: number): string {
-  const base = slug.replace(/-\d+$/, '')
+  // 숫자가 주문 번호나 연도일 수 있어 원래 주소에 그대로 접미사를 붙인다.
+  const base = slug
   const suffix = `-${n}`
   return (base.slice(0, 40 - suffix.length) + suffix)
 }

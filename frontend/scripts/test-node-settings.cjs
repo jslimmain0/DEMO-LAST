@@ -2,6 +2,10 @@
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), ts = require('typescript')
 const sameDeps = (a, b) => a && b && a.length === b.length && a.every((value, i) => Object.is(value, b[i]))
 let rendering, fields = [], focused, inputLabels = []
+const frames = new Set(), addressFocus = [], captionActions = [], clipboard = []
+const document = { body: { matches: () => false } }
+document.activeElement = document.body
+const nextFrame = () => { for (const callback of frames) { frames.delete(callback); callback() } }
 const react = {
   lazy: () => 'code-editor', Suspense: 'suspense',
   useState(initial) { const index = rendering.index++, slot = rendering.slots[index] ??= { value: typeof initial === 'function' ? initial() : initial }; return [slot.value, value => { slot.value = typeof value === 'function' ? value(slot.value) : value }] },
@@ -10,7 +14,13 @@ const react = {
   useEffect(effect, deps) { const index = rendering.index++, previous = rendering.slots[index]; if (!previous || !sameDeps(previous.deps, deps)) { const slot = rendering.slots[index] = { deps }; rendering.effects.push(() => { previous?.cleanup?.(); slot.cleanup = effect() }) } },
 }
 const jsx = (type, props, key) => {
-  if (props?.className === 'fl-node-input-fields') props.ref.current = { querySelectorAll: selector => selector === '[data-input-key]' ? fields.map(field => ({ dataset: { inputKey: field.id }, focus: () => { focused = field.id }, scrollIntoView() {} })) : inputLabels }
+  if (props?.['data-http-address']) props.ref.current = { querySelector: () => ({
+    textContent: props.children.props.value, focus: opts => addressFocus.push(opts), closest: () => null,
+  }) }
+  if (props?.['data-input-settings']) props.ref.current = { querySelector: selector => selector === '[data-input-label]' && ({
+    value: node.waitFields[0].label, closest: () => null, focus: () => captionActions.push('focus'), select: () => captionActions.push('select'),
+  }) }
+  if (props?.className === 'fl-node-input-fields') props.ref.current = { querySelectorAll: () => inputLabels }
   return { type, props, key }
 }
 function renderer(component) {
@@ -20,7 +30,7 @@ function renderer(component) {
   return render
 }
 function walk(node, predicate, found = []) { if (Array.isArray(node)) node.forEach(child => walk(child, predicate, found)); else if (node && typeof node === 'object') { if (predicate(node)) found.push(node); walk(node.props?.children, predicate, found) } return found }
-const text = node => Array.isArray(node) ? node.map(text).join('') : node && typeof node === 'object' ? text(node.props?.children) : typeof node === 'string' ? node : ''
+const text = node => Array.isArray(node) ? node.map(text).join('') : node && typeof node === 'object' ? text(node.props?.children) : typeof node === 'string' || typeof node === 'number' ? String(node) : ''
 const find = (tree, predicate) => walk(tree, predicate)[0]
 const byLabel = (tree, label) => find(tree, node => node.props?.['aria-label'] === label)
 const button = (tree, label) => find(tree, node => node.type === 'button' && text(node).trim() === label)
@@ -29,19 +39,28 @@ const saved = new Map(), notices = []
 let id = 0, canEdit = true
 function load(file, modules = {}, extra = '') {
   const exports = {}, code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src', file), 'utf8') + extra, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText
-  vm.runInNewContext(code, { exports, require: name => modules[name] ?? {}, localStorage: { getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value) }, navigator: { clipboard: { writeText: async () => {} } }, setTimeout, clearTimeout, structuredClone })
+  vm.runInNewContext(code, { exports, require: name => modules[name] ?? {}, localStorage: { getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value) }, navigator: { clipboard: { writeText: async value => clipboard.push(value) } }, setTimeout, clearTimeout, structuredClone,
+    document, URLSearchParams, requestAnimationFrame: cb => { frames.add(cb); return cb }, cancelAnimationFrame: cb => frames.delete(cb) })
   return exports
 }
 const grammar = load('lib/tokenGrammar.ts'), bulk = load('lib/bulkPaste.ts')
 const modules = { react, 'react/jsx-runtime': { jsx, jsxs: jsx }, '../design/ui': { ui: {} }, '../lib/ids': { newId: () => `field-${++id}` }, '../lib/bulkPaste': bulk, '../lib/tokenGrammar': grammar, '../components/toast': { toast: message => notices.push(message) } }
+modules['../work/appScheme'] = load('work/appScheme.ts')
 modules['../lib/bodyConvert'] = load('lib/bodyConvert.ts')
+modules['../lib/curl'] = load('lib/curl.ts')
+modules['../lib/httpAddress'] = load('lib/httpAddress.ts', { './tokenGrammar': grammar })
+modules['../work/pageDraft'] = { publicResultKeys: n => (n.outputs ?? []).map(o=>o.key) }
+modules['../canvas/StepButtons'] = { RestoreLink: 'restore-link' }
+modules['../work/NodeMockTarget'] = { NodeMockTarget: 'mock-target' }
+const { makeNode } = load('canvas/nodeFactory.ts', modules)
 let node = { id: 'http', type: 'http', method: 'POST', bodyType: 'json', jsonRaw: true, rawBody: '{"name":"처음"}', baseUrl: 'https://api.test', path: '/orders', fields: { params: [], headers: [], body: [] }, outputs: [] }
 const updates = [], order = [], apiRuns = []
 const inputVariables = { orderId: '처음 입력' }
 const structureChanges = []
 let preparation, failSave = false
-const store = { flowId: 'flow', selectedId: 'http', edges: [], dirty: true, readOnly: false, nodes: [{ id: 'http', data: node }], updateNodeData: (nodeId, patch) => { updates.push({ nodeId, patch }); node = { ...node, ...patch }; store.nodes = [{ id: node.id, data: node }]; store.dirty = true }, getGraph: () => ({ nodes: [{ ...node }], edges: [] }), markSaved: () => { store.dirty = false }, deleteNode: () => structureChanges.push('delete'), selectNode() {}, removeEdge() {}, duplicateSelection: () => structureChanges.push('duplicate'), focusNode() {} }
+const store = { flowId: 'flow', selectedId: 'http', edges: [], dirty: true, readOnly: false, nodes: [{ id: 'http', data: node }], updateNodeData: (nodeId, patch) => { updates.push({ nodeId, patch }); node = { ...node, ...patch }; store.nodes = [{ id: node.id, data: node }]; store.dirty = true }, getGraph: () => ({ nodes: [{ ...node }], edges: [] }), markSaved: version => { store.dirty = false; store.savedVersion = version }, deleteNode: () => structureChanges.push('delete'), selectNode() {}, removeEdge() {}, duplicateSelection: () => structureChanges.push('duplicate'), focusNode() {} }
 const useEditorStore = selector => selector(store); useEditorStore.getState = () => store
+store.clearNewNodeFocus = nodeId => { if (store.newNodeFocusId === nodeId) store.newNodeFocusId = null }
 const api = { runsApi: { runNode: async (_flow, _node, body) => { order.push('run'); apiRuns.push(body); return { ok: true, output: { name: '최신 결과' } } }, listForFlow: async () => [] }, flowsApi: { saveVersion: async (_flow, body) => { order.push('save'); if (failSave) throw Error('저장 실패'); assert.equal(body.graph.nodes[0].rawBody, node.rawBody); return { versionNo: 7 } } }, environmentsApi: { list: async () => [] }, secretsApi: { list: async () => [] } }
 const scope = { current: { origin: 'local', id: 'pc' }, scopeKey: 'local:pc', connected: true, resourceIdentity: { serverUrl: 'https://company.test', login: 'alice' } }
 Object.assign(modules, {
@@ -56,12 +75,287 @@ Object.assign(modules, {
   '../binding/upstream': { bindableSources: () => [] }, '../binding/TokenInput': { TokenInput: 'token-input' },
   './KeyValueEditor': { KeyValueEditor: 'key-value' },
   '../lib/useTransformCatalog': { useTransformCatalog: () => ({ query: { data: [] } }) },
-  '../components/AgentSettings': { useNodeResources: () => ({ api, agent: 'local', workspaceId: 'pc', environmentKey: [], key: [], available: true, crossBoundary: false }), usesOwnerResources: () => true, isBrowserRequest: () => false },
+  '../components/AgentSettings': { useNodeResources: () => ({ api, agent: 'local', workspaceId: 'pc', environmentKey: [], key: [], available: true, crossBoundary: false }), usesOwnerResources: () => true, isBrowserRequest: n => n.reqMode === 'client' },
   '../lib/useAgentEnvironmentBindings': { useAgentEnvironmentBindings: () => ({ save: async () => ({}), bindings: {} }) }, '../lib/agentEnvironments': load('lib/agentEnvironments.ts'),
   '../lib/presence': { presence: { sendSaved() {} } }, '../lib/appBase': { appUrl: value => value },
 })
-const property = load('panels/PropertyPanel.tsx', modules, '\nexport { OutputsEditor, VarsEditor, ConditionEditor };')
+const requestFields = load('binding/requestFields.ts', { ...modules, '../work/model': load('work/model.ts'), '../work/pageDraft': load('work/pageDraft.ts') })
+modules['../binding/requestFields'] = requestFields
+modules['../binding/simpleCondition'] = load('binding/simpleCondition.ts')
+modules['./ConditionBuilder'] = load('panels/ConditionBuilder.tsx', { ...modules, '../binding/requestFields': requestFields })
+const property = load('panels/PropertyPanel.tsx', modules, '\nexport { OutputsEditor, VarsEditor, ConditionEditor, coerceUpstreamInput };')
+for (const type of ['string', 'select', 'radio', 'textarea']) {
+  assert.equal(property.coerceUpstreamInput('007', type), '007')
+  assert.equal(property.coerceUpstreamInput('false', type), 'false')
+}
+assert.equal(property.coerceUpstreamInput('32000', 'number'), 32000)
+assert.equal(property.coerceUpstreamInput('true', 'boolean'), true)
+assert.equal(property.coerceUpstreamInput('32000'), 32000)
 const fieldEditor = load('panels/KeyValueEditor.tsx', modules)
+// 실제 Mock 선택기의 목록 행을 누른다. 고정 경로 하나만 있는 경우의 바로 연결 여부를 패널까지 확인한다.
+const mockPicker = load('work/NodeMockTarget.tsx', {
+  ...modules,
+  'react-router-dom': { useParams: () => ({ id: 'flow' }) },
+  '../app/WorkspaceContext': { useWorkspace: () => ({ ...scope, workspaces: [scope.current], agentApi: () => ({ mocksApi: {} }) }) },
+  '../auth/AuthContext': { useAuth: () => ({ desktop: true }) },
+  '../components/AgentSettings': { nodeAgent: () => 'local' },
+  './targetFolders': { useTargetFolders: () => ({ data: new Map() }) },
+  './mockTarget': load('work/mockTarget.ts', { './model': load('work/model.ts') }),
+  '@tanstack/react-query': {
+    useQueryClient: () => ({ getQueryData() {} }),
+    useQuery: ({ queryKey }) => queryKey[0] === 'mock-fleet' ? { data: { workspaces: [], servers: [{
+      name: '승인', slug: 'pay', id: 'm', workspaceId: 'pc', kind: 'HTTP', enabled: true, readable: true,
+      routeLabels: ['POST /approve'], routeCount: 1,
+    }] } } : {},
+  },
+})
+const token = (tree, label) => find(tree, element => element.type === 'token-input' && element.props.ariaLabel === label)
+async function testHttpAddress() {
+  const fresh = makeNode('http', 20, 30)
+  assert.equal(fresh.baseUrl, '')
+  assert.equal(fresh.path, '')
+  assert.equal(fresh.outputs.length, 0)
+  const { missingHttpAddress, addressQuery, queryFields, requestUrlTemplate } = modules['../lib/httpAddress']
+  const missing = patch => missingHttpAddress({ ...fresh, ...patch })
+  for (const patch of [{}, { path: '/' }, { path: '?q=1' }, { baseUrl: '?q=1' }, { agentMock: '  ' }, { agentMock: 'pay', reqMode: 'client' }]) {
+    assert.equal(missing(patch), true)
+  }
+  for (const patch of [{ agentMock: 'pay' }, { baseUrlBound: { key: 'base', sourceId: 'env' } }, { path: 'https://example.test/' },
+    { path: '{{ base@env }}/v1/' }, { reqMode: 'client', path: '/orders' }, { type: 'tcp' }]) assert.equal(missing(patch), false)
+  assert.equal(addressQuery({ baseUrl: 'https://example.test/?q=1', path: '/keep' }), undefined)
+  assert.equal(addressQuery({ baseUrl: '{{ now:HH?mm }}' }), undefined)
+  for (const query of ['flag', '=no-name', 'q=%ZZ', 'q=%7B%7Bkey%40secret%7D%7D']) assert.equal(queryFields(query), null)
+  assert.equal(requestUrlTemplate('https://api.test/?existing=1', { fields: { params: [
+    { key: 'A+B', value: 'a&{{ key@one }}' }, { key: 'id', bound: { key: 'ref', sourceId: 'two' } },
+  ] } }), 'https://api.test/?existing=1&A%2BB=a%26{{ key@one }}&id={{ ref@two }}')
+  const select = (data, added = false) => {
+    node = data
+    Object.assign(store, { selectedId: node.id, nodes: [{ id: node.id, data: node }], newNodeFocusId: added ? node.id : null })
+  }
+  select(fresh, true)
+  const panel = renderer(() => property.PropertyPanel({ modal: false, nodeTest: null, setNodeTest() {} }))
+  let tree = panel()
+  assert.equal(token(tree, '요청 URL').props.value, '')
+  assert.equal(token(tree, '요청 URL').props.trimPaste, true)
+  assert.equal(token(tree, '요청 경로'), undefined)
+  assert.equal(find(tree, e => e.type === 'key-value' && e.props.warnDupes === false).props.connectValues, true)
+  assert.equal(find(tree, e => e.type === 'key-value' && e.props.rows === fresh.fields.headers).props.connectValues, undefined)
+  nextFrame()
+  assert.equal(addressFocus.at(-1).preventScroll, true)
+  assert.equal(store.newNodeFocusId, null)
+  tree = panel()
+  nextFrame()
+  assert.equal(addressFocus.length, 1)
+  order.length = 0
+  await button(tree, '이 노드 테스트').props.onClick()
+  assert.deepEqual(order, [], 'missing URL does not save or run a blank node')
+  assert.match(notices.at(-1), /요청 URL/)
+  assert.equal(addressFocus.length, 2)
+  const url = 'https://orders.test/v1/{{ id@entry }}?kind=A%26B&kind=%ED%95%9C+%EA%B8%80'
+  token(tree, '요청 URL').props.onChange(url)
+  tree = panel()
+  assert.equal(node.baseUrl + node.path, url)
+  button(tree, 'cURL 복사').props.onClick()
+  assert.equal(clipboard.at(-1), "curl -X GET '" + url + "'")
+  button(tree, '쿼리 2개를 필드로 옮기기').props.onClick()
+  tree = panel()
+  assert.equal(node.baseUrl, 'https://orders.test/v1/{{ id@entry }}')
+  assert.deepEqual(Array.from(node.fields.params, row => [row.key, row.value]), [['kind', 'A&B'], ['kind', '한 글']])
+  button(tree, 'cURL 복사').props.onClick()
+  assert.equal(clipboard.at(-1), "curl -X GET '" + url + "'", 'reserved characters are encoded once after moving fields')
+  button(tree, '경로 추가').props.onClick()
+  tree = panel()
+  token(tree, '요청 경로').props.onChange('/')
+  tree = panel()
+  token(tree, '요청 URL').props.onChange('https://orders.test')
+  tree = panel()
+  assert.equal(node.path, '/')
+  assert.match(text(tree), /https:\/\/orders\.test\//)
+  const choose = tree => {
+    let closed = false
+    const component = find(tree, e => e.type === 'mock-target')
+    const picker = renderer(() => mockPicker.ChooseMock({ ...component.props, close() { closed = true } }))
+    const list = picker()
+    byLabel(list, '승인 연결').props.onClick()
+    assert.equal(closed, true)
+    picker.unmount()
+    return list
+  }
+  assert.ok(button(choose(tree), '경로 선택'))
+  assert.equal(node.method, 'GET')
+  assert.equal(node.path, '/', 'choosing a mock keeps an explicit root route')
+  select(makeNode('http', 0, 0))
+  panel()
+  tree = panel()
+  nextFrame()
+  assert.equal(addressFocus.length, 2, 'selection of a saved blank request does not focus the editor')
+  assert.equal(button(choose(tree), '경로 선택'), undefined)
+  tree = panel()
+  assert.equal(node.agentMock, 'pay')
+  assert.equal(node.method, 'POST')
+  assert.equal(node.path, '/approve')
+  assert.equal(button(tree, '본문').props['aria-pressed'], true)
+  assert.equal(find(tree, e => e.type === 'key-value' && e.props.rows === node.fields.body).props.connectValues, true)
+  button(tree, '주소 직접 입력').props.onClick()
+  tree = panel()
+  assert.equal(token(tree, '요청 경로').props.value, '/approve')
+  const curl = command => {
+    button(tree, 'cURL 붙여넣기').props.onClick()
+    byLabel(panel(), 'cURL 명령').props.onChange({ target: { value: command } })
+    button(panel(), '적용').props.onClick()
+    tree = panel()
+  }
+  curl("curl -X POST 'https://api.test/start?a=1' --data '{\"a\":1}'")
+  assert.equal(node.path, '')
+  assert.equal(node.rawBody, '{"a":1}')
+  curl("curl -X HEAD 'https://api.test/'")
+  assert.equal(button(tree, '쿼리').props['aria-pressed'], true)
+  assert.equal(node.rawBody, '{"a":1}')
+  button(tree, 'cURL 복사').props.onClick()
+  assert.equal(clipboard.at(-1), "curl -X HEAD 'https://api.test/'")
+  curl("curl -X PATCH 'https://api.test/next'")
+  assert.equal(button(tree, '본문 (•)').props['aria-pressed'], true)
+  const bound = { sourceId: 'env', key: 'base' }
+  select({ ...node, baseUrl: '', baseUrlBound: bound, path: '/orders?o=1', rawParams: 'raw=2', paramsRaw: true })
+  tree = panel()
+  button(tree, '쿼리 1개를 Raw로 옮기기').props.onClick()
+  assert.equal(node.rawParams, 'o=1&raw=2')
+  assert.equal(node.baseUrlBound, bound)
+  assert.equal(node.path, '/orders')
+  select({ ...fresh, baseUrl: 'https://api.test?a=%ZZ' })
+  tree = panel()
+  button(tree, '쿼리 1개를 필드로 옮기기').props.onClick()
+  assert.equal(node.baseUrl, 'https://api.test?a=%ZZ')
+  assert.match(notices.at(-1), /그대로/)
+  select(makeNode('http', 0, 0), true)
+  panel()
+  document.activeElement = { matches: () => false }
+  nextFrame()
+  assert.equal(store.newNodeFocusId, null)
+  assert.equal(addressFocus.length, 2, 'a new request cannot steal focus moved during the frame')
+  document.activeElement = document.body
+  select(makeNode('input', 0, 0), true)
+  tree = panel()
+  assert.ok(text(tree).indexOf('입력 항목') < text(tree).indexOf('제한 시간'))
+  nextFrame()
+  assert.equal(store.newNodeFocusId, null)
+  assert.deepEqual(captionActions, ['focus', 'select'])
+  panel(); nextFrame()
+  select(makeNode('input', 0, 0), true)
+  node.waitFields[0].label = '금액'
+  panel(); nextFrame()
+  select(makeNode('input', 0, 0), true)
+  store.readOnly = true
+  panel(); nextFrame()
+  store.readOnly = false
+  panel(); nextFrame()
+  select(makeNode('input', 0, 0), true)
+  panel()
+  document.activeElement = { matches: () => true }
+  nextFrame()
+  document.activeElement = document.body
+  assert.deepEqual(captionActions, ['focus', 'select'], 'no repeat, custom label, locked or displaced focus')
+  panel.unmount()
+  console.log('PASS: new URL focus, one-paste URL, safe query movement, explicit root route, one-action Mock and cURL request tabs')
+}
+function testConditionBuilder() {
+  const { bindableSources } = load('binding/upstream.ts', { ...modules, './requestFields': requestFields, '../lib/reachable': load('lib/reachable.ts') })
+  const { ConditionBuilder } = modules['./ConditionBuilder']
+  for (const kind of ['if', 'assert']) {
+    const target = makeNode(kind, 0, 0)
+    assert.equal(target.condition, '')
+    const nodes = [
+      { id: 's', type: 'start' },
+      { id: 'entry', type: 'input', name: '주문', waitFields: [{ key: 'name', label: '이름' }, { key: 'amount', type: 'number' }, { key: 'paid', type: 'boolean' }] },
+      { id: 'pay', type: 'http', name: '주문', fields: { params: [{ key: 'requestOnly' }] }, outputs: [{ key: 'name' }, { key: 'user' }, { key: 'user.pin', type: 'secret' }] },
+      { id: 'off', type: 'input', waitFields: [{ key: 'unreachable' }] }, target,
+    ].map(data => ({ id: data.id, data }))
+    const edges = [['s', 'entry'], ['entry', 'pay'], ['pay', target.id], ['off', target.id]].map(([source, target]) => ({ source, target }))
+    const sources = bindableSources(nodes, edges, target.id, { apiKey: 'secret' }, { private: 'hidden' })
+    node = target
+    Object.assign(store, { selectedId: target.id, nodes })
+    const panel = renderer(() => property.PropertyPanel({ nodeTest: null, setNodeTest() {} }))
+    const settings = () => find(panel(), item => item.type === property.ConditionEditor).props
+    const initial = settings()
+    assert.match(text(renderer(() => property.ConditionEditor(initial))()), kind === 'if' ? /항상 참/ : /검증에 실패/)
+    const changes = []
+    const edit = (value = '', readOnly = false) => renderer(() => property.ConditionEditor({ sources, value, readOnly, onChange: value => changes.push(value) }))()
+    const builder = tree => find(tree, item => item.type === ConditionBuilder)
+    const manual = "  {{code@req:pay}} == '0001' or {{ k@secret }} != null  "
+    assert.equal(builder(edit(manual)), undefined)
+    assert.equal(builder(edit('', true)), undefined)
+    assert.equal(find(edit(manual), item => item.type === 'token-input').props.value, manual)
+    const raw = tree => find(tree, item => item.type === 'token-input')
+    assert.equal(raw(edit()), undefined)
+    for (const value of [
+      '{{ amount@entry }} < 0', '{{ amount@entry }} == 1 or true', '{{ amount@entry }} >= 10.0',
+      '{{ amount@entry }} != null and {{ paid@entry }} != 0', '{{ unknown@entry }} == true',
+      "{{ name@entry }} == 'foo' or 'bar' == 'bar'", "{{ name@entry }} == '{{ private@secret }}'",
+      '{{ name@entry }} != null', 'true', '  ',
+    ]) {
+      if (value.trim()) assert.equal(raw(edit(value)).props.value, value)
+      else assert.ok(builder(edit(value)))
+    }
+    const blank = builder(edit()).props
+    const choose = renderer(() => ConditionBuilder(blank))
+    const select = token => {
+      byLabel(choose(), '앞 단계 값 선택').props.onChange({ target: { value: token } })
+      const child = find(choose(), item => item.props?.link?.token === token)
+      return renderer(() => child.type(child.props))
+    }
+    assert.deepEqual(walk(choose(), el => el.type === 'option').map(el => el.props.value),
+      ['', '{{ name@pay }}', '{{ name@entry }}', '{{ amount@entry }}', '{{ paid@entry }}'])
+    assert.match(text(choose()), /이름 \(name\) · 주문 #entry/)
+    const name = select('{{ name@entry }}')
+    const set = (render, label, value) => byLabel(render(), label).props.onChange({ target: { value } })
+    set(name, '비교할 값', '{{ private@secret }}')
+    assert.equal(button(name(), '조건 적용').props.disabled, true)
+    set(name, '비교할 값', "O'Brien")
+    byLabel(name(), '비교할 값').props.onKeyDown(enter(true))
+    assert.equal(changes.length, 0)
+    byLabel(name(), '비교할 값').props.onKeyDown(enter())
+    assert.equal(changes.pop(), "{{ name@entry }} == 'O''Brien'")
+    button(name(), '값 없음').props.onClick()
+    assert.equal(changes.pop(), "{{ name@entry }} == null or {{ name@entry }} == ''")
+    const amount = select('{{ amount@entry }}')
+    set(amount, '비교 방법', '<=')
+    set(amount, '비교할 값', '1 or true')
+    assert.equal(button(amount(), '조건 적용').props.disabled, true)
+    set(amount, '비교할 값', '0')
+    button(amount(), '조건 적용').props.onClick()
+    settings().onChange(changes.pop())
+    assert.equal(node.condition, '{{ amount@entry }} != null and {{ amount@entry }} <= 0')
+    const reopen = value => {
+      const tree = edit(value)
+      const fields = renderer(() => ConditionBuilder(builder(tree).props))()
+      const child = find(fields, item => !!item.props?.link)
+      return renderer(() => child.type(child.props))
+    }
+    const restored = reopen(node.condition)
+    assert.equal(byLabel(restored(), '비교 방법').props.value, '<=')
+    assert.equal(byLabel(restored(), '비교할 값').props.value, '0')
+    set(restored, '비교 방법', '>=')
+    set(restored, '비교할 값', '10000')
+    byLabel(restored(), '비교할 값').props.onKeyDown(enter())
+    const revised = changes.pop()
+    assert.equal(revised, '{{ amount@entry }} >= 10000')
+    const switchMode = renderer(() => property.ConditionEditor({ sources, value: revised, onChange: value => changes.push(value) }))
+    assert.match(text(switchMode()), /amount ≥ 10,000/)
+    button(switchMode(), '조건식 직접 입력').props.onClick()
+    assert.equal(raw(switchMode()).props.value, revised)
+    button(switchMode(), '앞 단계 값으로 만들기').props.onClick()
+    assert.ok(builder(switchMode()))
+    assert.equal(byLabel(reopen("{{ name@entry }} == 'O''Brien'")(), '비교할 값').props.value, "O'Brien")
+    assert.equal(button(reopen("{{ name@entry }} == null or {{ name@entry }} == ''")(), '값 없음').props['aria-pressed'], true)
+    assert.equal(button(reopen('{{ paid@entry }} == false')(), '거짓').props['aria-pressed'], true)
+    panel.unmount()
+    const paid = select('{{ paid@entry }}')
+    button(paid(), '거짓').props.onClick()
+    assert.equal(changes.pop(), '{{ paid@entry }} == false')
+    assert.equal(changes.length, 0)
+  }
+  console.log('PASS: IF and ASSERT restore typed comparisons, toggle manual editing and preserve custom expressions')
+}
 async function run() {
   let nodeTest = null
   const setNodeTest = update => { nodeTest = typeof update === 'function' ? update(nodeTest) : update }
@@ -93,6 +387,7 @@ async function run() {
   release(); await first; await duplicateRun
   assert.deepEqual(order, ['prepare', 'save', 'run'])
   assert.equal(apiRuns[0].versionNo, 7)
+  assert.equal(store.savedVersion, 7, 'the next workflow run shares the node test save')
   assert.equal(apiRuns[0].input.orderId, '준비 중 수정한 최신 입력', 'single-node tests send the latest workflow input just like full runs')
   assert.equal(apiRuns[0].envSource, 'local')
   assert.equal(apiRuns[0].resourceWorkspaceId, 'public')
@@ -153,11 +448,18 @@ async function run() {
   const renderFields = renderer(() => property.WaitFieldsEditor({ fields, readOnly: fieldReadOnly, onChange: next => { fields = next } }))
   inputLabels = [{ dataset: { inputLabel: 'otp' }, focus: () => { focused = 'label-otp' } }]
   tree = renderFields()
+  assert.match(text(tree), /표시 이름.*입력 형식.*출력 키/)
   byLabel(tree, '입력 키 1').props.onKeyDown(enter(true)); assert.equal(focused, undefined); assert.equal(fields.length, 1)
   byLabel(tree, '입력 키 1').props.onKeyDown(enter()); assert.equal(focused, 'label-otp'); assert.equal(fields.length, 1)
   byLabel(tree, '입력 표시 이름 1').props.onKeyDown(enter(true)); assert.equal(fields.length, 1)
-  byLabel(tree, '입력 표시 이름 1').props.onKeyDown(enter()); tree = renderFields()
-  assert.equal(fields.length, 2); assert.equal(focused, fields[1].id, 'new field focuses its key')
+  byLabel(tree, '입력 표시 이름 1').props.onKeyDown(enter())
+  inputLabels = [{ dataset: { inputLabel: fields[1].id }, focus: () => { focused = 'new-label' }, scrollIntoView() {} }]
+  tree = renderFields()
+  assert.equal(fields.length, 2); assert.equal(focused, 'new-label')
+  assert.equal(fields[1].key, 'value')
+  button(tree, '+ 입력 필드').props.onClick()
+  assert.equal(fields[2].key, 'value2')
+  assert.equal(fields[0].key, 'otp')
   byLabel(tree, '입력 키 2').props.onChange({ target: { value: 'otp' } }); tree = renderFields(); assert.match(text(tree), /중복된 출력 키/)
   fields = [{ key: 'method', type: 'string' }, { key: 'company', type: 'string' }]
   tree = renderFields()
@@ -220,11 +522,13 @@ async function run() {
   tree = readonlyVars(); const varInput = find(tree, element => element.type === 'token-input')
   varInput.props.onChange('수정 불가'); button(tree, '+ 변수 추가').props.onClick()
   assert.equal(varInput.props.readOnly, true); assert.equal(helperChanges, 0); readonlyVars.unmount()
-  const readonlyCondition = property.ConditionEditor({ label: '조건', ariaLabel: '조건', value: 'true', sources: [], readOnly: true, onChange: () => { helperChanges++ } })
+  const readonlyCondition = renderer(() => property.ConditionEditor({ label: '조건', ariaLabel: '조건', value: 'true', sources: [], readOnly: true, onChange: () => { helperChanges++ } }))()
   const conditionInput = find(readonlyCondition, element => element.type === 'token-input')
   conditionInput.props.onChange('false'); assert.equal(conditionInput.props.readOnly, true); assert.equal(helperChanges, 0)
+  testConditionBuilder()
+  await testHttpAddress()
   console.log('PASS: actual HTTP body tabs preserve input, save precedes single test, duplicate/failure guards hold, read-only reaches panel/native/token controls')
-  console.log('PASS: actual INPUT Enter advances labels/rows, IME adds nothing, new keys focus, duplicate keys warn and read-only blocks edits')
+  console.log('PASS: INPUT focuses labels once, generates unique keys, preserves IME, warns on duplicates and blocks read-only edits')
   console.log('PASS: condition, output and variable editors inherit read-only and block source changes independently')
 }
 run().catch(error => { console.error(error); process.exitCode = 1 })

@@ -43,7 +43,10 @@ export function catalogState(state: unknown, section: CatalogSection, identity: 
 }
 export function catalogSearch(section: CatalogSection, scope: CatalogScope, search: string, state: unknown) {
   const params = new URLSearchParams(search), entry = object(object(state).catalog)
-  if (section === 'mocks' && entry.section === 'mocks' && typeof entry.identity === 'string' && entry.identity !== catalogIdentity(scope, 'mocks')) params.delete('serverSpace')
+  if (section === 'mocks' && entry.section === 'mocks' && typeof entry.identity === 'string' && entry.identity !== catalogIdentity(scope, 'mocks')) {
+    params.delete('serverSpace')
+    params.delete('mockFolder')
+  }
   return params.toString()
 }
 export function catalogListUrl(section: CatalogSection, scope: CatalogScope, search = '') {

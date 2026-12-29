@@ -44,6 +44,9 @@ async function run() {
   assert.equal(team.mockBaseUrl('payments'), 'https://flow.company/flowlink/mock/ws/team-id/payments')
   assert.equal(team.mockBaseUrl('same', null, '/mock/ws/other-team/same'), 'https://flow.company/flowlink/mock/ws/other-team/same')
   assert.equal(personal.mockBaseUrl('orders'), 'http://localhost:18180/flowlink/mock/ws/personal-id/orders')
+  const pcMock = exportsObject.createApi(local, 'pc', 'http://127.0.0.1:18185', null, true)
+  assert.equal(pcMock.mockBaseUrl('pay'), 'http://localhost:18185/mock/ws/pc/pay')
+  assert.equal(pcMock.resourceUrl('/hooks/ok'), 'http://127.0.0.1:18185/hooks/ok')
   assert.equal(team.resourceUrl('/hooks/run'), 'https://flow.company/flowlink/hooks/run')
   requests.length = 0
   await personal.mocksApi.tcpSessions('same-id')

@@ -1,5 +1,8 @@
+import { schemeIssue, usesApp } from './appScheme'
 import { inputIssue } from '../lib/choiceFields'
+import { missingRequiredHttpAddress } from '../lib/httpAddress'
 import { reachableNodes } from '../lib/reachable'
+import { useCatalogNavigation } from '../lib/useCatalogNavigation'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router-dom'
@@ -14,8 +17,9 @@ import { useAgentEnvironmentBindings } from '../lib/useAgentEnvironmentBindings'
 import { apiErrorMessage } from '../lib/apiError'
 import { at, screenOf } from './model'
 import { initialPage } from './pageDraft'
-import { submitFirst, type FirstAnswer } from './inputSteps'
+import { inputSteps, submitFirst, type FirstAnswer } from './inputSteps'
 import { RunFieldsDialog } from './RunFieldsDialog'
+import { browserStartKey } from './runSession'
 import { runDefaults } from './taskValues'
 
 type Selection = { first?: FirstAnswer; identity: string; source: ReturnType<typeof useEnvironment>; name: string | null }
@@ -24,17 +28,27 @@ type Launch = Selection & (
   | { stage: 'fields'; flow: FlowDetail; screen: WorkScreen; input: Record<string, unknown> }
   | { stage: 'prepare' | 'choose' | 'plan' | 'running'; flow: FlowDetail; input: Record<string, unknown> }
 )
+type LaunchProblem = {
+  text: string
+  unknown?: boolean
+  address?: { identity: string; flowId: string; nodeId: string }
+}
 
-export function useLaunch(onStarted?: (flowId: string, executionId: string) => void) {
+export function useLaunch(
+  onStarted?: (flowId: string, executionId: string) => void,
+  openInput?: (flowId: string, executionId?: string) => void,
+) {
   const { current, scopeKey, remoteKey, api, resourceIdentity, connected } = useWorkspace()
   const env = useEnvironment()
   const bindings = useAgentEnvironmentBindings()
   const qc = useQueryClient()
   const navigate = useNavigate()
+  const catalog = useCatalogNavigation('flows')
   const location = useLocation()
   const identity = JSON.stringify([scopeKey, location.key, remoteKey, resourceIdentity])
   const [request, setRequest] = useState<Launch>()
-  const [problem,setProblem] = useState<{text:string;unknown?:boolean}>()
+  const [problem, setProblem] = useState<LaunchProblem>()
+  const address = problem?.address
   const live = useRef<Launch | undefined>(undefined)
   const opener = useRef<HTMLElement | null>(null)
   const transition = (next?: Launch) => {
@@ -46,6 +60,7 @@ export function useLaunch(onStarted?: (flowId: string, executionId: string) => v
     request.name === env.activeEnvName() && current.myRole !== 'VIEWER'
   useLayoutEffect(() => () => { live.current = undefined }, [location.key, scopeKey])
   useLayoutEffect(() => {
+    if (address && (address.identity !== identity || current.myRole === 'VIEWER')) setProblem(undefined)
     if (!request) { live.current = undefined; return }
     if (!live.current) { setRequest(undefined); return }
     // 로그인 후에는 열린 선택 목록만 유지한다. 준비 중인 실행은 새 계정에 넘기지 않는다.
@@ -59,7 +74,7 @@ export function useLaunch(onStarted?: (flowId: string, executionId: string) => v
       transition()
       setProblem({text:'연결 또는 실행 환경이 변경되었습니다. 다시 실행하세요.'})
     }
-  }, [request, identity, valid, current.origin, current.myRole])
+  }, [request, identity, valid, current.origin, current.myRole, address])
 
   useEffect(() => {
     if (request || problem) return
@@ -110,18 +125,37 @@ export function useLaunch(onStarted?: (flowId: string, executionId: string) => v
       const flow = provided ?? await api.flowsApi.get(task.id)
       if (!stillLoading()) return
       if ((flow.workspaceId ?? 'public') !== current.id || flow.myRole === 'VIEWER') throw new Error('현재 공간에서 실행할 수 없습니다.')
+      if (!provided && flow.currentVersion !== task.currentVersion) {
+        void qc.invalidateQueries({queryKey:['flows',current.id]})
+        throw new Error('워크플로가 변경됐습니다. 최신 버전을 확인하고 다시 실행하세요.')
+      }
+      const missing = missingRequiredHttpAddress(flow.graph)
+      if (missing) {
+        transition()
+        const label = typeof missing.name === 'string' && missing.name.trim() || 'API 호출'
+        const action = missing.reqMode?.toLowerCase() === 'client' ? '요청 URL을 입력하세요.' : '요청 URL을 입력하거나 Mock을 연결하세요.'
+        setProblem({
+          text: '‘' + label + '’ 단계에 ' + action,
+          address: { identity, flowId: flow.id, nodeId: missing.id },
+        })
+        return
+      }
       const nodes = reachableNodes(flow.graph)
+      const problem = nodes.map(schemeIssue).find(Boolean)
+      if (problem) throw new Error(problem)
       const issue = inputIssue(nodes)
       if (issue) throw new Error(issue.message)
       if (!provided) {
-        if (flow.currentVersion !== task.currentVersion) {
-          void qc.invalidateQueries({queryKey:['flows',current.id]})
-          throw new Error('워크플로가 변경됐습니다. 최신 버전을 확인하고 다시 실행하세요.')
-        }
         if (!nodes.some(n => !['start','end','note','group'].includes(n.type))) {
           throw new Error('시작 노드에 실행할 노드를 연결하세요.')
         }
         const screen = initialPage(flow.graph, flow.name)
+        // 첫 질문이 정해져 있으면 입력을 받기 전에 실행 기록이나 대기 시간을 만들지 않는다.
+        if (openInput && !screen.fields.length && inputSteps(flow.graph).direct) {
+          transition()
+          openInput(flow.id)
+          return
+        }
         if (screen.fields.length) {
           const saved = await api.runInputApi.get(flow.id)
           if (!stillLoading()) return
@@ -167,7 +201,11 @@ export function useLaunch(onStarted?: (flowId: string, executionId: string) => v
       qc.setQueryData(['work-flow',flow.id],flow)
       qc.setQueryData(['work-origin',result.id], {origin:current.origin, name:plan.name, source:origin})
       void qc.invalidateQueries({queryKey:['executions']})
-      if (onStarted) onStarted(flow.id, result.id)
+      if ((openInput || onStarted) && flow.graph.nodes.some(n => n.type === 'form' || n.formAction || n.reqMode === 'client')) {
+        qc.setQueryData(browserStartKey(remoteKey, flow.id, result.id), Date.now())
+      }
+      if (openInput && (inputSteps(flow.graph).steps.length || reachableNodes(flow.graph).some(usesApp))) openInput(flow.id, result.id)
+      else if (onStarted) onStarted(flow.id, result.id)
       else navigate(at('/result/'+result.id,current), {state:{from:'task'}})
     } catch (error) {
       if (live.current === running) setProblem({text:apiErrorMessage(error),unknown:true})
@@ -191,6 +229,10 @@ export function useLaunch(onStarted?: (flowId: string, executionId: string) => v
       <p role="alert">{problem.text}</p>
       {problem.unknown && <p>중복 실행을 피하려면 먼저 실행 기록에서 접수 여부를 확인하세요.</p>}
       <div className="wk-actions"><button type="button" className="wk-btn" onClick={()=>setProblem(undefined)}>닫기</button>
+        {address && <button type="button" className="wk-btn primary" onClick={() => {
+          const link = catalog.detail(address.flowId)
+          navigate(link.to, { state: { ...link.state, missingHttpAddress: address.nodeId } })
+        }}>요청 URL 입력</button>}
         {problem.unknown && <button className="wk-btn primary" onClick={()=>navigate(at('/activity',current))}>실행 기록</button>}</div>
     </Modal>}
   </>

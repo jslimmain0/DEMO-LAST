@@ -1,3 +1,6 @@
+import { publicResultKeys } from '../work/pageDraft'
+import { RestoreLink } from '../canvas/StepButtons'
+import { NodeMockTarget } from '../work/NodeMockTarget'
 import { useApi, useWorkspace } from '../app/WorkspaceContext'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { isAxiosError } from 'axios'
@@ -8,7 +11,7 @@ import { usePermissions } from '../auth/AuthContext'
 import { toast } from '../components/toast'
 import { TransformPicker } from '../components/TransformPicker'
 import { ChoiceEditor } from '../components/ChoiceEditor'
-import { choiceKinds, isChoice, optionPatch, rangeIssue } from '../lib/choiceFields'
+import { choiceKinds, choiceList, isChoice, isInputStep, optionPatch, rangeIssue } from '../lib/choiceFields'
 import type { Binding, BodyType, ExecutionDetail, GraphNode, HttpMethod, NodeField, NodeOutput, NodeVar, ProtocolPreview, RespType, SingleNodeRunResult, WaitField as WaitFieldT } from '../api/types'
 import { BigTextEditor, ExpandCorner } from '../components/BigTextEditor'
 import { JsonTree } from '../components/JsonTree'
@@ -17,6 +20,8 @@ import { requestChanged } from '../lib/responseMapping'
 // 워크벤치(전체화면 모달)의 인라인 코드 편집기 — 열 때만 로드(BigTextEditor 와 같은 청크)
 const CodeEditorLazy = lazy(() => import('../components/CodeEditor'))
 import { CopyIcon, DataInsertIcon } from '../components/icons'
+import { AppSchemeSettings } from '../work/AppSchemeSettings'
+import { appHeaders } from '../work/appScheme'
 import { AppIcon, NodeTypeIcon } from '../components/AppIcon'
 import { BindingChip } from '../binding/BindingChip'
 import { BindingPicker } from '../binding/BindingPicker'
@@ -29,6 +34,7 @@ import { appUrl } from '../lib/appBase'
 import { fieldsToRaw, rawToFields, headersToRaw, rawToHeaders } from '../lib/bodyConvert'
 import { duplicateKeys, parseOutputKeys } from '../lib/bulkPaste'
 import { parseCurl, toCurl } from '../lib/curl'
+import { addressQuery, missingHttpAddress, queryFields, requestUrlTemplate } from '../lib/httpAddress'
 import { computeReachInfo, isUnreachableExecutable } from '../lib/reachable'
 import { useEnvStore, useEnvironment } from '../lib/environments'
 import { useRunInput, useRunInputActions } from '../lib/runInput'
@@ -37,6 +43,9 @@ import { newId } from '../lib/ids'
 import { presence } from '../lib/presence'
 import { useEditorStore } from '../store/editorStore'
 import { KeyValueEditor } from './KeyValueEditor'
+import { availableLinks } from '../binding/requestFields'
+import { parseSimpleCondition } from '../binding/simpleCondition'
+import { ConditionBuilder } from './ConditionBuilder'
 import { TcpRequestPanel, TcpResponsePanel } from './TcpNodePanel'
 import { TransformPreview } from './TransformPreview'
 import { AgentSettings, isBrowserRequest, useNodeResources } from '../components/AgentSettings'
@@ -46,6 +55,7 @@ import { useAgentEnvironmentBindings } from '../lib/useAgentEnvironmentBindings'
 import { agentEnvironmentSource, resolveAgentEnvironment } from '../lib/agentEnvironments'
 import { ui } from '../design/ui'
 import './node-settings.css'
+import './http-request.css'
 
 const label: CSSProperties = { display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--fl-text-muted)', margin: '12px 0 5px' }
 const field: CSSProperties = { width: '100%', minWidth: 0, boxSizing: 'border-box', padding: '9px 11px', border: '1px solid var(--fl-border)', borderRadius: 'var(--fl-radius-sm)', background: 'var(--fl-surface)', color: 'var(--fl-text)', fontSize: 13, fontFamily: 'var(--fl-font-ui)' }
@@ -53,6 +63,8 @@ const mono: CSSProperties = { ...field, fontFamily: 'var(--fl-font-mono)', fontS
 const braceBtn: CSSProperties = { ...ui.icon, width: 32, height: 32, flexShrink: 0, justifyContent: 'center', color: 'var(--fl-primary)' }
 
 const METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD']
+const firstRequestPart = (method?: string) => ['GET', 'HEAD'].includes((method ?? 'GET').toUpperCase()) ? 'query' : 'body'
+const addressInput = (root: HTMLElement | null) => root?.querySelector<HTMLElement>('[role="textbox"][contenteditable="true"]')
 // wait(콜백 대기) 노드 — 콜백에 줄 응답 형식
 const CALLBACK_RESP_TYPES = [
   { value: 'text', label: '문자열 (text/plain)' },
@@ -89,8 +101,9 @@ function detectUpstreamTokens(n: GraphNode): Array<{ key: string; sourceId: stri
   return [...out.values()]
 }
 
-// 단일 실행 입력값 코어션 — 숫자/불리언/JSON 은 원형으로(조건식 숫자 비교가 동작하게), 나머진 문자열.
-function coerceUpstreamInput(raw: string): unknown {
+// 명시한 문자·선택 코드는 실제 폼처럼 유지한다. 타입이 없는 구형 바인딩만 기존 방식으로 해석한다.
+function coerceUpstreamInput(raw: string, kind?: string): unknown {
+  if (kind === 'string' || kind === 'select' || kind === 'radio' || kind === 'textarea' || kind === 'date') return raw
   const t = raw.trim()
   if (/^-?\d+(\.\d+)?$/.test(t)) return Number(t)
   if (t === 'true') return true
@@ -114,11 +127,12 @@ function respTypeLabel(rt: RespType): string {
 }
 export type NodeTest = { key: string; context: string; source: GraphNode | null; result: SingleNodeRunResult | null }
 
-export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseModal, onCollapse, execution, nodeTest, setNodeTest }: {
+export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageResults, width = 360, modal = false, onExpand, onCloseModal, onCollapse, execution, nodeTest, setNodeTest }: {
   execution: ExecutionDetail | null
   nodeTest: NodeTest | null
   setNodeTest: Dispatch<SetStateAction<NodeTest | null>>
-  width?: number | string; modal?: boolean; onExpand?: () => void; onCloseModal?: () => void; onCollapse?: () => void
+  pageResultKeys?: string[]; onPageResults?: (source:string)=>void
+  canvasLocked?: boolean; width?: number | string; modal?: boolean; onExpand?: () => void; onCloseModal?: () => void; onCollapse?: () => void
 }) {
   const { activeEnvSource } = useEnvironment()
   const { activeInputVars } = useRunInputActions()
@@ -144,7 +158,6 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
   const selectNode = useEditorStore((s) => s.selectNode)
   const deleteNodeData = useEditorStore((s) => s.deleteNode)
   const duplicateNodeSelection = useEditorStore((s) => s.duplicateSelection)
-  const removeEdgeData = useEditorStore((s) => s.removeEdge)
   const [pick, setPick] = useState<string | null>(null) // rawBody | rawParams | rawHeaders (Raw 텍스트영역 전용)
   const [bigEdit, setBigEdit] = useState<'rawBody' | 'callbackRespBody' | null>(null) // 거의 전체화면 본문 편집
   const [respView, setRespView] = useState<'tree' | 'raw'>('tree') // 워크벤치 응답 보기(트리=경로 토큰 클릭)
@@ -155,33 +168,71 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
   const single = test?.result
   const singleRunning = !!test && !single
   const singleBusy = useRef<string | null>(null)
+  const testInputs = useRef<HTMLDivElement>(null)
+  const testResult = useRef<HTMLDivElement>(null)
+  const revealTest = useRef<SingleNodeRunResult | null>(null)
+  useEffect(() => {
+    const result = testResult.current
+    if (!single || single !== revealTest.current || !result) return
+    revealTest.current = null
+    const pane = result.closest('.fl-node-settings-content')
+    if (!pane || pane.closest('[inert]') || pane.querySelector(':focus:is(input,textarea,select,[contenteditable=true])')) return
+    const shown = pane.getBoundingClientRect()
+    const rect = result.getBoundingClientRect()
+    if (rect.top < shown.top || rect.top + Math.min(180,rect.height) > shown.bottom) result.scrollIntoView({block:'start'})
+  }, [single])
   const latestRunKey = ['lastNodeRun', scopeKey, scope.remoteKey, flowId]
   const singleMounted = useRef(true)
   useEffect(() => { singleMounted.current = true; return () => { singleMounted.current = false } }, [])
   const [advOpen, setAdvOpen] = useState(false) // HTTP 고급(문자셋) 접기
   const [curlText, setCurlText] = useState<string | null>(null) // cURL 붙여넣기 입력창(열림=문자열)
   const [secOverride, setSecOverride] = useState<Record<string, boolean>>({}) // HTTP 요청 섹션 접기 오버라이드
-  const [requestPart, setRequestPart] = useState(() => node?.type === 'http' && !['GET', 'HEAD'].includes(node.method ?? 'GET') ? 'body' : 'query')
+  const [requestPart, setRequestPart] = useState<'query' | 'headers' | 'body'>(() => firstRequestPart(node?.method))
+  const [pathTarget, setPathTarget] = useState<string | null>(null)
+  const pathOpen = pathTarget === targetKey
+  const firstFieldRoot = useRef<HTMLDivElement>(null)
+  const newNodeFocusId = useEditorStore(s => s.newNodeFocusId)
   const [previewOpen, setPreviewOpen] = useState(false) // 요청 미리보기 접기
   const focusNode = useEditorStore((s) => s.focusNode)
   const transforms = catalog.query
   const { canEdit: canEditGlobal } = usePermissions()
   // 워크스페이스 롤 합성 — Editor 가 flow 의 myRole 로 계산해 스토어에 주입(VIEWER 는 단일 실행 등 쓰기 액션 차단)
   const wsReadOnly = useEditorStore((s) => s.readOnly)
-  const canEdit = canEditGlobal && !wsReadOnly
+  const canEdit = canEditGlobal && !wsReadOnly && !canvasLocked
   const update = (nodeId: string, patch: Partial<GraphNode>) => { if (canEdit) updateNodeData(nodeId, patch) }
   const deleteNode = (nodeId: string) => { if (canEdit) deleteNodeData(nodeId) }
-  const removeEdge = (edgeId: string) => { if (canEdit) removeEdgeData(edgeId) }
   const duplicateSelection = () => { if (canEdit) duplicateNodeSelection() }
 
   // 다른 노드 선택 시 패널의 임시 UI 상태 초기화
   useEffect(() => {
     setRespView('tree'); setShowSentReq(false)
     setCurlText(null); setSecOverride({}); setPreviewOpen(false); setAdvOpen(false)
-    const selected = useEditorStore.getState().nodes.find(item => item.id === selectedId)
-    const data = selected ? asGraphNode(selected.data) : null
-    setRequestPart(data?.type === 'http' && !['GET', 'HEAD'].includes(data.method ?? 'GET') ? 'body' : 'query')
-  }, [targetKey, selectedId])
+    setPathTarget(null)
+  }, [targetKey])
+  // 다른 패널의 Mock·cURL 선택이나 실행 취소로 메서드가 바뀐 경우에도 맞춘다.
+  useEffect(() => setRequestPart(firstRequestPart(node?.method)), [targetKey, node?.method])
+
+  // 직접 추가한 요청 주소나 입력 표시 이름에 한 번만 포커스한다.
+  useEffect(() => {
+    if (modal || !newNodeFocusId || newNodeFocusId !== selectedId) return
+    const previous = document.activeElement
+    const frame = requestAnimationFrame(() => {
+      const store = useEditorStore.getState()
+      if (store.newNodeFocusId !== newNodeFocusId) return
+      store.clearNewNodeFocus(newNodeFocusId)
+      if (!canEdit || store.readOnly || store.selectedId !== newNodeFocusId) return
+      const caption = node?.type === 'input' ? firstFieldRoot.current?.querySelector<HTMLInputElement>('[data-input-label]') : null
+      const input = caption ?? addressInput(firstFieldRoot.current)
+      if (!input || input.closest('[inert]') || (caption ? caption.value !== '입력값' : input.textContent)) return
+      if (document.activeElement !== previous && document.activeElement !== document.body) return
+      if (document.activeElement?.matches('input, textarea, select, [contenteditable="true"]')) return
+      const panel = input.closest('.fl-node-settings-content')
+      if (panel) panel.scrollTop = 0
+      input.focus({ preventScroll: true })
+      caption?.select()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [modal, newNodeFocusId, selectedId, canEdit, node?.type])
 
   // 단일 실행용 상류 값 입력 — {{ 키@노드 }} 를 쓰는 노드를 흐름 없이 테스트할 때 직접 넣는 값.
   // 플로우·노드별 localStorage 지속(도킹/모달 두 패널 인스턴스가 공유).
@@ -245,28 +296,47 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
     }
   }
 
+  const inputField = ({ sourceId, key }: {sourceId: string | null; key: string}) => {
+    const origin = sourceId && nodes.find(n => n.id === sourceId)
+    if (!origin) return
+    const source = asGraphNode(origin.data)
+    if (isInputStep(source)) return source.waitFields?.find(field => field.key === key)
+  }
+
   const runSingle = async () => {
     if (!flowId || !selectedId || !node || !canEdit) return
-    if (singleRunning || singleBusy.current === targetKey || !allowTransfer('테스트')) return
+    if (singleRunning || singleBusy.current === targetKey) return
+    if (missingHttpAddress(node)) {
+      toast(isBrowserRequest(node) ? '요청 URL을 입력하세요.' : '요청 URL을 입력하거나 Mock을 연결하세요.', 'error')
+      addressInput(firstFieldRoot.current)?.focus()
+      return
+    }
+    if (!allowTransfer('테스트')) return
     singleBusy.current = targetKey
     const pending: NodeTest = { key: targetKey, context: testContext(runInput), result: null, source: null }
     setNodeTest(pending)
     let context = pending.context
     const showResult = (result: SingleNodeRunResult) => {
+      if (!modal) revealTest.current = result
       const completed = { key: targetKey, context, source: node, result }
       setNodeTest(prev => prev === pending ? completed : prev)
       if (result.executionId) void queryClient.invalidateQueries({ queryKey: latestRunKey, refetchType: 'none' })
     }
     if (node.type === 'http') setSecOverride(prev => ({ ...prev, resp: true }))
     try {
+      const plannedGraph = JSON.stringify(useEditorStore.getState().getGraph())
       const environment = await prepareNode()
       if (!environment || !stillSelected()) return
-      const upstream: Record<string, Record<string, unknown>> = {}
+      if (JSON.stringify(useEditorStore.getState().getGraph()) !== plannedGraph) {
+        throw new Error('테스트 준비 중 워크플로가 변경되었습니다. 설정을 확인하고 다시 시도하세요.')
+      }
+      const upstream: Record<string, Record<string, unknown>> = Object.create(null)
       for (const t of detectUpstreamTokens(node)) {
         const raw = upVals[`${t.sourceId ?? ''}|${t.key}`]
         if (raw == null || raw.trim() === '') continue
         const src = t.sourceId ?? '__prev'
-        ;(upstream[src] ??= {})[t.key] = coerceUpstreamInput(raw)
+        const field = inputField(t)
+        ;(upstream[src] ??= Object.create(null))[t.key] = coerceUpstreamInput(raw, field && (field.type ?? 'string'))
       }
       const input = activeInputVars()
       context = testContext(input)
@@ -281,11 +351,14 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
         const version = await flowsApi.saveVersion(flowId, { graph })
         if (!stillSelected()) return
         if (JSON.stringify(useEditorStore.getState().getGraph()) !== JSON.stringify(graph)) throw new Error('실행 준비 중 워크플로가 변경되었습니다. 이 노드의 설정을 다시 확인하세요.')
-        if (useEditorStore.getState().flowId === flowId) store.markSaved()
+        if (useEditorStore.getState().flowId === flowId) store.markSaved(version.versionNo)
         presence.sendSaved()
         void queryClient.invalidateQueries({ queryKey: ['flows'] })
         showResult(await runsApi.runNode(flowId, selectedId, { ...body, versionNo: version.versionNo }))
-      } else showResult(await runsApi.runNode(flowId, selectedId, body))
+      } else {
+        if (store.savedVersion == null) throw new Error('저장한 버전을 확인할 수 없습니다. 워크플로를 다시 불러오세요.')
+        showResult(await runsApi.runNode(flowId, selectedId, { ...body, versionNo: store.savedVersion }))
+      }
     }
     catch (e) { showResult({ ok: false, httpStatus: null, output: null, requestText: null, responseText: isAxiosError(e) ? e.response?.data?.message ?? e.message : e instanceof Error ? e.message : String(e) }) }
     finally {
@@ -357,7 +430,7 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
     const src = nodes.find((n) => n.id === srcId)
     if (!src) return port
     const g = asGraphNode(src.data)
-    if (g.type === 'if') return port === 'true' ? 'T' : port === 'false' ? 'F' : port
+    if (g.type === 'if') return port === 'true' ? '참' : port === 'false' ? '거짓' : port
     if (g.type === 'switch') return g.switchPorts?.find((p) => p.id === port)?.label || port
     return port
   }, [nodes])
@@ -378,10 +451,11 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
     }
     return map
   }, [nodes, selectedId])
-  const usageOf = (key: string): Array<{ id: string; name: string }> => {
+  const usageOf = (key: string): OutputDestination[] => {
     const t = key.trim()
     if (!t) return []
-    const out: Array<{ id: string; name: string }> = []
+    const out: OutputDestination[] = []
+    if (pageResultKeys.some(k=>k===t || k.startsWith(t+'.') || k.startsWith(t+'['))) out.push({id:'',name:'페이지 결과',page:true})
     for (const [k, ids] of outputUsage) {
       if (k === t || k.startsWith(t + '.') || k.startsWith(t + '[')) {
         for (const nid of ids) if (!out.some((x) => x.id === nid)) out.push({ id: nid, name: nodeLabel(nid).name || nid })
@@ -390,6 +464,10 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
     return out
   }
   const gotoNode = (nid: string) => { if (modal) onCloseModal?.(); focusNode(nid) }
+  const gotoDestination = (dest:OutputDestination) => {
+    if (dest.page) { if (selectedId) onPageResults?.(selectedId) }
+    else gotoNode(dest.id)
+  }
 
   const upstreamLinks = useMemo(
     () => (selectedId ? edges.filter((e) => e.target === selectedId).map((e) => ({ id: e.source, port: (e.sourceHandle as string | null) ?? null })) : []),
@@ -440,35 +518,37 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
 
   // Base URL 과 Path 는 분리 입력(백엔드 build() 가 base+path 를 이어붙임). 각각 토큰({{ 키@노드 }}) 혼합 가능.
   // baseUrlValue = base 부분만(토큰화 가능한 구 bound 는 토큰 문자열로 표시). mergedUrl = base+path 파생값(cURL·미리보기·쿼리분리용).
-  const legacyMock = !!node.agentMock && !isBrowserRequest(node)
-  const baseUrlValue = legacyMock ? '' : node.baseUrlBound ? bindingToToken(node.baseUrlBound) : (node.baseUrl ?? '')
+  const usesMock = !!node.agentMock?.trim() && !isBrowserRequest(node)
+  const baseUrlValue = usesMock ? '' : node.baseUrlBound ? bindingToToken(node.baseUrlBound) : (node.baseUrl ?? '')
   const mergedUrl = baseUrlValue + (node.path ?? '')
 
-  // URL 의 ?쿼리 → Params 필드로 분리(스마트)
-  const urlQuery = (() => {
-    if (legacyMock) return ''
-    const qi = mergedUrl.indexOf('?')
-    return qi >= 0 ? mergedUrl.slice(qi + 1) : ''
-  })()
+  const urlQuery = node.type === 'http' && !usesMock ? addressQuery(node) : undefined
   const extractQueryToParams = () => {
-    const qi = mergedUrl.indexOf('?')
-    if (qi < 0) return
-    const base = mergedUrl.slice(0, qi)
-    const qs = mergedUrl.slice(qi + 1)
-    const rows: NodeField[] = qs.split('&').filter(Boolean).map((pair) => {
-      const eq = pair.indexOf('=')
-      const k = eq >= 0 ? pair.slice(0, eq) : pair
-      const val = eq >= 0 ? pair.slice(eq + 1) : ''
-      return { id: newId(), key: decodeURIComponent(k), value: decodeURIComponent(val.replace(/\+/g, ' ')) }
-    })
-    update(id, { baseUrl: base, path: '', baseUrlBound: null, paramsRaw: false, fields: { params: [...(fields.params ?? []), ...rows], headers: fields.headers ?? [], body: fields.body ?? [] } })
-    setSecOverride((p) => ({ ...p, query: true }))
+    if (!canEdit || !urlQuery) return
+    const { part, address, raw } = urlQuery
+    if (node.paramsRaw) {
+      update(id, { [part]: address, rawParams: [raw, node.rawParams?.trim()].filter(Boolean).join('&') })
+    } else {
+      const parsed = queryFields(raw)
+      if (!parsed) {
+        toast('쿼리를 필드로 옮길 수 없어 URL에 그대로 두었습니다.', 'error')
+        return
+      }
+      const rows = parsed.map(pair => ({ id: newId(), ...pair }))
+      update(id, { [part]: address, fields: { ...fields, params: [...rows, ...(fields.params ?? [])] } })
+    }
     setRequestPart('query')
-    toast(`쿼리 ${rows.length}개를 Params 로 분리했습니다.`, 'ok')
+    toast('쿼리 탭으로 옮겼습니다.', 'ok')
+  }
+
+  const updateRequest = (patch: Partial<GraphNode>) => {
+    if (!canEdit) return
+    if (patch.method) setRequestPart(firstRequestPart(patch.method))
+    update(id, patch)
   }
 
   // 현재 헤더를 key/value 목록으로(필드 또는 Raw 모드 공통) — cURL 복사용
-  const headerList = (): { key: string; value: string }[] => {
+  const originalHeaders = (): { key: string; value: string }[] => {
     if (node.headersRaw) {
       return (node.rawHeaders ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => {
         const ci = l.indexOf(':')
@@ -477,6 +557,7 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
     }
     return (fields.headers ?? []).filter((f) => f.key?.trim()).map((f) => ({ key: f.key!, value: f.bound ? bindingToToken(f.bound) : (f.value ?? '') }))
   }
+  const headerList = () => appHeaders(node, originalHeaders())
   const currentBody = (): string => {
     if (node.bodyType === 'raw' || node.bodyType === 'xml' || node.jsonRaw) return node.rawBody ?? ''
     const rows = fields.body ?? []
@@ -484,24 +565,26 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
     if ((node.bodyType ?? 'json') === 'json') return fieldsToRaw(rows.map(row => ({ key: row.key, value: row.bound ? bindingToToken(row.bound) : row.value ?? '', type: row.type })), 'json')
     return rows.filter((r) => r.key).map((r) => `${r.key}=${r.bound ? bindingToToken(r.bound) : (r.value ?? '')}`).join('&')
   }
-  const copyCurl = () => copyText(toCurl({ method: node.method ?? 'GET', url: mergedUrl, headers: headerList(), body: currentBody() }), 'cURL 로 복사했습니다.')
   const applyCurl = (text: string) => {
+    if (!canEdit) return
     const r = parseCurl(text)
-    if (!r) { toast('cURL 을 인식하지 못했습니다. `curl ...` 형식인지 확인하세요.', 'error'); return }
+    if (!r || !METHODS.includes(r.method as HttpMethod)) { toast('cURL 형식과 요청 메서드를 확인하세요.', 'error'); return }
     const patch: Partial<GraphNode> = {
       method: r.method as HttpMethod, baseUrl: r.url, path: '', baseUrlBound: null, agentMock: undefined,
       headersRaw: false,
       fields: { params: fields.params ?? [], headers: r.headers.map((h) => ({ id: newId(), key: h.key, value: h.value })), body: fields.body ?? [] },
     }
     if (r.body) { patch.bodyType = r.bodyType === 'json' ? 'json' : r.bodyType === 'urlencoded' ? 'urlencoded' : 'raw'; patch.jsonRaw = true; patch.rawBody = r.body; setSecOverride((p) => ({ ...p, body: true })) }
-    update(id, patch)
+    updateRequest(patch)
+    setPathTarget(null)
+    setBodyConvNote(null)
     setCurlText(null)
-    toast('cURL 을 노드에 반영했습니다.', 'ok')
+    toast('cURL을 적용했습니다.', 'ok')
   }
 
   // --- HTTP: 요청 3파트 통합(섹션) + 프리셋 + Content-Type 미리보기 ---
   const method = node.method ?? 'GET'
-  const hasBody = method !== 'GET' && method !== 'HEAD'
+  const hasBody = firstRequestPart(method) === 'body'
   const bodyKind: BodyType = node.bodyType === 'form' ? 'urlencoded' : (node.bodyType ?? 'json') // form==urlencoded (백엔드 동일 처리)
   const paramCount = node.paramsRaw ? ((node.rawParams ?? '').trim() ? 1 : 0) : (fields.params ?? []).filter((f) => f.key?.trim()).length
   const headerCount = node.headersRaw ? ((node.rawHeaders ?? '').trim() ? 1 : 0) : (fields.headers ?? []).filter((f) => f.key?.trim()).length
@@ -543,16 +626,9 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
   const toggleSec = (key: string) => setSecOverride((p) => ({ ...p, [key]: !secIsOpen(key) }))
 
   // 요청 미리보기 — 보이는 것 = 보내는 것 (쿼리는 URL 에 붙이고, 백엔드가 자동 붙이는 Content-Type 도 포함)
-  const previewUrl = (() => {
-    if (legacyMock) return `기존 Mock 연결 · ${node.agentMock}${node.path ?? ''} (주소는 실행 계획에서 확인)`
-    if (node.paramsRaw) {
-      const raw = (node.rawParams ?? '').trim()
-      return raw ? mergedUrl + (mergedUrl.includes('?') ? '&' : '?') + raw : mergedUrl
-    }
-    if (paramCount === 0) return mergedUrl
-    const qs = (fields.params ?? []).filter((f) => f.key?.trim()).map((f) => `${f.key}=${f.bound ? bindingToToken(f.bound) : (f.value ?? '')}`).join('&')
-    return mergedUrl + (mergedUrl.includes('?') ? '&' : '?') + qs
-  })()
+  const requestUrl = previewOpen ? requestUrlTemplate(mergedUrl, node) : ''
+  const previewUrl = usesMock ? `Mock · ${node.agentMock}${requestUrl} (주소는 실행 계획에서 확인)` : requestUrl
+  const copyCurl = () => copyText(toCurl({ method, url: requestUrlTemplate(mergedUrl, node), headers: headerList(), body: hasBody ? currentBody() : '' }), 'cURL을 복사했습니다.')
   const previewHeaders = (() => {
     const hs = headerList().map((h) => ({ ...h }))
     if (hasBody && contentType) {
@@ -749,23 +825,30 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
       </button>
       {upOpen && (
         <div style={{ marginTop: 8 }}>
-          {upTokens.map((t) => {
+          {upTokens.map((t, index) => {
             const k = `${t.sourceId ?? ''}|${t.key}`
             const srcName = t.sourceId ? (nodeLabel(t.sourceId).name || t.sourceId) : '가까운 상위'
+            const input = inputField(t)
+            const choices = input?.type === 'select' || input?.type === 'radio'
+              ? choiceList(input.type, input.options).choices : []
+            const hints = choices.length ? 'test-options-' + (modal ? 'dialog' : 'panel') + index : undefined
             return (
               <div key={k} className="fl-node-upstream-field" style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
                 <code
                   style={{ flexShrink: 0, width: '44%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: 'var(--fl-font-mono)', fontSize: 12, color: 'var(--fl-primary)' }}
                   title={t.sourceId ? `{{ ${t.key}@${t.sourceId} }} — ${srcName} 의 출력` : `{{ ${t.key} }} — 가장 가까운 상위 출력`}
                 >
-                  {t.key}<span style={{ color: 'var(--fl-text-muted)' }}>@{srcName}</span>
+                  <span style={{ color: 'var(--fl-text-muted)' }}>{srcName} · </span>{input?.label?.trim() || t.key}
                 </code>
-                <input readOnly={!canEdit} aria-label={`테스트 입력 ${t.key}`} style={{ ...mono, flex: 1 }} value={upVals[k] ?? ''} placeholder="테스트 값 (비우면 빈 값)"
+                <input readOnly={!canEdit} aria-label={`테스트 입력 ${t.key}`} style={{ ...mono, flex: 1 }} value={upVals[k] ?? ''} list={hints}
+                  inputMode={input?.type === 'number' ? 'decimal' : undefined} placeholder={choices.length ? '선택 또는 입력' : '테스트 값'}
                   onChange={(e) => setUpVal(k, e.target.value)} />
+                {hints && <datalist id={hints}>{choices.map(choice =>
+                  <option key={choice.value} value={choice.value} label={choice.label}/>)}</datalist>}
               </div>
             )
           })}
-          <p style={{ ...hintP, marginTop: 2 }}>숫자/불리언/JSON 은 원형으로 인식됩니다(조건식 비교 동작). 값은 이 노드에 기억됩니다.</p>
+          <p style={{ ...hintP, marginTop: 2 }}>테스트 값은 이 기기에 저장됩니다.</p>
         </div>
       )}
     </div>
@@ -806,12 +889,31 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
       {source === 'local' ? '내 PC' : '서버'} · {agentEnvName || '공통 환경'}
     </span>
   )
+  const outputTitle = <div className="fl-output-title">
+    <span>출력 필드 {node.outputs?.filter(o=>o.key.trim()).length || ''}</span>
+    {canEdit && !unreachable && onPageResults && !singleRunning && publicResultKeys(node).length>0 &&
+      <button type="button" onClick={()=>onPageResults(node.id)}>페이지 결과 설정<AppIcon name="arrowRight" size={14}/></button>}
+  </div>
+  const needTestValues = !upOpen && upFilled < upTokens.length && !missingHttpAddress(node)
+  const showTestValues = () => {
+    setUpOpen(true)
+    requestAnimationFrame(()=>{
+      const root = testInputs.current
+      if (!root || root.closest('[inert]')) return
+      Array.from(root.querySelectorAll('input')).find(input=>!input.value.trim())?.focus()
+    })
+  }
   const testAction = !twoCol && SINGLE_RUNNABLE.has(node.type) && canEdit ? (
     <div className="fl-node-test-action">
-      {upstreamInputs && <div className="fl-node-test-result">{upstreamInputs}</div>}
-      <button type="button" onClick={runSingle} disabled={singleRunning} style={wbRunBtn} title="현재 입력을 저장한 뒤 이 노드만 실행합니다. 결과는 이 버튼 아래에 표시됩니다.">{singleRunning ? '테스트 중…' : '이 노드 테스트'}</button>
-      {!modal && environmentLabel}
-      {runResultBox && <div className="fl-node-test-result">{runResultBox}</div>}
+      {upstreamInputs && <div ref={testInputs} className="fl-node-test-result">{upstreamInputs}</div>}
+      <div className="fl-node-test-row">
+        <button type="button" onClick={needTestValues ? showTestValues : runSingle} disabled={singleRunning} style={wbRunBtn}
+          title={needTestValues ? '이 노드만 테스트할 때 쓸 앞 단계의 값을 입력합니다.' : '현재 입력을 저장한 뒤 이 노드만 실행합니다.'}>
+          {singleRunning ? '테스트 중…' : needTestValues ? '테스트 값 입력' : '이 노드 테스트'}
+        </button>
+        {!modal && environmentLabel}
+      </div>
+      {runResultBox && <div ref={testResult} className="fl-node-test-result">{runResultBox}</div>}
     </div>
   ) : null
 
@@ -828,7 +930,7 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
   ) : null
 
   return (
-    <aside className="fl-editor-inspector" data-node-settings={modal ? 'modal' : 'docked'} aria-label="노드 편집" style={{ ...shell, width, containerType: 'inline-size', minWidth: 0 }}>
+    <aside key={targetKey} className="fl-editor-inspector" data-node-settings={modal ? 'modal' : 'docked'} aria-label="노드 편집" style={{ ...shell, width, containerType: 'inline-size', minWidth: 0 }}>
       <header style={{ padding: modal ? '14px 16px 12px' : '14px 16px', borderBottom: '1px solid var(--fl-border)' }}>
         {/* 모달(큰 화면)에선 헤더도 본문과 같은 중앙 칼럼 폭. 이름은 입력창이 아니라 '화면 제목'처럼 —
             타입·#id 메타와 활성 환경(실행에 적용될 컨텍스트)을 헤더에 통합한다. */}
@@ -868,11 +970,13 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
 
       {/* 모달(큰 화면)에선 내용을 편한 폭의 중앙 칼럼으로 — 2단 타입(http/tcp)은 넓게 */}
       <div className="fl-node-settings-content" style={{ padding: modal ? '20px 28px' : '16px 18px', overflowY: 'auto', flex: 1, minHeight: 0, minWidth: 0, boxSizing: 'border-box', ...(modal ? { width: '100%', maxWidth: modalColW, margin: '0 auto' } : null) }}>
-        {!canEdit && <p role="status" style={{ ...hintP, marginTop: 0 }}>읽기 전용입니다. 설정과 실행 결과를 확인하거나 복사할 수 있습니다.</p>}
+        {!canEdit && <p role="status" style={{ ...hintP, marginTop: 0 }}>{canvasLocked ? '캔버스 잠금 상태입니다.' : '읽기 전용입니다. 설정과 실행 결과를 확인하거나 복사할 수 있습니다.'}</p>}
         <AgentSettings bindings={agentBindings} node={node} update={patch => update(id, patch)} disabled={!canEdit} />
         {unreachable && (
           <div style={{ marginTop: 10, padding: '8px 10px', border: '1px solid var(--fl-put)', borderRadius: 'var(--fl-radius-sm)', background: 'color-mix(in srgb, var(--fl-put) 12%, transparent)', fontSize: 12, color: 'var(--fl-text)', lineHeight: 1.5 }}>
-            ⚠ <b>시작(START)에 연결되어 있지 않습니다.</b> 이 노드는 실행 시 <b>건너뜁니다</b> — 위쪽 노드에서 핸들(●)을 끌어 연결하세요.
+            <div className="fl-step-warning"><span>시작과 연결되지 않아 실행에서 빠집니다.</span>
+              {canEdit && !modal && <RestoreLink node={node} inline/>}
+            </div>
           </div>
         )}
 
@@ -955,8 +1059,6 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
           const active = node.switchActive ?? ports[0].id
           const removePort = (pid: string) => {
             const next = ports.filter((p) => p.id !== pid)
-            // 그 트랙에서 나가던 엣지도 함께 제거(활성화될 수 없는 유령 선로 방지)
-            for (const e of edges) if (e.source === id && (e.sourceHandle ?? 'out') === pid) removeEdge(e.id)
             update(id, { switchPorts: next, switchActive: active === pid ? next[0]?.id : active })
           }
           const addPort = () => {
@@ -966,7 +1068,7 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
           }
           return (
             <>
-              <label style={label}>트랙 (선로) — 실행은 젖혀둔 트랙으로만 흐릅니다</label>
+              <label style={label}>실행 경로 선택</label>
               <div style={{ display: 'grid', gap: 6 }}>
                 {ports.map((p) => (
                   <div key={p.id} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -999,7 +1101,7 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
                 ))}
               </div>
               {ports.length < 6 && (
-                <button onClick={addPort} style={{ ...addDashed, marginTop: 8, width: '100%' }}>+ 트랙 추가</button>
+                <button onClick={addPort} style={{ ...addDashed, marginTop: 8, width: '100%' }}>+ 경로 추가</button>
               )}
               <p style={hintP}>
                 열차 선로 전환기처럼 <b>젖혀둔 트랙 하나로만</b> 실행이 흐르고, 나머지 트랙의 하류는 건너뜁니다(조건 평가 없음).
@@ -1012,45 +1114,70 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
         {node.type === 'http' && (() => {
           // URL 을 이루는 요소들 — 도킹(세로 흐름)과 모달(워크벤치 바)에서 배치만 달리 재사용
           const methodEl = (
-            <select aria-label="메서드" disabled={!canEdit} style={{ ...methodSel(node.method), alignSelf: 'flex-start' }} value={node.method ?? 'GET'} onChange={(e) => { update(id, { method: e.target.value as HttpMethod }); setRequestPart(['GET', 'HEAD'].includes(e.target.value) ? 'query' : 'body') }}>
+            <select aria-label="메서드" disabled={!canEdit} style={{ ...methodSel(node.method), alignSelf: 'flex-start' }} value={method} onChange={e => updateRequest({ method: e.target.value as HttpMethod })}>
               {METHODS.map((m) => <option key={m} value={m}>{m}</option>)}
             </select>
           )
-          const baseUrlEl = legacyMock ? <div style={{ fontSize: 12, lineHeight: 1.6 }}>
-            <span style={{ color: 'var(--fl-text-muted)' }}>기존 Mock 연결 · {node.agentMock}</span>
-            <button type="button" disabled={!canEdit} style={{ ...ghostMini, display: 'block', marginTop: 6 }} onClick={() => update(id, { agentMock: undefined, baseUrl: '', baseUrlBound: null })}>연결 해제 후 주소 직접 입력</button>
-            <p style={hintP}>Path는 유지됩니다. 새 주소를 입력한 뒤 저장하세요.</p>
+          const showPath = !!node.path || usesMock || pathOpen
+          const missing = missingHttpAddress(node)
+          const targetLabel = (
+            <span className="fl-target-label fl-http-target">
+              <span>{usesMock ? '연결 대상' : '요청 URL'}</span>
+              {canEdit && !usesMock && !node.path && (
+                <button type="button" className="fl-target-link" aria-expanded={pathOpen}
+                  onClick={() => setPathTarget(pathOpen ? null : targetKey)}>{pathOpen ? '경로 접기' : '경로 추가'}</button>
+              )}
+              <NodeMockTarget node={node} disabled={!canEdit || singleRunning} update={updateRequest}/>
+            </span>
+          )
+          const baseUrlEl = usesMock ? <div className="fl-http-mock">
+            <code>Mock · {node.agentMock}</code>
+            {canEdit && <button type="button" className="fl-target-link"
+              onClick={() => update(id, { agentMock: undefined, baseUrl: '', baseUrlBound: null })}>주소 직접 입력</button>}
           </div> : node.baseUrlBound && !isTokenizable(node.baseUrlBound) ? (
             // 토큰 문법 밖 키/id 의 구(舊) bound — 이관하면 조용히 깨지므로 구조적 바인딩 칩 유지
             <BindingChip binding={node.baseUrlBound} sourceType={sourceType(node.baseUrlBound)} onRemove={canEdit ? () => update(id, { baseUrlBound: null }) : undefined} />
-          ) : (<div style={{ minWidth: 0, width: '100%' }}>
-            <TokenInput readOnly={!canEdit}
-              ariaLabel="Base URL"
+          ) : (<div key={id} data-http-address={id} ref={firstFieldRoot}>
+            <TokenInput trimPaste readOnly={!canEdit}
+              ariaLabel="요청 URL"
               environmentLabel={`${source === 'local' ? '내 PC' : '서버'} · ${agentEnvName || '공통 환경'}`}
               value={baseUrlValue}
               onChange={(v) => update(id, { baseUrl: v, baseUrlBound: null, agentMock: undefined })}
               sources={sources}
-              placeholder="https://api.example.com — { } 로 데이터 삽입"
+              placeholder={showPath ? '기본 주소 입력' : '전체 URL 붙여넣기'}
             /></div>
           )
-          const pathEl = (
-            <TokenInput readOnly={!canEdit}
-              ariaLabel="Path"
-              environmentLabel={`${source === 'local' ? '내 PC' : '서버'} · ${agentEnvName || '공통 환경'}`}
-              value={node.path ?? ''}
-              onChange={(v) => update(id, { path: v })}
-              sources={sources}
-              placeholder="/orders/{{ id@prev }} — { } 로 데이터 삽입"
-            />
+          const pathEl = showPath && (
+            <div className="fl-node-request-path">
+              <span>요청 경로</span>
+              <TokenInput trimPaste readOnly={!canEdit}
+                ariaLabel="요청 경로"
+                environmentLabel={`${source === 'local' ? '내 PC' : '서버'} · ${agentEnvName || '공통 환경'}`}
+                value={node.path ?? ''}
+                autoFocus={canEdit && pathOpen && !node.path && !usesMock}
+                onChange={path => { if (canEdit) { setPathTarget(targetKey); update(id, { path }) } }}
+                sources={sources}
+                placeholder="/orders"
+              />
+            </div>
           )
           const urlExtras = (
           <>
-            {!mergedUrl.trim() && !node.baseUrlBound && (!node.agentMock || isBrowserRequest(node)) && (
-              <p style={{ ...hintP, color: 'var(--fl-put)', marginTop: 6 }}>⚠ URL 이 비어 있습니다 — 호출할 주소를 입력하세요.</p>
+            {!usesMock && !!node.path && (
+              <div className="fl-http-address-note">
+                {missing ? <span>기본 주소 뒤에 경로가 붙습니다.</span> : <>
+                  <span>{baseUrlValue.includes('?') ? '쿼리 뒤에 경로가 붙습니다.' : '합친 주소'}</span>
+                  <code>{mergedUrl}</code>
+                </>}
+                {canEdit && !!baseUrlValue && <button type="button" className="fl-target-link" onClick={() => {
+                  update(id, { path: '' })
+                  setPathTarget(null)
+                }}>경로 지우기</button>}
+              </div>
             )}
-            {urlQuery && (
-              <button onClick={extractQueryToParams} style={smartLink} title="URL 의 ? 뒤 쿼리를 Params 필드로 옮깁니다">
-                ↳ 쿼리 {urlQuery.split('&').filter(Boolean).length}개를 Params 로 분리
+            {canEdit && urlQuery && (
+              <button type="button" onClick={extractQueryToParams} style={smartLink}>
+                쿼리 {urlQuery.count}개를 {node.paramsRaw ? 'Raw' : '필드'}로 옮기기
               </button>
             )}
           </>
@@ -1058,13 +1185,16 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
           const reqRest = (
           <>
 
-            <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
-              <button onClick={() => setCurlText(curlText === null ? '' : null)} style={ghostMini} title="curl 명령을 붙여넣어 이 노드를 채웁니다">cURL 붙여넣기</button>
-              <button onClick={copyCurl} disabled={legacyMock} style={ghostMini} title={legacyMock ? '주소를 직접 입력한 뒤 복사할 수 있습니다.' : '이 노드를 curl 명령으로 클립보드에 복사(토큰은 그대로)'}>cURL 로 복사</button>
+            <div className="fl-http-tools">
+              {canEdit && <button type="button" onClick={() => setCurlText(curlText === null ? '' : null)} aria-expanded={curlText !== null}>cURL 붙여넣기</button>}
+              {!usesMock && !missing && <button type="button" onClick={copyCurl} title="토큰을 유지한 채 cURL 명령을 복사합니다.">cURL 복사</button>}
+              <button type="button" onClick={() => setAdvOpen(v => !v)} aria-expanded={advOpen}>
+                {node.charset || 'UTF-8'}<AppIcon name={advOpen ? 'chevronDown' : 'chevronRight'} size={13}/>
+              </button>
             </div>
-            {curlText !== null && (
+            {canEdit && curlText !== null && (
               <div style={{ marginTop: 6 }}>
-                <textarea readOnly={!canEdit} autoFocus style={{ ...mono, minHeight: 74, resize: 'vertical' }} value={curlText} onChange={(e) => setCurlText(e.target.value)}
+                <textarea aria-label="cURL 명령" autoFocus style={{ ...mono, minHeight: 74, resize: 'vertical' }} value={curlText} onChange={(e) => setCurlText(e.target.value)}
                   placeholder="curl -X POST 'https://api.example.com/pay' -H 'Authorization: Bearer ...' --data '{&quot;amount&quot;:1000}'" />
                 <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
                   <button onClick={() => applyCurl(curlText)} style={{ ...braceBtn, width: 'auto', padding: '0 14px', color: 'var(--fl-primary)', fontWeight: 600 }}>적용</button>
@@ -1073,9 +1203,6 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
               </div>
             )}
 
-            <button onClick={() => setAdvOpen((v) => !v)} style={advToggle} aria-expanded={advOpen}>
-              <AppIcon name={advOpen ? 'chevronDown' : 'chevronRight'} size={13} style={{ color: 'var(--fl-text-muted)', verticalAlign: '-2px' }} /> 고급 — 문자셋
-            </button>
             {advOpen && (
               <div style={{ borderLeft: '2px solid var(--fl-border)', paddingLeft: 10, marginTop: 4 }}>
                 <label style={label}>문자셋 (요청 인코딩 · 응답 디코딩)</label>
@@ -1105,6 +1232,7 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
 
             <div className="fl-http-tabs" role="group" aria-label="HTTP 요청 구성">
               {([['query', '쿼리', paramCount], ['headers', '헤더', headerCount], ['body', '본문', bodyFilled ? '•' : '']] as const).map(([key, title, count]) => <button key={key} type="button" aria-pressed={requestPart === key} onClick={() => setRequestPart(key)}>{title}{count ? ` (${count})` : ''}</button>)}
+              <AppSchemeSettings key={'qr:' + id} nodes={[node]} disabled={!canEdit} compact/>
             </div>
             <HttpSection fixed hidden={requestPart !== 'query'} title="쿼리 (URL)" badge={paramCount ? String(paramCount) : ''} open onToggle={() => toggleSec('query')}
               right={<div style={miniSeg} role="group" aria-label="쿼리 입력 방식">
@@ -1117,7 +1245,7 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
                   <button onClick={() => setPick('rawParams')} style={{ ...braceBtn, width: 'auto', padding: '0 10px', marginTop: 4 }} title="데이터 삽입"><DataInsertIcon /></button>
                 </div>
               ) : (
-                <KeyValueEditor readOnly={!canEdit} rows={fields.params ?? []} onChange={(rows) => setRows('params', rows)} sources={sources} warnDupes={false} />
+                <KeyValueEditor connectValues readOnly={!canEdit} rows={fields.params ?? []} onChange={(rows) => setRows('params', rows)} sources={sources} warnDupes={false} />
               )}
             </HttpSection>
 
@@ -1173,17 +1301,19 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
                   </div>
                 ) : (
                   <>
-                    <KeyValueEditor readOnly={!canEdit} rows={fields.body ?? []} onChange={(rows) => setRows('body', rows)} sources={sources} showType={bodyKind === 'json'} />
+                    <KeyValueEditor connectValues readOnly={!canEdit} rows={fields.body ?? []} onChange={(rows) => setRows('body', rows)} sources={sources} showType={bodyKind === 'json'} />
                     {bodyKind === 'json' && (
                       <p style={{ ...hintP, marginTop: 6 }}>
-                        키에 <code style={{ fontFamily: 'var(--fl-font-mono)', fontSize: 11 }}>customer.name</code>·<code style={{ fontFamily: 'var(--fl-font-mono)', fontSize: 11 }}>items[0].sku</code> 처럼 경로를 쓰면 <b>중첩 JSON</b> 으로 전송됩니다. 중첩 JSON 을 통째로 넣으려면 <b>Raw 에 붙여넣고 [필드]로 전환</b> — 경로 행으로 펼쳐지고, 왕복해도 형태가 유지됩니다.
+                        중첩 키는 <code>customer.name</code>처럼 입력하세요. JSON 전체는 Raw에 붙여넣을 수 있습니다.
                       </p>
                     )}
                   </>
                 )}
               </HttpSection>
             ) : requestPart === 'body' && (
-              <p style={{ ...hintP }}>ⓘ {method} 요청은 본문을 보내지 않습니다 — 조회 조건은 위 <b>쿼리(URL)</b>에 넣으세요.</p>
+              <p style={hintP}>{method} 요청은 본문을 보내지 않습니다.
+                {canEdit && <button type="button" style={smartLink} onClick={() => updateRequest({ method: 'POST' })}>POST로 변경</button>}
+              </p>
             )}
 
           </>
@@ -1201,8 +1331,8 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
               {KEYED_RESP.includes(node.respType ?? 'json') ? (
                 <>
                   {responseMapping}
-                  <div style={label}>출력 필드{node.outputs?.some(o => o.key.trim()) ? ' ' + node.outputs.filter(o => o.key.trim()).length : ''}</div>
-                  <OutputsEditor readOnly={!canEdit} outputs={node.outputs ?? []} onChange={(outputs) => update(id, { outputs })} nodeId={id} usageOf={usageOf} onGoto={gotoNode} />
+                  {outputTitle}
+                  <OutputsEditor readOnly={!canEdit} outputs={node.outputs ?? []} onChange={(outputs) => update(id, { outputs })} nodeId={id} usageOf={usageOf} onGoto={gotoDestination} />
                 </>
               ) : (
                 <>
@@ -1233,12 +1363,11 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
           // 작은 패널에서도 테스트 → 수신 결과 → 매핑 순서를 유지한다.
           if (!twoCol) return (
             <>
-              <label style={label}>메서드 · Base URL</label>
-              <div style={{ display: 'flex', gap: 6, alignItems: 'stretch' }}>
+              {targetLabel}
+              <div className="fl-http-address-row">
                 {methodEl}
                 <div style={{ flex: 1, minWidth: 0 }}>{baseUrlEl}</div>
               </div>
-              <label style={{ ...label, marginTop: 8 }}>Path</label>
               {pathEl}
               {urlExtras}
               {reqRest}
@@ -1252,10 +1381,10 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
           // Ctrl/Cmd+Enter = 실행(포스트맨 근육기억)
           return (
             <div onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && canEdit && !singleRunning) { e.preventDefault(); void runSingle() } }}>
-              <div className="fl-node-request-bar">
+              <div className="fl-node-request-bar" data-path={showPath}>
                 <div className="fl-node-request-method"><span>메서드</span>{methodEl}</div>
-                <div className="fl-node-request-base"><span>기본 주소</span>{baseUrlEl}</div>
-                <div className="fl-node-request-path"><span>요청 경로</span>{pathEl}</div>
+                <div className="fl-node-request-base">{targetLabel}{baseUrlEl}</div>
+                {pathEl}
                 {canEdit && (
                   <button onClick={runSingle} disabled={singleRunning} style={wbRunBtn}
                     title="이 노드만 즉석 실행 (Ctrl+Enter) — 응답이 오른쪽 패널에 표시됩니다. 환경변수·시크릿 적용, 이전 노드 값은 입력폼으로.">
@@ -1284,38 +1413,30 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
         })()}
 
         {node.type === 'if' && (
-          <ConditionEditor readOnly={!canEdit}
+          <ConditionEditor key={targetKey} readOnly={!canEdit}
             label="조건식"
             ariaLabel="조건식"
             value={node.condition}
             onChange={(v) => update(id, { condition: v })}
             sources={sources}
-            placeholder="{{ id }} != null — { } 로 데이터 삽입"
-            emptyWarn="⚠ 조건식이 비어 있습니다 — 비면 항상 거짓(F 분기)으로 처리됩니다."
+            placeholder="직접 입력하거나 { }로 값 삽입"
+            emptyWarn="조건이 없으면 항상 참 경로로 진행합니다."
           >
-            <p style={{ fontSize: 12, color: 'var(--fl-text-muted)', marginTop: 8 }}>참이면 T 분기, 거짓이면 F 분기로 진행합니다. (SpEL 안전 평가)</p>
+            <p style={{ ...hintP, marginTop: 8 }}>조건을 만족하면 참 경로로, 아니면 거짓 경로로 진행합니다.</p>
           </ConditionEditor>
         )}
 
         {node.type === 'assert' && (
-          <ConditionEditor readOnly={!canEdit}
+          <ConditionEditor key={targetKey} readOnly={!canEdit}
             label="검증 조건식"
             ariaLabel="검증 조건식"
             value={node.condition}
             onChange={(v) => update(id, { condition: v })}
             sources={sources}
-            placeholder="{{ resultCode }} == '0000' — { } 로 데이터 삽입"
-            emptyWarn="⚠ 검증 조건식이 비어 있습니다 — 비면 검증이 항상 실패합니다."
+            placeholder="직접 입력하거나 { }로 값 삽입"
+            emptyWarn="조건을 비워 두면 검증에 실패합니다."
           >
-            <p style={{ fontSize: 12, color: 'var(--fl-text-muted)', marginTop: 8 }}>
-              조건이 <b>거짓이면 이 노드가 실패</b>하고 실행이 FAILED 로 끝납니다(테스트 시나리오의 assert).
-              두 값 비교도 가능: <code style={{ fontFamily: 'var(--fl-font-mono)', fontSize: 11 }}>{'{{ tid@노티 }} == {{ tid@승인 }}'}</code>
-            </p>
-            <p style={{ fontSize: 12, color: 'var(--fl-text-muted)', marginTop: 6 }}>
-              <b>HTTP 상태 검증</b>: HTTP 노드는 <code style={{ fontFamily: 'var(--fl-font-mono)', fontSize: 11 }}>{'{{ httpStatus@노드 }}'}</code> 로
-              상태코드를 바인딩합니다 — 예: <code style={{ fontFamily: 'var(--fl-font-mono)', fontSize: 11 }}>{'{{ httpStatus@조회 }} == 200'}</code> /
-              <code style={{ fontFamily: 'var(--fl-font-mono)', fontSize: 11 }}>{' != 404'}</code>. (SimpleEvaluationContext 라 비교·산술만 — 메서드 호출은 불가)
-            </p>
+            <p style={{ ...hintP, marginTop: 8 }}>조건을 만족하면 다음 단계로 진행하고, 아니면 실행을 중단합니다.</p>
           </ConditionEditor>
         )}
 
@@ -1558,8 +1679,8 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
 
             <div style={label}>콜백 응답 매핑</div>
             {responseMapping}
-            <div style={label}>출력 필드</div>
-            <OutputsEditor readOnly={!canEdit} outputs={node.outputs ?? []} onChange={(outputs) => update(id, { outputs })} nodeId={id} usageOf={usageOf} onGoto={gotoNode} />
+            {outputTitle}
+            <OutputsEditor readOnly={!canEdit} outputs={node.outputs ?? []} onChange={(outputs) => update(id, { outputs })} nodeId={id} usageOf={usageOf} onGoto={gotoDestination} />
             <p style={hintP}>
               선언은 바인딩 피커 칩용입니다 — 실제로는 콜백 본문(JSON/urlencoded 파싱)의 <b>모든</b> 키가 출력이 되고,
               키 구조가 아니면 원문이 body 로 제공됩니다. 수신 URL 은 <code>{`{{ url@${id} }}`}</code> 로 어느 노드에서든 바인딩됩니다.
@@ -1568,25 +1689,27 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
         )}
 
         {node.type === 'input' && (
-          <>
-            <label style={label}>입력 제한 시간(초)
-              <input type="number" min={1} max={86400} style={field} readOnly={!canEdit} value={node.waitTimeoutSec ?? 300}
-                onChange={e=>update(id,{waitTimeoutSec: Math.max(1,Math.min(86400,Math.round(Number(e.target.value))||300))})}/>
-            </label>
-            <label style={label}>페이지 안내 문구 ({'{ }'} 토큰 가능)</label>
-            <textarea
-              style={{ ...field, minHeight: 60, resize: 'vertical' }}
-              readOnly={!canEdit} aria-label="입력 페이지 안내 문구"
-              value={node.waitMsg ?? ''}
-              onChange={(e) => update(id, { waitMsg: e.target.value })}
-              placeholder="휴대폰으로 받은 OTP를 입력하세요"
-            />
-            <button onClick={() => setPick('waitMsg')} style={{ ...braceBtn, width: 'auto', padding: '0 10px', marginTop: 4 }} title="데이터 삽입"><DataInsertIcon /></button>
+          <div key={'input:' + id} ref={firstFieldRoot} data-input-settings={id}>
             <label style={label}>입력 항목</label>
             <WaitFieldsEditor fields={node.waitFields ?? []} readOnly={!canEdit} onChange={(waitFields) => update(id, { waitFields })} />
             {(node.waitFields ?? []).filter((f) => f.key?.trim()).length === 0 && <p style={{ ...hintP, color: 'var(--fl-put)', marginTop: 6 }}>⚠ 입력 필드가 없습니다 — 최소 1개(키)를 추가하세요.</p>}
-            <p style={hintP}>입력한 값은 다음 노드에서 출력 키로 연결할 수 있습니다.</p>
-          </>
+            <details className="fl-editor-node-tools">
+              <summary>페이지 안내 문구{node.waitMsg?.trim() ? ' 설정됨' : ''} · 제한 시간 {node.waitTimeoutSec ?? 300}초</summary>
+              <label style={label}>입력 제한 시간(초)
+                <input type="number" min={1} max={86400} style={field} readOnly={!canEdit} value={node.waitTimeoutSec ?? 300}
+                  onChange={e=>update(id,{waitTimeoutSec: Math.max(1,Math.min(86400,Math.round(Number(e.target.value))||300))})}/>
+              </label>
+              <label style={label}>페이지 안내 문구 ({'{ }'} 토큰 가능)</label>
+              <textarea
+                style={{ ...field, minHeight: 60, resize: 'vertical' }}
+                readOnly={!canEdit} aria-label="입력 페이지 안내 문구"
+                value={node.waitMsg ?? ''}
+                onChange={(e) => update(id, { waitMsg: e.target.value })}
+                placeholder="휴대폰으로 받은 OTP를 입력하세요"
+              />
+              <button disabled={!canEdit} onClick={() => setPick('waitMsg')} style={{ ...braceBtn, width: 'auto', padding: '0 10px', marginTop: 4 }} title="데이터 삽입"><DataInsertIcon /></button>
+            </details>
+          </div>
         )}
 
         {(node.type === 'start' || node.type === 'end') && (
@@ -1712,18 +1835,16 @@ export function WaitFieldsEditor({ fields, onChange, readOnly = false, compact }
     const id = newId()
     newField.current = id
     compact?.open(id)
-    // 페이지에서는 표시 이름을 먼저 쓸 수 있도록 노드 안에서 고유한 출력 키를 만든다.
+    // 표시 이름을 먼저 쓸 수 있도록 노드 안에서 고유한 출력 키를 만든다.
     const used = new Set(fields.map(f => f.key?.trim()))
     let key = 'value'
     for (let index = 2; used.has(key); index++) key = 'value' + index
-    onChange([...fields, { id, key: compact ? key : '', label: '', type: 'string', ...(compact && { required: true }) }])
+    onChange([...fields, { id, key, label: '', type: 'string', ...(compact && { required: true }) }])
   }
   useEffect(() => {
     const targetId = selected?.id ?? newField.current
     if (targetId == null) return
-    const target = isCompact ?
-      Array.from(box.current?.querySelectorAll<HTMLInputElement>('[data-input-label]') ?? []).find(input => input.dataset.inputLabel === targetId) :
-      Array.from(box.current?.querySelectorAll<HTMLInputElement>('[data-input-key]') ?? []).find(input => input.dataset.inputKey === targetId)
+    const target = Array.from(box.current?.querySelectorAll<HTMLInputElement>('[data-input-label]') ?? []).find(input => input.dataset.inputLabel === targetId)
     if (target) {
       if (newField.current === targetId || selected?.focus) target.focus({ preventScroll: true })
       if (selected?.focus) target.select()
@@ -1760,7 +1881,7 @@ export function WaitFieldsEditor({ fields, onChange, readOnly = false, compact }
           </button>}
           {open && <>
           <div className="fl-node-input-identity">
-          {compact ? caption : output}
+          {caption}
           <label><span>입력 형식</span><select aria-label={`입력 타입 ${i + 1}`} disabled={readOnly} style={field} value={f.type ?? 'string'} onChange={e => {
             const type = e.target.value
             upd(i, { type, ...optionPatch(type, f.options) })
@@ -1781,7 +1902,7 @@ export function WaitFieldsEditor({ fields, onChange, readOnly = false, compact }
               <small>키를 바꾸거나 항목을 삭제하면 위 연결을 다시 설정해야 합니다.</small>
             </div>}
             <div className="ip-output-key">{output}{used && remove}</div>
-          </details> : caption}
+          </details> : output}
           <div className="fl-node-input-actions">
           {!isChoice(kind) && kind !== 'boolean' && <label className="fl-input-flag">
             <input type="checkbox" disabled={readOnly} checked={f.required ?? kind === 'number'}
@@ -1845,8 +1966,7 @@ function WaitReceiveUrl({ nodeId }: { nodeId: string }) {
 }
 
 function appendCond(cond: string | undefined, s: string): string {
-  const c = (cond ?? '').trim()
-  return c ? `${c} ${s}` : s
+  return (cond ?? '') + (cond && !/\s$/.test(cond) ? ' ' : '') + s
 }
 /**
  * IF·ASSERT 공용 조건식 편집기 — 라벨 + 토큰 입력 + 빠른 삽입 스니펫 + 빈-조건 경고.
@@ -1865,13 +1985,29 @@ function ConditionEditor({
   children?: ReactNode
   readOnly?: boolean
 }) {
+  const links = useMemo(() => availableLinks(sources, [], false), [sources])
+  const current = parseSimpleCondition(value, links)
+  const [direct, setDirect] = useState(false)
+  const canBuild = !readOnly && links.length > 0 && (!value?.trim() || !!current)
+  const manual = direct || !canBuild
+  function edit(next: string) {
+    if (readOnly) return
+    setDirect(true)
+    onChange(next)
+  }
   return (
     <>
-      <label style={label}>{lbl}</label>
-      <TokenInput readOnly={readOnly} ariaLabel={ariaLabel} value={value ?? ''} onChange={next => { if (!readOnly) onChange(next) }} sources={sources} placeholder={placeholder} />
-      <CondSnippets readOnly={readOnly} onInsert={(s) => { if (!readOnly) onChange(appendCond(value, s)) }} />
-      {!((value ?? '').trim()) && <p style={{ ...hintP, color: 'var(--fl-put)', marginTop: 6 }}>{emptyWarn}</p>}
-      {children}
+      {manual ? <>
+        <label style={label}>{lbl}</label>
+        <TokenInput readOnly={readOnly} ariaLabel={ariaLabel} value={value ?? ''} onChange={edit} sources={sources} placeholder={placeholder} />
+        {!!value?.trim() && <CondSnippets readOnly={readOnly} onInsert={s => edit(appendCond(value, s))} />}
+        {!readOnly && !links.length && !value?.trim() && <p className="fl-condition-help">앞 단계에 입력 항목이나 출력 키를 추가하면 여기에서 선택할 수 있습니다.</p>}
+      </> : <ConditionBuilder key={value} links={links} current={current} onApply={onChange} />}
+      {canBuild && <div className="fl-condition-mode">
+        <span role="status">{current && !manual && `적용됨 · ${current.summary}`}</span>
+        <button type="button" onClick={() => setDirect(!direct)}>{manual ? '앞 단계 값으로 만들기' : '조건식 직접 입력'}</button>
+      </div>}
+      {value?.trim() ? children : <p style={{ ...hintP, marginTop: 6 }}>{emptyWarn}</p>}
     </>
   )
 }
@@ -1888,12 +2024,14 @@ function CondSnippets({ onInsert, readOnly = false }: { onInsert: (s: string) =>
   )
 }
 
+type OutputDestination = { id:string; name:string; page?:boolean }
+
 function OutputsEditor({ outputs, onChange: applyChange, nodeId, usageOf, onGoto, readOnly = false }: {
   outputs: NodeOutput[]
   onChange: (o: NodeOutput[]) => void
   nodeId?: string
-  usageOf?: (key: string) => Array<{ id: string; name: string }> // 하류 사용처(키/하위 경로 참조 노드)
-  onGoto?: (nodeId: string) => void
+  usageOf?: (key: string) => OutputDestination[] // 하류 사용처(키/하위 경로 참조 노드)
+  onGoto?: (dest:OutputDestination) => void
   readOnly?: boolean
 }) {
   const onChange = (next: NodeOutput[]) => { if (!readOnly) applyChange(next) }
@@ -1945,10 +2083,10 @@ function OutputsEditor({ outputs, onChange: applyChange, nodeId, usageOf, onGoto
               <span style={{ position: 'relative', flexShrink: 0, display: 'inline-flex' }}>
                 <button
                   disabled={!used}
-                  onClick={used ? () => (u.length === 1 ? onGoto?.(u[0].id) : setUsageMenuKey(usageMenuKey === rowKey ? null : rowKey)) : undefined}
+                  onClick={used ? () => (u.length === 1 ? onGoto?.(u[0]) : setUsageMenuKey(usageMenuKey === rowKey ? null : rowKey)) : undefined}
                   title={used
-                    ? (u.length === 1 ? `사용처: ${u[0].name} — 클릭하면 이동` : `사용처 ${u.length}곳 — 클릭해서 이동할 노드 선택`)
-                    : '아직 이 키를 참조하는 하위 노드가 없습니다'}
+                    ? (u.length === 1 ? `사용처: ${u[0].name} — 클릭하면 이동` : `사용처 ${u.length}곳 · 이동할 곳 선택`)
+                    : '이 값을 사용하는 다음 단계나 페이지 결과가 없습니다'}
                   style={{
                     width: 44, padding: '3px 0', textAlign: 'center', borderRadius: 999,
                     fontSize: 11, fontWeight: 700, whiteSpace: 'nowrap',
@@ -1961,11 +2099,11 @@ function OutputsEditor({ outputs, onChange: applyChange, nodeId, usageOf, onGoto
                   <>
                     <div style={{ position: 'fixed', inset: 0, zIndex: 90 }} onClick={() => setUsageMenuKey(null)} />
                     <div style={{ position: 'absolute', top: '110%', right: 0, zIndex: 91, minWidth: 180, background: 'var(--fl-surface)', border: '1px solid var(--fl-border)', borderRadius: 'var(--fl-radius-sm)', boxShadow: 'var(--fl-shadow-lg)', padding: 5, display: 'flex', flexDirection: 'column', gap: 1 }}>
-                      <div style={{ padding: '4px 9px', fontSize: 11, fontWeight: 700, color: 'var(--fl-text-muted)' }}>이 키의 사용처 — 이동할 노드</div>
+                      <div style={{ padding: '4px 9px', fontSize: 11, fontWeight: 700, color: 'var(--fl-text-muted)' }}>이 값이 쓰이는 곳</div>
                       {u.map((x) => (
-                        <button key={x.id} onClick={() => { setUsageMenuKey(null); onGoto?.(x.id) }}
+                        <button key={x.id} onClick={() => { setUsageMenuKey(null); onGoto?.(x) }}
                           style={{ display: 'block', width: '100%', textAlign: 'left', padding: '6px 9px', border: 'none', borderRadius: 6, background: 'transparent', color: 'var(--fl-text)', cursor: 'pointer', fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {x.name} <span style={{ color: 'var(--fl-text-muted)', fontFamily: 'var(--fl-font-mono)', fontSize: 11 }}>#{x.id}</span>
+                          {x.name}
                         </button>
                       ))}
                     </div>

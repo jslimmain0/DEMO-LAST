@@ -18,8 +18,9 @@ class Element {
   contains(node) { return this === node || this.childNodes.some(child => child === node || child.contains?.(node)) }
   setAttribute() {}
   addEventListener(name, handler) { this.events[name] = handler }
+  removeEventListener(name) { delete this.events[name] }
   remove() { if (this.parent) this.parent.childNodes.splice(this.parent.childNodes.indexOf(this), 1) }
-  focus() {}
+  focus() { document.activeElement = this }
 }
 let selection = null
 const document = { createElement: tag => new Element(tag), createTextNode: value => new TextNode(value) }
@@ -33,6 +34,7 @@ const react = {
 const jsx = (type, props) => ({ type, props })
 const modules = {
   react, 'react/jsx-runtime': { jsx, jsxs: jsx }, '../components/icons': { DataInsertIcon: 'icon' },
+  './FieldLinks': { FieldLinks: 'field-links' },
   '../canvas/graphAdapter': { asGraphNode: value => value }, '../canvas/nodeMeta': { catColor: () => '#333', typeIcon: () => 'node' },
   '../store/editorStore': { useEditorStore: { getState: () => ({ nodes: [] }) } }, './BindingPicker': { BindingPicker: 'picker' },
   '../binding/BindingChip': { BindingChip: 'chip' }, '../components/Modal': { Modal: 'modal' }, '../lib/ids': { newId: () => 'new-row' }, '../design/ui': { ui: {} }, './field-layout.css': {},
@@ -65,6 +67,8 @@ function renderer(component) {
   }, unmount() { state.slots.forEach(slot => slot?.cleanup?.()) } }
 }
 function flushFrames() { for (const [id, callback] of [...frames]) { frames.delete(id); callback() } }
+modules['../lib/textHistory'] = load('lib/textHistory.ts')
+modules['./tokenSelection'] = load('binding/tokenSelection.ts')
 modules['../lib/tokenGrammar'] = load('lib/tokenGrammar.ts')
 const { TokenInput } = modules['../binding/TokenInput'] = load('binding/TokenInput.tsx')
 modules['../lib/bulkPaste'] = load('lib/bulkPaste.ts')
@@ -123,6 +127,18 @@ assert.equal(walk(view.tree, node => node.type === 'span' && node.props.children
 assert.ok(frames.size)
 editor.unmount(); assert.equal(frames.size, 0, 'unmount cancels deferred DOM measurement')
 
+selection = null
+for (const trimPaste of [true, false]) {
+  const url = 'https://orders.test/{{ 주문번호@entry }}?v=한+글&v=A%26B'
+  let pasted
+  const field = renderer(() => TokenInput({ value: '', trimPaste, onChange: next => { pasted = next }, sources: [] }))
+  const { input, root } = field.render()
+  input.props.onPaste({ preventDefault() {}, clipboardData: { getData: () => '  ' + url + '\r\n' } })
+  assert.equal(pasted, trimPaste ? url : '  ' + url + ' ', 'only URL inputs discard surrounding paste whitespace')
+  assert.equal(root.childNodes.find(node => node.dataset?.token)?.dataset.token, '{{ 주문번호@entry }}')
+  field.unmount()
+}
+
 const rowChanges = [], rows = [{ id: 'row', key: '한글키', value: '값' }]
 const fields = renderer(() => KeyValueEditor({ rows, sources: [], onChange: next => rowChanges.push(next) }))
 const key = walk(fields.render().tree, node => node.props?.['data-field-key'] === 'row')[0]
@@ -153,3 +169,105 @@ assert.equal(readView.root.childNodes.map(node => node.nodeValue ?? node.dataset
 assert.equal(readonlyChanges, 0)
 readonly.unmount()
 console.log('PASS: readonly token fields preserve selection/copy while blocking input, paste, cut, token removal and insertion')
+
+// Browser-style selection, including backward selections spanning chip nodes.
+selection = {
+  rangeCount: 1,
+  setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset) {
+    Object.assign(this, { anchorNode, anchorOffset, focusNode, focusOffset })
+  },
+  collapse(node, offset) { this.setBaseAndExtent(node, offset, node, offset) },
+  getRangeAt() { return { startContainer: this.anchorNode, cloneRange() { return this } } },
+}
+let localValue = '앞{{ 주문번호@body }}뒤', localChanges = 0
+const local = renderer(() => TokenInput({ value: localValue, onChange: next => {
+  assert.equal(modules['../lib/textHistory'].isTextEdit(), true, 'local edits must not create graph history')
+  localValue = next; localChanges++
+}, sources: [] }))
+let localView = local.render()
+const localRoot = localView.root
+function shortcut(code = 'KeyZ', shiftKey = false) {
+  let prevented = false
+  localView.input.props.onKeyDown({
+    nativeEvent: { ctrlKey: true, code, key: code === 'KeyZ' ? 'ㅋ' : 'ㅛ', shiftKey },
+    preventDefault() { prevented = true },
+  })
+  assert.equal(prevented, true, 'even an empty local stack must swallow undo/redo')
+  localView = local.render()
+}
+function historyInput(inputType) {
+  let prevented = false
+  localRoot.events.beforeinput({ inputType, preventDefault() { prevented = true } })
+  assert.equal(prevented, true)
+  localView = local.render()
+}
+shortcut(); historyInput('historyRedo')
+assert.equal(localChanges, 0)
+selection.setBaseAndExtent(localRoot.lastChild, 1, localRoot.firstChild, 1)
+localRoot.events.beforeinput({ inputType: 'insertText' })
+localRoot.textContent = '앞X'
+selection.collapse(localRoot.firstChild, 2)
+localView.input.props.onInput({ nativeEvent: { inputType: 'insertText' } })
+localView = local.render()
+shortcut()
+assert.equal(localValue, '앞{{ 주문번호@body }}뒤')
+assert.equal(selection.anchorNode, localRoot.lastChild)
+assert.equal(selection.focusNode, localRoot.firstChild)
+assert.equal(selection.anchorOffset, 1)
+assert.equal(selection.focusOffset, 1)
+shortcut('KeyZ', true)
+assert.equal(localValue, '앞X')
+assert.equal(selection.focusOffset, 2)
+historyInput('historyUndo')
+const restoredChip = localRoot.childNodes[1]
+restoredChip.lastChild.events.click({ preventDefault() {}, stopPropagation() {} })
+assert.equal(document.activeElement, localRoot, 'chip removal focuses the owning input')
+assert.equal(localValue, '앞뒤')
+shortcut()
+assert.equal(localRoot.childNodes[1].dataset.token, '{{ 주문번호@body }}')
+shortcut('KeyY')
+assert.equal(localValue, '앞뒤')
+localView.input.props.onCompositionStart()
+localRoot.textContent = '한글'
+localView.input.props.onInput()
+localView.input.props.onCompositionEnd()
+assert.equal(localValue, '한글')
+shortcut()
+assert.equal(localValue, '앞뒤')
+historyInput('historyRedo')
+assert.equal(localValue, '한글')
+localValue = '다른 노드'
+localView = local.render()
+shortcut(); historyInput('historyUndo')
+assert.equal(localValue, '다른 노드', 'external updates invalidate previous local history')
+walk(localView.tree, node => node.props?.['aria-label'] === '데이터 삽입')[0].props.onClick()
+const picker = walk(local.render().tree, node => node.type === 'picker')[0]
+picker.props.onPick({ key: 'id', sourceId: 'body' })
+picker.props.onClose()
+localView = local.render()
+assert.equal(localValue, '다른 노드{{ id@body }}')
+shortcut()
+assert.equal(localValue, '다른 노드')
+shortcut('KeyY')
+assert.equal(localValue, '다른 노드{{ id@body }}')
+assert.equal(selection.anchorNode, localRoot.lastChild)
+assert.equal(selection.anchorOffset, 1, 'caret lands after the trailing zero-width pad')
+selection = null
+localView.input.props.onPaste({ preventDefault() {}, clipboardData: { getData: () => ' {{ item@body }}' } })
+assert.equal(localValue, '다른 노드{{ id@body }} {{ item@body }}')
+shortcut()
+assert.equal(localValue, '다른 노드{{ id@body }}')
+selection = { rangeCount: 1, isCollapsed: false, getRangeAt: () => ({
+  commonAncestorContainer: localRoot,
+  cloneContents() { const holder = new Element('div'); holder.append(...localRoot.childNodes); return holder },
+  deleteContents() { localRoot.textContent = '' },
+}) }
+localView.input.props.onCut({ preventDefault() {}, clipboardData: { setData() {} } })
+assert.equal(localValue, '')
+selection = null
+shortcut()
+assert.equal(localValue, '다른 노드{{ id@body }}')
+assert.equal(localRoot.childNodes[1].dataset.token, '{{ id@body }}')
+local.unmount()
+assert.equal(localRoot.events.beforeinput, undefined)
+console.log('PASS: token undo and redo isolate typing, IME, picker, chip removal and restore backward selections')

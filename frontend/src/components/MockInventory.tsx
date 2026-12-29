@@ -1,4 +1,4 @@
-import { MockFolderPicker } from '../work/Delivery'
+import { MockFolderPicker } from '../work/MockFolders'
 import { AppIcon, type AppIconName } from './AppIcon'
 import { useWorkspace } from '../app/WorkspaceContext'
 import type { CSSProperties } from 'react'

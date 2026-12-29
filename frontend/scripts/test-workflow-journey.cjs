@@ -19,20 +19,21 @@ const declaration = name => find(editor, n => ts.isVariableDeclaration(n) && n.n
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no }); return { promise, resolve, reject } }
 const settle = () => new Promise(resolve => setImmediate(resolve))
 function journeyFixture(overrides = {}) {
-  const store = { flowId: 'flow', dirty: true, nodes: [], setWaitingNode() {} }
+  const store = { flowId: 'flow', savedVersion: 1, dirty: true, nodes: [], setWaitingNode() {} }
   let graph = { name: 'A', nodes: [], edges: [] }, execution, running, runError, resultGraph
-  const writes = [], starts = [], errors = [], pendingSaveRef = { current: null }, savedVersionRef = { current: { flowId: 'flow', version: 1 } }, stopRef = { current: null }
+  const writes = [], starts = [], errors = [], pendingSaveRef = { current: null }, stopRef = { current: null }
   let nodeTest = { key: 'before full run' }
   const runContext = { current: { environment: {}, remoteKey: 'test:alice' } }
   const context = {
-    runContext, showingPage: false,
+    resumedRef: {current:null}, qc: {}, claimBrowserStart: () => false,
+    runContext, showingPage: false, usesApp: () => false,
     setNodeTest: value => { nodeTest = value },
     setResultGraph: value => { resultGraph = value },
     structuredClone, AbortController, flowId: 'flow', canEdit: true, isCurrentEditor: () => store.flowId === 'flow',
     scope: { current: { origin: 'local' }, resourceIdentity: { serverUrl: 'https://company.test', login: 'alice' } },
-    getGraph: () => graph, useEditorStore: { getState: () => store }, pendingSaveRef, savedVersionRef, stopRef,
+    getGraph: () => graph, useEditorStore: { getState: () => store }, pendingSaveRef, stopRef,
     flowsApi: { saveVersion: (_id, { graph: snapshot }) => { const wait = deferred(); writes.push({ graph: snapshot, ...wait }); return wait.promise } },
-    markSaved: () => { store.dirty = false }, presence: { sendSaved() {} }, setSaveConflict() {}, isAxiosError: () => false,
+    markSaved: version => { store.dirty = false; store.savedVersion = version }, presence: { sendSaved() {} }, setSaveConflict() {}, isAxiosError: () => false,
     toast: message => errors.push(message), useMutation: options => options,
     setShowLog() {}, setRunning: value => { running = value }, setExecution: value => { execution = value }, setRunError: value => { runError = value }, setWaitStatus() {},
     prepareForRun: async () => {}, activeEnvVars: () => ({}), activeInputVars: () => ({}), activeEnvName: () => '', activeEnvSource: () => 'local', FRONTEND_MOCK: true,
@@ -45,12 +46,44 @@ function journeyFixture(overrides = {}) {
   context.save = { mutateAsync: async () => { try { const saved = await save.mutationFn(); save.onSuccess(saved); return saved } catch (error) { save.onError(error); throw error } } }
   const run = expression(declaration('executeRun').initializer, context)
   return {
-    run, runContext, save: context.save, writes, starts, errors, store, pendingSaveRef, stopRef, savedVersionRef,
+    run, runContext, save: context.save, writes, starts, errors, store, pendingSaveRef, stopRef,
     edit(name) { graph = { ...graph, name }; store.dirty = true },
     get resultGraph() { return resultGraph },
     get nodeTest() { return nodeTest }, get execution() { return execution }, get running() { return running }, get runError() { return runError },
   }
 }
+async function browserSteps() {
+  for (const type of ['pendingForm','pendingClient']) {
+    const busy = { flowId:'flow', id:'run', status:'WAITING', nodes:[], [type]: {nodeId:'auth'} }
+    const done = { flowId:'flow', id:'run', status:'SUCCEEDED', nodes:[] }
+    for (const source of ['new', 'card', 'restored', 'wrong-result']) {
+      const effects = [], answers = [], navigation = []
+      let gets = 0
+      const test = journeyFixture({
+        claimBrowserStart: () => source === 'card',
+        openFormPopup: form => { effects.push(form.nodeId); return null },
+        callClientRequest: async request => { effects.push(request.nodeId); return {nodeId:request.nodeId} },
+        navigate: to => navigation.push(to), at: path => path,
+        runsApi: {
+          run: async () => busy,
+          get: async () => ++gets < 3 ? busy : done,
+          resume: async (id, body) => {
+            answers.push(body.nodeId)
+            return source === 'wrong-result' ? {...done, id:'different'} : busy
+          },
+        },
+      })
+      test.store.dirty = false
+      await test.run(source === 'restored' || source === 'card' ? 'run' : undefined)
+      assert.deepEqual(effects, source === 'restored' ? [] : ['auth'])
+      assert.deepEqual(answers, effects)
+      assert.deepEqual(navigation, source === 'restored' ? ['/result/run'] : [])
+      if (source === 'wrong-result') assert.equal(test.runError.phase, 'tracking')
+      else assert.equal(test.runError, null)
+    }
+  }
+}
+
 async function inlineSteps() {
   const first = { request: { nodeId: 'order' }, values: { code: '01' } }
   const waiting = { flowId: 'flow', id: 'run', status: 'WAITING', nodes: [], pendingInput: first.request }
@@ -125,6 +158,7 @@ async function saveAndRun() {
   await page.run(undefined, undefined, {}, input)
   assert.deepEqual(page.starts[0].body.input, input, 'running from the page uses exactly the submitted typed form')
   assert.equal(page.writes.length, 0, 'switching to a saved page and running should not create a version')
+  assert.equal(page.starts[0].body.versionNo, 1, 'a clean page run pins the loaded version even when another tab saved a new version')
   page.edit('edited later')
   assert.equal(page.resultGraph.name, 'A', 'use the graph at launch for the result strip')
 
@@ -186,10 +220,26 @@ async function failureAndRetry() {
   assert.match(g.runError.message, /다시 확인/)
   const h = journeyFixture()
   h.store.dirty = false // a single-node test saved a newer version outside this Editor mutation
-  h.savedVersionRef.current = { flowId: 'flow', version: 1 }
+  h.store.savedVersion = 7
   await h.run()
   assert.equal(h.starts.length, 1)
-  assert.equal(h.starts[0].body.versionNo, undefined, 'a clean full run uses the latest API version after another UI saved the graph')
+  assert.equal(h.starts[0].body.versionNo, 7, 'a clean run uses the version saved by the single-node test')
+  const joined = journeyFixture()
+  const saving = joined.save.mutateAsync(), starting = joined.run()
+  await settle()
+  joined.writes[0].resolve({ versionNo: 8 })
+  await Promise.all([saving, starting])
+  assert.equal(joined.writes.length, 1)
+  assert.equal(joined.starts[0].body.versionNo, 8, 'joining a pending save keeps its version')
+  const preparing = deferred()
+  const edited = journeyFixture({ prepareForRun: () => preparing.promise })
+  const inFlight = edited.run()
+  edited.edit('changed during environment preparation')
+  preparing.resolve()
+  await inFlight
+  assert.equal(edited.writes.length, 0)
+  assert.equal(edited.starts.length, 0)
+  assert.match(edited.runError.message, /다시 확인/)
 }
 
 const jsx = (type, props) => ({ type, props })
@@ -353,4 +403,42 @@ function environmentFreeze() {
   const switcher = find(editor, node => ts.isJsxSelfClosingElement(node) && node.tagName.getText(editor) === 'EnvSwitcher')
   assert.ok(switcher.attributes.properties.some(node => node.name?.getText(editor) === 'disabled' && node.initializer.expression.getText(editor) === 'running || planOpen'), 'Editor freezes environment selection throughout preparation and execution')
 }
-Promise.resolve().then(inlineSteps).then(saveAndRun).then(failureAndRetry).then(resultsAndRecovery).then(historyOutputs).then(environmentFreeze).then(() => console.log('PASS: workflow save/run sequencing, deferred-edit protection, failure recovery, result-panel/history output and environment freeze')).catch(error => { console.error(error); process.exitCode = 1 })
+function runFromResultPreview() {
+  Object.assign(modules, {
+    '../store/editorStore': { useEditorStore: select => select({ flowName: '결제' }) },
+    './inputSteps': { completedInputs: () => [], pageFailure: () => null },
+    './model': { keysFor: () => [], statusNames: { SUCCEEDED: '실행 완료' } },
+    './messageFields': { previewMessage: () => '' }, './previewValues': { previewValues: () => ({}) },
+    './appScheme': { usesApp: () => false }, './AppSchemeSettings': {}, './AppHandoff': {}, './InputStage': {},
+    '../components/NodeInputForm': {}, '../panels/PropertyPanel': {}, '../lib/choiceFields': {},
+    './PageFields': {}, './TaskFields': {}, './TaskResults': {}, './taskValues': {},
+  })
+  const { InputPages } = load('work/InputPages.tsx')
+  const amount = { node: { id: 'amount', name: '결제 금액' }, request: { fields: [{ key: 'amount' }] } }
+  const actions = []
+  const props = {
+    screen: { fields: [], title: '결제' }, pages: { steps: [amount], direct: amount }, nodes: [],
+    designer: { open: true, selection: { id: 'results' }, select: (_, selection) => actions.push(selection.id) },
+    onFirstInput: id => actions.push(id), onRun: () => actions.push('run'), onReset: () => actions.push('reset'),
+  }
+  const render = renderer(() => InputPages(props))
+  const result = () => walk(render(), n => n.props?.['aria-label'] === '페이지 실행 결과')[0]
+  button(result(), '입력 후 실행').props.onClick()
+  assert.deepEqual(actions, ['node:amount'], 'first input opens without starting an execution')
+  props.screen.fields = [{ key: 'orderId' }]
+  button(result(), '입력 후 실행').props.onClick()
+  assert.deepEqual(actions, ['node:amount', 'start'], 'a start form precedes input nodes')
+  props.screen.fields = []
+  props.pages.direct = undefined
+  props.savingFirst = true
+  button(result(), '저장 후 실행').props.onClick()
+  assert.deepEqual(actions, ['node:amount', 'start', 'run'], 'a later input must not delay startup')
+  props.disabled = true
+  assert.equal(button(result(), '저장 후 실행').props.disabled, true)
+  props.disabled = false
+  props.execution = { id: 'paid', status: 'SUCCEEDED' }
+  assert.equal(button(result(), '저장 후 실행'), undefined)
+  button(result(), '처음으로').props.onClick()
+  assert.deepEqual(actions.slice(-2), ['node:amount', 'reset'], 'reset never resubmits the request')
+}
+Promise.resolve().then(browserSteps).then(inlineSteps).then(saveAndRun).then(failureAndRetry).then(resultsAndRecovery).then(historyOutputs).then(environmentFreeze).then(runFromResultPreview).then(() => console.log('PASS: workflow save/run sequencing, deferred-edit protection, failure recovery, result-panel/history output, environment freeze and result preview')).catch(error => { console.error(error); process.exitCode = 1 })

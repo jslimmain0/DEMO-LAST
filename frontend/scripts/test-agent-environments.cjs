@@ -39,13 +39,14 @@ const pc = { origin: 'local', id: 'pc' }
 function settingsJsx(type, props) {
   if (typeof type === 'function') return type(props)
   settings.push({ type, props })
+  return settings.at(-1)
 }
 const nodes = load('../src/components/AgentSettings.tsx', {
   'react/jsx-runtime': { jsx: settingsJsx, jsxs: settingsJsx },
   '../lib/executionAgentSelection': rules,
   '../lib/agentEnvironments': resolver,
   '../lib/environments': { useEnvStore: () => ({ active: 'QA' }), useEnvironmentSource: () => ({ origin: 'server' }) },
-  '../app/WorkspaceContext': {useWorkspace: () => ({current: pc, workspaces: [pc, owner]})},
+  '../app/WorkspaceContext': {useWorkspace: () => ({current: pc, workspaces: [pc, owner], connected: false})},
   '../auth/AuthContext': {useAuth: () => ({desktop: {}})},
 })
 assert.equal(nodes.usesOwnerResources({ type: 'form', executionAgent: 'local' }), true)
@@ -93,6 +94,45 @@ for (const type of ['http', 'tcp']) {
   assert.equal(render().strong.children, '서버 · QA')
 }
 console.log('PASS: node override reset identifies the inherited workflow or destination, including same-name and explicit common choices')
+// Only technical guidance may be hidden with the disclosure closed.
+function visibleSettings(item) {
+  if (Array.isArray(item)) return item.map(visibleSettings).join(' ')
+  if (typeof item === 'string') return item
+  if (!item || (item.type === 'details' && !item.props.open)) return ''
+  return visibleSettings(item.props.children)
+}
+function summary(node, bindings = { ready: true, bindings: {} }, disabled = false) {
+  settings.length = 0
+  const tree = nodes.AgentSettings({ node, bindings, disabled, update: patch => Object.assign(node, patch) })
+  return { text: visibleSettings(tree), select: settings.find(s => s.type === 'select')?.props }
+}
+for (const type of ['input', 'form']) {
+  const fixed = summary({ type, executionAgent: 'server' })
+  assert.equal(fixed.select, undefined)
+  assert.match(fixed.text, /실행 위치\s+내 PC 화면/)
+  assert.doesNotMatch(fixed.text, /폼을 엽니다/)
+}
+assert.match(summary({ type: 'wait', executionAgent: 'server' }).text, /콜백을 받는 위치\s+내 PC 수신/)
+const localHttp = summary({ type: 'http' })
+assert.match(localHttp.text, /실행 위치.*워크플로 환경.*서버 · QA/)
+assert.doesNotMatch(localHttp.text, /localhost/)
+assert.equal(localHttp.select.disabled, false)
+assert.equal(summary({ type: 'http' }, undefined, true).select.disabled, true)
+assert.match(summary({ type: 'http', agentEnvironment: '' }).text, /노드 지정 환경.*공통 환경만.*워크플로 환경 사용/)
+assert.match(summary({ type: 'tcp' }, { ready: true, bindings: { local: 'dev' } }).text, /연결 환경.*내 PC · dev/)
+assert.match(summary({ type: 'tcp' }, { ready: false, bindings: {}, error: new Error() }).text, /환경 연결 확인 필요/)
+const locked = summary({ type: 'tcp', executionAgent: 'server', agentMock: 'test', agentOutputs: [] })
+assert.equal(locked.select.disabled, true)
+assert.match(locked.text, /주소 직접 입력.*서버에 로그인.*위치 간 출력 전달 안 함/)
+const legacy = { type: 'http', reqMode: 'client', agentWorkspaceId: 'team', agentEnvironment: 'old', agentMock: 'legacy' }
+const browserView = summary(legacy)
+assert.match(browserView.text, /기존 브라우저 직접 요청.*환경 old.*적용되지 않습니다/)
+assert.equal(browserView.select.disabled, false)
+browserView.select.onChange({ target: { value: 'server' } })
+assert.equal(legacy.reqMode, 'server')
+assert.equal(legacy.agentEnvironment, undefined)
+assert.equal(legacy.agentMock, undefined)
+console.log('PASS: location, inherited environment, fixed screens and warnings remain visible with guidance closed')
 const inspectionQueries = [], inspectionRequests = [], destinationRequests = [], destinationQueries = []
 const planNodes = [
   { id: 'form', type: 'form', executionAgent: 'local', agentEnvironment: 'wrong-private' },

@@ -27,6 +27,10 @@ class GraphValidator(
             if (n.id == null || n.id.isBlank()) {
                 throw BadRequestException("id 없는 노드가 있습니다.")
             }
+            if (n.appScheme != null) {
+                try { n.appScheme.validateFor(n) }
+                catch (e: IllegalArgumentException) { throw BadRequestException(e.message ?: "앱 스킴 설정을 확인하세요.") }
+            }
             if (!ids.add(n.id)) {
                 throw BadRequestException("중복된 노드 id: " + n.id)
             }

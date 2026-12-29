@@ -117,6 +117,14 @@ export function createMockApi({ origin = 'server', scenario = {}, central } = {}
       if (id && method === 'DELETE') { if (index < 0) fail(404, '항목이 없습니다.'); list.splice(index, 1); return {} }
       if (resource === 'environments' && action === 'rename' && method === 'POST') { if (index < 0) fail(404, '환경이 없습니다.'); if (scoped(list).some(e => e.name === body.to)) fail(409, '환경 이름이 중복됩니다.'); list[index].name = body.to; return list[index] }
     }
+    if (resource === 'folders' && id === 'mock-servers' && method === 'PUT') {
+      const ids = action ? [action] : body.ids
+      const source = scoped(mocks)
+      if (!Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length || ids.some(id => !source.some(m => m.id === id)) ||
+          (body.folderId && !scoped(folders).some(f => f.id === body.folderId))) fail(400, '같은 공간의 Mock과 폴더를 선택하세요.')
+      for (const m of source) if (ids.includes(m.id)) m.folderId = body.folderId ?? null
+      return {}
+    }
     const collections = { flows, folders, 'mock-servers': mocks, protocols, plugins }
     const list = collections[resource]
     const itemId = resource === 'plugins' ? action : id
@@ -124,13 +132,16 @@ export function createMockApi({ origin = 'server', scenario = {}, central } = {}
     const subAction = resource === 'plugins' ? no : action
     if (list) {
       if (['preview', 'try'].includes(itemId)) return unsupported()
-      if (!itemId && method === 'GET') return scoped(list).map(item => resource === 'flows' ? { ...item, nodeCount: item.graph.nodes.length, nodeTypes: item.graph.nodes.map(n => n.type), nodeCats: item.graph.nodes.map(n => n.cat ?? n.type) } : resource === 'folders' ? { ...item, flowCount: flows.filter(f => f.folderId === item.id).length } : resource === 'mock-servers' ? mockSummary(item) : resource === 'protocols' ? { ...item, encoding: item.spec.encoding, messageCount: item.spec.messages.length } : item)
+      if (!itemId && method === 'GET') return scoped(list).map(item => resource === 'flows' ? { ...item, nodeCount: item.graph.nodes.length, nodeTypes: item.graph.nodes.map(n => n.type), nodeCats: item.graph.nodes.map(n => n.cat ?? n.type) } : resource === 'folders' ? { ...item, flowCount: flows.filter(f => f.folderId === item.id).length, mockCount: mocks.filter(m => m.workspaceId === item.workspaceId && m.folderId === item.id).length } : resource === 'mock-servers' ? mockSummary(item) : resource === 'protocols' ? { ...item, encoding: item.spec.encoding, messageCount: item.spec.messages.length } : item)
       if ((!itemId || resource === 'flows' && id === 'import') && method === 'POST') {
         if (resource === 'flows' && id === 'import' && (!Array.isArray(body.nodes) || !Array.isArray(body.edges))) fail(400, 'nodes와 edges 배열이 필요합니다.')
         const item = { id: randomUUID(), name: body.name ?? '새 워크플로', workspaceId: body.workspaceId ?? workspaceId, createdAt: now(), updatedAt: now(), currentVersion: 1, myRole: 'OWNER' }
-        if (resource === 'flows') Object.assign(item, { description: body.description ?? '', folderId: body.folderId ?? null, graph: id === 'import' ? body : { nodes: [{ id: randomUUID(), type: 'start', name: '시작', x: 100, y: 160 }, { id: randomUUID(), type: 'end', name: '완료', x: 500, y: 160 }], edges: [] } })
+        if (resource === 'flows') Object.assign(item, { description: body.description ?? '', folderId: body.folderId ?? null, graph: id === 'import' ? body : { name: item.name, nodes: [], edges: [] } })
         if (resource === 'folders') item.parentId = body.parentId ?? null
-        if (resource === 'mock-servers') { if (scoped(mocks).some(m => m.slug === body.slug)) fail(409, 'slug가 중복됩니다.'); Object.assign(item, { slug: body.slug, kind: body.type ?? 'HTTP', enabled: false, spec: { routes: [] } }) }
+        if (resource === 'mock-servers') {
+          if (body.folderId && !scoped(folders).some(f => f.id === body.folderId)) fail(400, '같은 공간의 폴더를 선택하세요.')
+          item.folderId = body.folderId ?? null
+          if (scoped(mocks).some(m => m.slug === body.slug)) fail(409, 'slug가 중복됩니다.'); Object.assign(item, { slug: body.slug, kind: body.type ?? 'HTTP', enabled: false, spec: { routes: [] } }) }
         if (resource === 'protocols') item.spec = body.spec
         if (resource === 'plugins') Object.assign(item, { pluginId: body.source?.match(/\bid\s*:\s*['"]([^'"]+)['"]/)?.[1] ?? `mock-${item.id}`, kind: body.source?.match(/\bkind\s*:\s*['"](fieldCodec|messageCodec)['"]/)?.[1] ?? 'transform', source: body.source, status: 'DRAFT', createdBy: 'mock-dev', live: false, dirty: false, usages: 0, meta: null, liveSource: null, sampleJson: null, submittedBy: null, submittedAt: null, reviewNote: null, reviewedBy: null, reviewedAt: null })
         list.push(item)
@@ -141,7 +152,10 @@ export function createMockApi({ origin = 'server', scenario = {}, central } = {}
       if (!item) fail(404, 'Mock 데이터를 찾을 수 없습니다.')
       if (!subAction && method === 'GET') return resource === 'mock-servers' ? mockSummary(item) : item
       if (!subAction && method === 'DELETE') {
-        if (resource === 'folders') { flows.filter(f => f.folderId === item.id).forEach(f => { f.folderId = null }); folders.filter(f => f.parentId === item.id).forEach(f => { f.parentId = item.parentId }) }
+        if (resource === 'folders') {
+          for (const m of [...scoped(mocks), ...scoped(flows)]) if (m.folderId === item.id) m.folderId = item.parentId
+          for (const f of scoped(folders)) if (f.parentId === item.id) f.parentId = item.parentId
+        }
         list.splice(list.indexOf(item), 1); versions.delete(item.id); return {}
       }
       if (resource === 'mock-servers' && subAction === 'state' && method === 'GET') return { state: {}, seq: 0, hits: {}, requestCount: 0 }

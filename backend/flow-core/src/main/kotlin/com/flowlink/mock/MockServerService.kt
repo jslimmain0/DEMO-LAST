@@ -24,6 +24,7 @@ import org.springframework.transaction.annotation.Transactional
 import java.time.Instant
 import java.util.Locale
 import java.util.Optional
+import com.flowlink.core.repository.UsageHead
 import java.util.UUID
 import java.util.regex.Pattern
 
@@ -44,6 +45,7 @@ class MockServerService(
     private val protocolRepo: com.flowlink.core.repository.ProtocolRepository,
     private val env: org.springframework.core.env.Environment,
     private val resourceWorkspace: com.flowlink.workspace.ResourceWorkspace,
+    private val folders: com.flowlink.core.repository.FolderRepository,
     private val connection: org.springframework.beans.factory.ObjectProvider<com.flowlink.common.host.LocalServerConnection>? = null,
     private val trials: MockTrialStore? = null,
 ) {
@@ -314,52 +316,66 @@ class MockServerService(
         if (mockIds.isEmpty()) return false
         val servers = repository.findAllById(mockIds)
         if (servers.size != mockIds.size) return true
-        val external = flowRepo.findByTenantIdAndArchivedFalseOrderByUpdatedAtDesc(tenant())
-            .filter { it.id !in moving }.associateBy { it.id }
-        val index = external.keys.chunked(500).flatMap { ids ->
-            flowVersionRepo.findCurrentByFlowIds(ids).map { version ->
-                external.getValue(version.flowId) to version.graphJson
-            }
+        val affected = servers.flatMap(::usageKeys).toSet()
+        val heads = flowRepo.usageHeads(tenant()).filter { it.id !in moving }
+        return readLinks(heads).values.any { entry -> entry.keys.any(affected::contains) }
+    }
+
+    private data class Links(val head: UsageHead, val keys: Set<String>)
+
+    /** URL로 붙인 기존 연결과 실행기에서 해석할 slug를 같은 키로 정규화한다. */
+    private fun linksOf(flow: UsageHead, graph: String): Set<String> = buildSet {
+        for (match in MOCK_PATH.findAll(graph)) {
+            val parts = match.value.removePrefix("/mock/").split('/')
+            for (len in 1..parts.size) add("/mock/" + parts.take(len).joinToString("/"))
         }
-        if (servers.any { usedBy(it, index) { true }.isNotEmpty() }) return true
-        val slugs = servers.map { it.slug }.toSet()
+        if (!graph.contains("agentMock")) return@buildSet
         val origin = if (workspace.localRuntime) "local" else "server"
-        val source = servers.first().workspaceId?.toString() ?: "public"
-        for ((flow, graph) in index) {
-            if (!graph.contains("agentMock")) continue
-            for (node in json.readTree(graph).path("nodes")) {
-                if (node.path("agentMock").asText("") !in slugs) continue
-                if (node.path("executionAgent").asText(origin) != origin) continue
-                if (workspace.localRuntime || node.path("agentWorkspaceId").asText(flow.workspaceId?.toString() ?: "public") == source)
-                    return true
+        for (node in json.readTree(graph).path("nodes")) {
+            val slug = node.path("agentMock").asText("").trim()
+            if (slug.isEmpty() || node.path("executionAgent").asText(origin) != origin) continue
+            if (node.path("type").asText() == "http" && node.path("reqMode").asText() == "client") continue
+            val owner = flow.workspaceId?.toString() ?: "public"
+            val destination = if (workspace.localRuntime) owner else node.path("agentWorkspaceId").asText(owner)
+            add("/mock/ws/$destination/$slug")
+        }
+    }
+
+    private fun readLinks(heads: List<UsageHead>): Map<UUID, Links> = buildMap {
+        for (batch in heads.chunked(500)) {
+            val current = batch.associateBy { it.id }
+            for (version in flowVersionRepo.findCurrentByFlowIds(current.keys.toList())) {
+                val head = current.getValue(version.flowId)
+                put(head.id, Links(head.copy(versionNo = version.versionNo), linksOf(head, version.graphJson)))
             }
         }
-        return false
     }
 
-    /** 사용처 인덱스(플로우 → 현재 그래프 JSON) — 테넌트별 30초 캐시. */
-    private fun usageIndex(): List<Pair<com.flowlink.core.domain.Flow, String>> {
+    /** 버전이 바뀌면 즉시 갱신한다. 원문과 사용자별 읽기 권한은 공유 캐시에 보관하지 않는다. */
+    private fun usageIndex(): Map<String, List<UsageHead>> {
         val t = tenant()
-        val now = System.currentTimeMillis()
-        val cached = usageCache[t]
-        if (cached != null && now - cached.first < USAGE_TTL_MS) return cached.second
-        val flows = flowRepo.findByTenantIdAndArchivedFalseOrderByUpdatedAtDesc(t)
-        val graphs = if (flows.isEmpty()) emptyMap() else flowVersionRepo.findCurrentByFlowIds(flows.map { it.id }).associateBy { it.flowId }
-        val built = flows.mapNotNull { f -> graphs[f.id]?.graphJson?.let { g -> f to g } }
-        usageCache[t] = now to built
-        return built
+        val heads = flowRepo.usageHeads(t)
+        val previous = usageCache[t].orEmpty()
+        val loaded = readLinks(heads.filter { previous[it.id]?.head != it })
+        val active = heads.mapNotNull { head -> loaded[head.id] ?: previous[head.id]?.takeIf { it.head == head } }
+        usageCache[t] = active.associateBy { it.head.id }
+        val index = HashMap<String, MutableList<UsageHead>>()
+        for ((head, keys) in active) for (key in keys) index.getOrPut(key) { mutableListOf() }.add(head)
+        return index
     }
 
-    /** slug 의 서빙 경로(`/mock/{slug}` 경계)를 현재 그래프에 가진, 읽을 수 있는 워크플로. */
-    private fun usedBy(mock: MockServer, index: List<Pair<com.flowlink.core.domain.Flow, String>>, canRead: (UUID?) -> Boolean): List<MockDtos.FlowRef> {
-        val prefixes = mutableListOf(Regex.escape(basePath(mock)))
+    private fun usageKeys(mock: MockServer) = buildList {
+        add(basePath(mock))
         if (mock.workspaceId == null || workspace.localRuntime) {
-            prefixes.add(Regex.escape("/mock/${mock.slug}"))
-            prefixes.add(Regex.escape("/mock/${mock.tenantId}/${mock.slug}"))
+            add("/mock/" + mock.slug)
+            add("/mock/" + mock.tenantId + "/" + mock.slug)
         }
-        val re = Regex("(?:" + prefixes.joinToString("|") + ")(?=[/\"?\\s]|$)")
-        return index.filter { (f, g) -> canRead(f.workspaceId) && re.containsMatchIn(g) }.map { (f, _) -> MockDtos.FlowRef(f.id, f.name) }
     }
+
+    private fun usedBy(mock: MockServer, index: Map<String, List<UsageHead>>, canRead: (UUID?) -> Boolean) =
+        usageKeys(mock).flatMap { index[it].orEmpty() }.distinctBy { it.id }
+            .filter { canRead(it.workspaceId) }
+            .map { MockDtos.FlowRef(it.id, it.name, it.workspaceId?.toString() ?: "public") }
 
     @Transactional
     fun create(req: CreateMockServerRequest): MockServerDetail {
@@ -379,6 +395,12 @@ class MockServerService(
         // (toDetail 이 이를 읽으므로 flush 전 접근하면 UninitializedPropertyAccessException). FlowService.createInternal 과 동일.
         val entity = MockServer.create(tenant(), req.name, slug, kind, spec)
         entity.workspaceId = wsId
+        // 생성과 폴더 지정을 한 트랜잭션에서 검증해 미분류에 일부만 남는 경우를 막는다.
+        req.folderId?.let { id ->
+            val folder = folders.findByIdAndTenantId(id, tenant()).orElse(null)
+            if (folder == null || folder.workspaceId != wsId) throw BadRequestException("같은 공간 안의 폴더를 선택하세요.")
+            entity.folderId = id
+        }
         val saved = repository.saveAndFlush(entity)
         snapshot(saved, "생성", pinned = false) // v1 = 초기 정의
         tcpRegistry.sync(saved) // TCP 면 pickFreePort 로 고른 빈 포트에 바인딩(충돌 없음)
@@ -641,7 +663,10 @@ class MockServerService(
         if (m.kind == MockServer.Kind.TCP && port == null) throw BadRequestException(tcpRegistry.bindFailure(m.id) ?: "TCP Mock 리스너가 열려 있지 않습니다: $slug")
         val httpPort = env.getProperty("local.server.port") ?: env.getProperty("server.port") ?: "18080"
         val context = env.getProperty("server.servlet.context-path").orEmpty().trimEnd('/')
-        return AgentMockTarget("http://127.0.0.1:$httpPort$context${basePath(m)}", if (port == null) null else "127.0.0.1", port)
+        // PC 앱의 관리 UI(127.0.0.1)와 Mock(localhost)은 분리된 출처다.
+        // Mock 전용 주소로 바로 보내야 최초 307이 앱 스킴 응답으로 오인되지 않는다.
+        val httpHost = if (workspace.localRuntime) "localhost" else "127.0.0.1"
+        return AgentMockTarget("http://$httpHost:$httpPort$context${basePath(m)}", if (port == null) null else "127.0.0.1", port)
     }
 
     private fun listener(m: MockServer): MockDtos.ListenerView {
@@ -652,7 +677,9 @@ class MockServerService(
         val failure = if (m.isEnabled && isTcp && !tcp?.protocolId.isNullOrBlank() && !bound) tcpRegistry.bindFailure(m.id) ?: "리스너가 열려 있지 않습니다" else null
         val bind = if (workspace.localRuntime) "127.0.0.1" else env.getProperty("server.address", "0.0.0.0")
         val publicBase = env.getProperty("flowlink.runtime.public-url").orEmpty().trimEnd('/').ifBlank { "http://127.0.0.1:${env.getProperty("local.server.port") ?: env.getProperty("server.port") ?: "18080"}${env.getProperty("server.servlet.context-path").orEmpty()}" }
-        val advertised = if (isTcp) "${if (workspace.localRuntime) "127.0.0.1" else env.getProperty("flowlink.mock.tcp.advertised-host").orEmpty().ifBlank { runCatching { java.net.URI(publicBase).host }.getOrNull() ?: "127.0.0.1" }}:$port" else publicBase + basePath(m)
+        val httpBase = if (workspace.localRuntime) "http://localhost:$port" +
+            env.getProperty("server.servlet.context-path").orEmpty().trimEnd('/') else publicBase
+        val advertised = if (isTcp) "${if (workspace.localRuntime) "127.0.0.1" else env.getProperty("flowlink.mock.tcp.advertised-host").orEmpty().ifBlank { runCatching { java.net.URI(publicBase).host }.getOrNull() ?: "127.0.0.1" }}:$port" else httpBase + basePath(m)
         return MockDtos.ListenerView(if (workspace.localRuntime) "local" else "server", if (isTcp) "$bind:$port" else "$bind:$port${basePath(m)}", advertised,
             if (bound) "LISTENING" else if (failure != null) "FAILED" else "OFF", failure)
     }
@@ -716,7 +743,7 @@ class MockServerService(
     private data class SpecDigest(val routeCount: Int, val methods: List<String>, val paths: List<String>, val tcpPort: Int?, val tcpEnabled: Boolean?, val hasCodec: Boolean, val environment: String?, val tcpRuleCount: Int = 0, val protocolId: String? = null, val upstream: String? = null, val routeLabels: List<String> = emptyList())
     private val digestCache = java.util.concurrent.ConcurrentHashMap<UUID, Pair<Instant, SpecDigest>>()
     /** 사용처 인덱스(플로우 현재 그래프) — 테넌트별 30초 캐시. */
-    private val usageCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<Pair<com.flowlink.core.domain.Flow, String>>>>()
+    private val usageCache = java.util.concurrent.ConcurrentHashMap<String, Map<UUID, Links>>()
 
     private fun digestOf(specJson: String?): SpecDigest {
         val spec = try { parseSpec(specJson) } catch (e: Exception) { return SpecDigest(0, emptyList(), emptyList(), null, null, false, null) }
@@ -952,7 +979,7 @@ class MockServerService(
         private val SLUG: Pattern = Pattern.compile("[a-z0-9-]{3,40}")
         /** mock 당 유지할 정의 스냅샷 수(📌 보존 제외). */
         const val VERSIONS_KEEP = 50
-        const val USAGE_TTL_MS = 30_000L
+        private val MOCK_PATH = Regex("""/mock/(?:[a-zA-Z0-9_-]+/){0,2}[a-zA-Z0-9_-]+(?=[/"?\s]|$)""")
     }
 
     private fun tenant(): String = TenantContext.getTenantId()

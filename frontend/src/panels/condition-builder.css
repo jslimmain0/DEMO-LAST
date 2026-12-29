@@ -1,0 +1,30 @@
+.fl-condition-builder, .fl-condition-help {
+  margin: 12px 0; font-size: 12px; line-height: 1.5; color: var(--fl-text-muted);
+}
+.fl-condition-builder, .fl-condition-builder label {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px;
+}
+.fl-condition-builder label { font-weight: 600; }
+.fl-condition-builder :is(button, select, input) {
+  min-width: 0; min-height: 34px; box-sizing: border-box; padding: 6px 9px;
+  font: 400 13px var(--fl-font-ui); color: var(--fl-text); background: var(--fl-surface);
+  border: 1px solid var(--fl-border); border-radius: var(--fl-radius-sm);
+}
+.fl-condition-actions, .fl-condition-compare { display: flex; flex-wrap: wrap; gap: 6px; }
+.fl-condition-compare input { flex: 1 1 88px; }
+.fl-condition-builder button { cursor: pointer; color: var(--fl-primary); font-weight: 600; }
+.fl-condition-builder button:hover:enabled { border-color: var(--fl-primary); }
+.fl-condition-compare button { color: var(--fl-action-primary-ink); background: var(--fl-action-primary-bg); border-color: transparent; }
+.fl-condition-builder button:disabled { cursor: default; opacity: .5; }
+.fl-condition-builder [role=alert] { color: var(--fl-fail); }
+.fl-condition-builder :is(button, select, input):focus-visible { outline: 2px solid var(--fl-focus); outline-offset: 2px; }
+.fl-condition-actions button[aria-pressed=true] { border-color: var(--fl-primary); background: color-mix(in srgb, var(--fl-primary) 9%, var(--fl-surface)); }
+.fl-condition-mode {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  font-size: 12px; color: var(--fl-text-muted); overflow-wrap: anywhere;
+}
+.fl-condition-mode button {
+  flex: none; border: 0; padding: 4px 0; background: transparent; color: var(--fl-primary);
+  cursor: pointer; font: inherit; font-weight: 600;
+}
+.fl-condition-mode button:hover { text-decoration: underline; }

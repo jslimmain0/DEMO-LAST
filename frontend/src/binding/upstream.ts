@@ -1,6 +1,8 @@
 // 선택 노드의 '상위(이전) 노드'들이 제공하는 바인딩 가능 항목(요청/응답 규격)을 계산.
 import type { Edge, Node } from '@xyflow/react'
 import { asGraphNode } from '../canvas/graphAdapter'
+import { getReachInfoCached, isUnreachableExecutable } from '../lib/reachable'
+import { requestOutputs, type RequestOutput } from './requestFields'
 
 export interface BindableItem {
   key: string
@@ -16,6 +18,7 @@ export interface BindableSource {
   cat?: string
   type: string
   items: BindableItem[]
+  requestOutputs?: RequestOutput[] // 이전 단계의 명시적인 출력만 HTTP 필드나 조건식에 바로 연결
 }
 
 /** targetId 의 모든 조상(상위) 노드를 역방향 BFS 로 수집해 바인딩 항목 목록을 만든다. (모듈 내부 전용) */
@@ -26,7 +29,7 @@ function upstreamSources(nodes: Node[], edges: Edge[], targetId: string): Bindab
     incoming.get(e.target)!.push(e.source)
   }
   const ancestors: string[] = []
-  const seen = new Set<string>()
+  const seen = new Set<string>([targetId])
   const queue = [...(incoming.get(targetId) ?? [])]
   while (queue.length) {
     const id = queue.shift() as string
@@ -37,6 +40,8 @@ function upstreamSources(nodes: Node[], edges: Edge[], targetId: string): Bindab
   }
 
   const byId = new Map(nodes.map((n) => [n.id, n]))
+  const target = byId.get(targetId)?.data.type
+  const reach = target === 'http' || target === 'if' || target === 'assert' ? getReachInfoCached(nodes, edges) : null
   const sources: BindableSource[] = []
   for (const id of ancestors) {
     const rf = byId.get(id)
@@ -67,7 +72,9 @@ function upstreamSources(nodes: Node[], edges: Edge[], targetId: string): Bindab
     if (n.waitFields) for (const wf of n.waitFields) if (wf.key) items.push({ key: wf.key, scope: null, group: 'response' })
     // TCP 출력 키는 응답 전문 선택 시 node.outputs 로 동기화된다(위에서 이미 노출)
     if (items.length > 0) {
-      sources.push({ id: n.id, name: n.name ?? id, cat: n.cat, type: n.type, items })
+      const source: BindableSource = { id: n.id, name: n.name ?? id, cat: n.cat, type: n.type, items }
+      if (reach && !isUnreachableExecutable(rf, reach)) source.requestOutputs = requestOutputs(n)
+      sources.push(source)
     }
   }
   return sources

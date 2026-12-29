@@ -1,4 +1,6 @@
-import { Handle, Position, useUpdateNodeInternals } from '@xyflow/react'
+import { stopPortSelection, useStepActions } from './stepActions'
+import { StepButtons, StepHandle } from './StepButtons'
+import { Position, useUpdateNodeInternals } from '@xyflow/react'
 import type { NodeProps } from '@xyflow/react'
 import { useEffect } from 'react'
 import { useEditorStore } from '../store/editorStore'
@@ -17,6 +19,7 @@ const DEFAULT_PORTS = [{ id: '1', label: '1' }, { id: '2', label: '2' }]
  */
 export function SwitchNode({ data, selected }: NodeProps) {
   const n = asGraphNode(data)
+  const steps = useStepActions()
   const vertical = useEditorStore(s => s.layoutDirection === 'TB')
   const update = useEditorStore((s) => s.updateNodeData)
   const runState = useEditorStore((s) => s.runView?.nodeStates[n.id])
@@ -41,6 +44,7 @@ export function SwitchNode({ data, selected }: NodeProps) {
 
   return (
     <div
+      onClick={stopPortSelection}
       className={running ? 'fl-node-running' : undefined}
       style={{
         width: NODE_W, // NodeCard 와 동일 고정 폭
@@ -53,29 +57,43 @@ export function SwitchNode({ data, selected }: NodeProps) {
         opacity: runState === 'skipped' ? 0.55 : 1,
       }}
     >
-      <Handle type="target" position={vertical ? Position.Top : Position.Left} className="fl-handle" style={{ borderColor: accent }} />
+      <StepHandle type="target" position={vertical ? Position.Top : Position.Left} style={{ borderColor: accent }} />
 
       <div className="fl-task-header">
         <NodeTypeIcon type="switch" size={36} />
         <div style={{ flex: 1, minWidth: 0 }}>
           <div className="fl-task-title" title={n.name ?? '스위치'}>{n.name ?? '스위치'}</div>
-          <div className="fl-task-subtitle">선로 전환기 — 트랙 클릭</div>
+          <div className="fl-task-subtitle">실행 경로 · {ports.find(p=>p.id===active)?.label || active}</div>
         </div>
         <RunBadge state={runState} />
       </div>
 
-      <div style={{ borderTop: '1px solid var(--fl-border)', padding: '4px 0' }}>
-        {ports.map((p) => {
+      <div role="radiogroup" aria-label="실행 경로" style={{ borderTop: '1px solid var(--fl-border)', padding: '4px 0' }}>
+        {ports.map((p,i) => {
           const on = p.id === active
           return (
             <div
               key={p.id}
-              className="nodrag fl-switch-track"
+              className="nodrag nokey fl-switch-track"
+              tabIndex={steps.enabled && on ? 0 : -1}
+              aria-disabled={!steps.enabled}
+              onKeyDown={e=>{
+                if (!steps.enabled || e.currentTarget.closest('.fl-canvas[data-picking]') || e.target!==e.currentTarget) return
+                const delta = e.key==='ArrowLeft' || e.key==='ArrowUp' ? -1 : e.key==='ArrowRight' || e.key==='ArrowDown' ? 1 : 0
+                if (!delta && e.key!=='Enter' && e.key!==' ') return
+                e.preventDefault()
+                e.stopPropagation()
+                const index=(i+delta+ports.length)%ports.length
+                if (active!==ports[index].id) update(n.id,{switchActive:ports[index].id})
+                const radio=e.currentTarget.parentElement?.querySelectorAll<HTMLElement>('[role=radio]')[index]
+                radio?.focus({preventScroll:true})
+              }}
               role="radio"
               aria-checked={on}
               aria-label={`트랙 ${p.label || p.id}`}
-              title={on ? '젖혀진 트랙 — 실행이 이 선로로 흐릅니다' : '클릭해 이 트랙으로 전환'}
+              title={on ? '현재 실행 경로' : '이 경로로 실행'}
               onClick={(e) => {
+                if (!steps.enabled || (e.target as Element).closest('.react-flow__handle') || e.currentTarget.closest('.fl-canvas[data-picking]')) return
                 e.stopPropagation()
                 if (!on) update(n.id, { switchActive: p.id })
               }}
@@ -87,7 +105,7 @@ export function SwitchNode({ data, selected }: NodeProps) {
                 gap: 8,
                 // 오른쪽 여유 18px — 핸들(호버 시 16px 로 커짐)이 라벨 끝 글자를 덮지 않게
                 padding: '0 18px 0 12px',
-                cursor: 'pointer',
+                cursor: steps.enabled ? 'pointer' : 'default',
               }}
             >
               {/* 선로 — 젖혀진 트랙은 진한 실선, 나머지는 흐린 점선. 라벨이 길어도 선로 토막은 남긴다 */}
@@ -117,18 +135,18 @@ export function SwitchNode({ data, selected }: NodeProps) {
               >
                 {on ? '▶ ' : ''}{p.label || p.id}
               </span>
-              {!vertical && <Handle
+              {!vertical && <StepHandle
                 id={p.id}
                 type="source"
                 position={Position.Right}
-                className="fl-handle"
                 style={{ top: '50%', borderColor: on ? accent : 'var(--fl-border)' }}
               />}
             </div>
           )
         })}
       </div>
-      {vertical && ports.map((p, i) => <Handle key={p.id} id={p.id} type="source" position={Position.Bottom} className="fl-handle" title={p.label || p.id} style={{ left: `${100 * (i + 1) / (ports.length + 1)}%`, borderColor: p.id === active ? accent : 'var(--fl-border)' }} />)}
+      {vertical && ports.map((p, i) => <StepHandle key={p.id} id={p.id} type="source" position={Position.Bottom} title={p.label || p.id} style={{ left: `${100 * (i + 1) / (ports.length + 1)}%`, borderColor: p.id === active ? accent : 'var(--fl-border)' }} />)}
+      <StepButtons node={n}/>
     </div>
   )
 }

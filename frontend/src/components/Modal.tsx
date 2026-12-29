@@ -59,7 +59,7 @@ export function Modal({
     maxHeight: bounded(card?.maxHeight ?? maxHeight, 'dvh'),
   }
   return (
-    <div role="dialog" aria-modal="true" aria-label={ariaLabel} className="fl-modal-overlay" style={{ zIndex }}
+    <div role="dialog" aria-modal="true" aria-label={ariaLabel} className="fl-modal-overlay nokey" style={{ zIndex }}
       onClickCapture={event => {
         // 열기 버튼을 더블클릭한 뒷 클릭으로 새 창을 닫거나 바로 밑의 항목을 실행하지 않는다.
         if (!clickedHere.current && event.detail > 1) {

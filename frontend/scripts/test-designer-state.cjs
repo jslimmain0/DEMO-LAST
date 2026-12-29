@@ -47,12 +47,12 @@ function fixture(saved) {
   const { usePageDesigner: invokeDesigner } = load('../src/work/usePageDesigner.ts', {
     react: { useState }, '../store/editorStore': { useEditorStore }, './pageDraft': pageDraft,
   })
-  function render(flowId = state.flowId, startOnPage = false) {
+  function render(flowId = state.flowId, startOnPage = false, focused = false) {
     // React retries a render when the hook resets its state on a route change.
     for (let i = 0; i < 25; i++) {
       cursor = 0
       changed = false
-      const page = invokeDesigner(flowId, startOnPage)
+      const page = invokeDesigner(flowId, startOnPage, focused)
       if (!changed) return page
     }
     assert.fail('Designer state did not settle')
@@ -162,4 +162,18 @@ test('같은 시작 노드 ID를 쓰는 다른 흐름에 초안이나 오류를 
   assert.equal(writes.length, 1)
   assert.equal(writes[0].flowId, 'b')
   assert.equal(state.start.workScreen.title, 'B')
+})
+
+test('실행 화면에서 편집기로 바꿔도 새 버전이 생기지 않고 다른 워크플로에 모드가 이어지지 않는다', () => {
+  const {render, writes} = fixture()
+  assert.equal(render('a', true, true).focused, true)
+  render().select(true, {id:'node:first'}, false)
+  assert.equal(render().open, true)
+  assert.equal(render().focused, false)
+  render().select(true, undefined, true)
+  assert.equal(render().focused, true)
+  assert.equal(render('b').open, false)
+  assert.equal(render('b').focused, false)
+  assert.equal(render('b').selection, undefined)
+  assert.equal(writes.length, 0)
 })

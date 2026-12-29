@@ -14,14 +14,17 @@ export interface KV {
  *  - json: 타입별 직렬화(string→따옴표, number/boolean→그대로, json→내장). 토큰({{…}})은 유효 JSON 위해 문자열로.
  *  - urlencoded/form: {@code key=value&...} (사람이 읽기 쉽게 비인코딩).
  */
-export function fieldsToRaw(rows: KV[], bodyType: BodyType): string {
+export function fieldsToRaw(rows: KV[], bodyType: BodyType, displayJsonValue?: (field: KV, literal: string) => string): string {
   const entries = (rows ?? []).filter((r) => r.key && r.key.trim() !== '')
   if (bodyType === 'json') {
     if (entries.length === 0) return '{}'
     // 키의 점 경로(customer.name)·배열 인덱스(items[0].sku)를 중첩 구조로 조립 — 요청 json-in-json.
     // 값은 타입별 "리터럴 텍스트"라 실제 객체가 아닌 리터럴 트리를 만들어 직접 직렬화한다.
     const root: PathNode = { kind: 'obj', obj: new Map() }
-    for (const r of entries) setPathLiteral(root, r.key.trim(), jsonValueLiteral(r.value ?? '', r.type))
+    for (const r of entries) {
+      const literal = jsonValueLiteral(r.value ?? '', r.type)
+      setPathLiteral(root, r.key.trim(), displayJsonValue?.(r, literal) ?? literal)
+    }
     return serializeTree(root, '')
   }
   return entries.map((r) => `${r.key}=${r.value ?? ''}`).join('&')

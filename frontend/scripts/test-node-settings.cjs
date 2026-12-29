@@ -47,6 +47,7 @@ const grammar = load('lib/tokenGrammar.ts'), bulk = load('lib/bulkPaste.ts')
 const modules = { react, 'react/jsx-runtime': { jsx, jsxs: jsx }, '../design/ui': { ui: {} }, '../lib/ids': { newId: () => `field-${++id}` }, '../lib/bulkPaste': bulk, '../lib/tokenGrammar': grammar, '../components/toast': { toast: message => notices.push(message) } }
 modules['../work/appScheme'] = load('work/appScheme.ts')
 modules['../lib/bodyConvert'] = load('lib/bodyConvert.ts')
+modules['../lib/httpPreview'] = load('lib/httpPreview.ts', { './tokenGrammar': grammar, './bodyConvert': modules['../lib/bodyConvert'] })
 modules['../lib/curl'] = load('lib/curl.ts')
 modules['../lib/httpAddress'] = load('lib/httpAddress.ts', { './tokenGrammar': grammar })
 modules['../work/pageDraft'] = { publicResultKeys: n => (n.outputs ?? []).map(o=>o.key) }
@@ -128,10 +129,16 @@ async function testHttpAddress() {
   assert.equal(requestUrlTemplate('https://api.test/?existing=1', { fields: { params: [
     { key: 'A+B', value: 'a&{{ key@one }}' }, { key: 'id', bound: { key: 'ref', sourceId: 'two' } },
   ] } }), 'https://api.test/?existing=1&A%2BB=a%26{{ key@one }}&id={{ ref@two }}')
-  const { mockRuntimeAddress } = modules['../lib/httpAddress']
+  const { mockRuntimeAddress, mockRuntimeBase, fixedHttpOrigin } = modules['../lib/httpAddress']
+  assert.equal(fixedHttpOrigin('https://sandbox.test/payments/{{ order@env }}'), true)
+  assert.equal(fixedHttpOrigin('https://{{ host@env }}/orders'), false)
+  assert.equal(fixedHttpOrigin('{{ API_BASE_URL@env }}/orders'), false)
   const target = { readable:true, workspaceId:'qa', slug:'pay', kind:'HTTP', basePath:'/mock/ws/qa/pay' }
   const selectedMock = {agentMock:'pay', path:'/begin', fields:{params:[{key:'ref',value:'A+B'}]}}
   const fleet = {httpPort:18080,contextPath:'/flow/',servers:[target]}
+  assert.equal(mockRuntimeBase(fleet,'local','qa',selectedMock), 'http://localhost:18080/flow/mock/ws/qa/pay')
+  assert.equal(mockRuntimeBase(fleet,'local','public',selectedMock), undefined)
+  assert.equal(mockRuntimeAddress(fleet,'local','qa',{...selectedMock,path:'/pay'}), 'http://localhost:18080/flow/mock/ws/qa/pay/pay?ref=A%2BB')
   assert.equal(mockRuntimeAddress(fleet,'local','qa',selectedMock), 'http://localhost:18080/flow/mock/ws/qa/pay/begin?ref=A%2BB')
   assert.equal(mockRuntimeAddress(fleet,'server','qa',selectedMock), 'http://127.0.0.1:18080/flow/mock/ws/qa/pay/begin?ref=A%2BB')
   assert.equal(mockRuntimeAddress(fleet,'server','public',selectedMock), undefined)
@@ -420,6 +427,15 @@ async function run() {
   button(byLabel(tree, '바디 입력 방식'), 'Raw').props.onClick(); tree = renderPanel()
   assert.equal(JSON.parse(node.rawBody).number, 42, 'field-to-raw keeps numeric values')
   const latestRaw = node.rawBody
+  const beforeRaw = node.fields.body
+  button(byLabel(tree, '바디 입력 방식'), '필드').props.onClick(); tree = renderPanel()
+  assert.equal(node.fields.body, beforeRaw, 'Raw를 수정하지 않으면 원래 항목과 연결을 보존한다')
+  button(byLabel(tree, '바디 입력 방식'), 'Raw').props.onClick(); tree = renderPanel()
+  find(tree, n => n.type === 'code-editor').props.onChange('{"number":123}'); tree = renderPanel()
+  button(byLabel(tree, '바디 입력 방식'), '필드').props.onClick(); tree = renderPanel()
+  assert.equal(node.fields.body[0].value, '123', '직접 수정한 Raw가 이전 항목보다 우선한다')
+  button(byLabel(tree, '바디 입력 방식'), 'Raw').props.onClick(); tree = renderPanel()
+  find(tree, n => n.type === 'code-editor').props.onChange(latestRaw); tree = renderPanel()
   button(tree, '헤더').props.onClick(); tree = renderPanel()
   assert.equal(button(tree, '헤더').props['aria-pressed'], true)
   button(tree, '본문 (•)').props.onClick(); tree = renderPanel()

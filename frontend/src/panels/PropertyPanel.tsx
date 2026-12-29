@@ -36,7 +36,8 @@ import { appUrl } from '../lib/appBase'
 import { fieldsToRaw, rawToFields, headersToRaw, rawToHeaders } from '../lib/bodyConvert'
 import { duplicateKeys, parseOutputKeys } from '../lib/bulkPaste'
 import { parseCurl, toCurl } from '../lib/curl'
-import { addressPrompt, addressQuery, invalidHttpScheme, invalidSchemeHint, missingHttpAddress, mockRuntimeAddress, mockTargetLabel, queryFields, requestUrlTemplate } from '../lib/httpAddress'
+import { addressPrompt, addressQuery, fixedHttpOrigin, invalidHttpScheme, invalidSchemeHint, missingHttpAddress, mockRuntimeAddress, mockRuntimeBase, mockTargetLabel, queryFields, requestUrlTemplate } from '../lib/httpAddress'
+import { requestPreview } from '../lib/httpPreview'
 import { computeReachInfo, isUnreachableExecutable } from '../lib/reachable'
 import { useEnvStore, useEnvironment } from '../lib/environments'
 import { useRunInput, useRunInputActions } from '../lib/runInput'
@@ -204,6 +205,8 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
   const firstFieldRoot = useRef<HTMLDivElement>(null)
   const newNodeFocusId = useEditorStore(s => s.newNodeFocusId)
   const [previewOpen, setPreviewOpen] = useState(false) // 요청 미리보기 접기
+  const [showTemplate, setShowTemplate] = useState(false)
+  const rawSnapshot = useRef<{ body: NodeField[]; text: string } | null>(null)
   const focusNode = useEditorStore((s) => s.focusNode)
   const transforms = catalog.query
   const { canEdit: canEditGlobal } = usePermissions()
@@ -218,6 +221,7 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
   useEffect(() => {
     setRespView('tree'); setShowSentReq(false)
     setCurlText(null); setSecOverride({}); setPreviewOpen(false); setAdvOpen(false)
+    setShowTemplate(false); rawSnapshot.current = null
     setPathTarget(null)
   }, [targetKey])
   // 다른 패널의 Mock·cURL 선택이나 실행 취소로 메서드가 바뀐 경우에도 맞춘다.
@@ -532,8 +536,8 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
   const usesMock = !!node.agentMock?.trim() && !isBrowserRequest(node)
   const knownMocks = resources.available && !mockFleet.isError ? mockFleet.data : undefined
   const mockLabel = usesMock ? mockTargetLabel(knownMocks, resources.workspaceId, node) : undefined
-  const mockAddress = usesMock && node.type === 'http'
-    ? mockRuntimeAddress(knownMocks, resources.agent, resources.workspaceId, node) : undefined
+  const mockBase = usesMock && node.type === 'http'
+    ? mockRuntimeBase(knownMocks, resources.agent, resources.workspaceId, node) : undefined
   const baseUrlValue = usesMock ? '' : node.baseUrlBound ? bindingToToken(node.baseUrlBound) : (node.baseUrl ?? '')
   const mergedUrl = baseUrlValue + (node.path ?? '')
 
@@ -573,11 +577,14 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
     return (fields.headers ?? []).filter((f) => f.key?.trim()).map((f) => ({ key: f.key!, value: f.bound ? bindingToToken(f.bound) : (f.value ?? '') }))
   }
   const headerList = () => appHeaders(node, originalHeaders())
+  const jsonFields = () => (fields.body ?? []).map(row => ({
+    key: row.key ?? '', value: row.bound ? bindingToToken(row.bound) : row.value ?? '', type: row.type,
+  }))
   const currentBody = (): string => {
     if (node.bodyType === 'raw' || node.bodyType === 'xml' || node.jsonRaw) return node.rawBody ?? ''
     const rows = fields.body ?? []
     if (!rows.length) return ''
-    if ((node.bodyType ?? 'json') === 'json') return fieldsToRaw(rows.map(row => ({ key: row.key, value: row.bound ? bindingToToken(row.bound) : row.value ?? '', type: row.type })), 'json')
+    if ((node.bodyType ?? 'json') === 'json') return fieldsToRaw(jsonFields(), 'json')
     return rows.filter((r) => r.key).map((r) => `${r.key}=${r.bound ? bindingToToken(r.bound) : (r.value ?? '')}`).join('&')
   }
   const applyCurl = (text: string) => {
@@ -640,9 +647,11 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
   const secIsOpen = (key: string): boolean => !modal && ['query', 'headers', 'body'].includes(key) ? true : secOverride[key] ?? (modal ? true : secDefault(key))
   const toggleSec = (key: string) => setSecOverride((p) => ({ ...p, [key]: !secIsOpen(key) }))
 
-  // 요청 미리보기 — 보이는 것 = 보내는 것 (쿼리는 URL 에 붙이고, 백엔드가 자동 붙이는 Content-Type 도 포함)
+  // 실행 전에는 변수 이름과 형식만 보여 주고 실제 전송 내용은 실행 기록에서 확인한다.
   const requestUrl = previewOpen ? requestUrlTemplate(mergedUrl, node) : ''
-  const previewUrl = usesMock ? mockAddress ?? `${mockLabel} → ${requestUrl || '/'}` : requestUrl
+  const previewUrl = previewOpen && usesMock
+    ? mockRuntimeAddress(knownMocks, resources.agent, resources.workspaceId, node) ?? `${mockLabel} → ${requestUrl || '/'}`
+    : requestUrl
   const copyCurl = () => copyText(toCurl({ method, url: requestUrlTemplate(mergedUrl, node), headers: headerList(), body: hasBody ? currentBody() : '' }), 'cURL을 복사했습니다.')
   const previewHeaders = (() => {
     const hs = headerList().map((h) => ({ ...h }))
@@ -653,7 +662,12 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
     }
     return hs
   })()
-  const previewText = previewOpen ? `${method} ${previewUrl}\n${previewHeaders.map((h) => `${h.key}: ${h.value}`).join('\n')}${hasBody && currentBody() ? '\n\n' + currentBody() : ''}` : ''
+  const request = previewOpen ? requestPreview(
+    `${method} ${previewUrl}\n${previewHeaders.map((h) => `${h.key}: ${h.value}`).join('\n')}`,
+    hasBody ? currentBody() : '',
+    hasBody && !node.jsonRaw && (node.bodyType ?? 'json') === 'json' ? jsonFields() : undefined,
+    sources,
+  ) : null
 
   // [필드 ↔ Raw] 전환 시 현재 내용을 서로 변환(치환). 바인딩은 토큰으로, id 는 새로 부여.
   const switchBodyMode = (raw: boolean) => {
@@ -662,13 +676,22 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
     if (raw) {
       // 필드 → Raw: 키-값(바인딩은 토큰, 타입 보존)을 본문 텍스트로 직렬화
       const bodyFields = node.fields?.body ?? []
-      const rows = bodyFields.map((f) => ({ key: f.key ?? '', value: f.bound ? bindingToToken(f.bound) : (f.value ?? ''), type: f.type }))
-      // json 에서 바인딩 값은 따옴표 문자열 토큰으로 직렬화됨 → 숫자/불리언이면 문자열이 됨(안내)
-      setBodyConvNote(bt === 'json' && bodyFields.some((f) => f.bound)
-        ? '바인딩 필드는 Raw(JSON)에서 따옴표 문자열로 직렬화됩니다(숫자/불리언이면 문자열). 필요하면 Raw 에서 따옴표를 직접 제거하세요.'
+      const rows = jsonFields()
+      const rawBody = fieldsToRaw(rows, bt)
+      rawSnapshot.current = bt === 'json' ? { body: bodyFields, text: rawBody } : null
+      setBodyConvNote(bt === 'json' && rows.some(f => tokenRegex().test(f.value))
+        ? 'Raw에서 따옴표 안의 변수는 문자열로 전송됩니다. 숫자로 보내려면 필드에서 숫자 형식을 사용하세요.'
         : null)
-      update(id, { jsonRaw: true, rawBody: fieldsToRaw(rows, bt) })
+      update(id, { jsonRaw: true, rawBody })
     } else {
+      // 보기만 하고 돌아오면 원래 키·연결·숫자 형식을 그대로 둔다. 직접 고친 Raw는 다시 해석한다.
+      const snapshot = rawSnapshot.current
+      rawSnapshot.current = null
+      if (bt === 'json' && snapshot && snapshot.body === node.fields?.body && snapshot.text === node.rawBody) {
+        setBodyConvNote(null)
+        update(id, { jsonRaw: false })
+        return
+      }
       // Raw → 필드: 본문 텍스트를 키-값으로 파싱(실패 시 원문 보존 + 안내)
       const parsed = rawToFields(node.rawBody ?? '', bt)
       if (parsed === null) {
@@ -1135,9 +1158,13 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
           )
           const showPath = !!node.path || usesMock || pathOpen
           const missing = missingHttpAddress(node)
+          const isUrlVariable = (key: string) => /^https?:\/\//i.test(agentEnvVars[key]?.trim()) || /(?:^|[_.-])base[_.-]?url$/i.test(key)
+          const fixedBase = !!agentEnvName && !usesMock && fixedHttpOrigin(baseUrlValue) && Object.keys(agentEnvVars).some(isUrlVariable)
           const targetLabel = (
             <span className="fl-target-label fl-http-target">
-              <span>{usesMock ? '연결 대상' : '요청 URL'}</span>
+              <span>{usesMock ? '연결 대상' : '요청 URL'}
+                {fixedBase && <small className="fl-fixed-origin" title="환경을 바꿔도 이 주소를 사용합니다. 변수에서 환경의 기본 주소를 선택할 수 있습니다.">고정 주소</small>}
+              </span>
               {canEdit && !usesMock && !node.path && (
                 <button type="button" className="fl-target-link" aria-expanded={pathOpen}
                   onClick={() => setPathTarget(pathOpen ? null : targetKey)}>{pathOpen ? '경로 접기' : '경로 추가'}</button>
@@ -1155,7 +1182,7 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
           ) : (<div key={id} data-http-address={id} ref={firstFieldRoot}>
             <TokenInput trimPaste readOnly={!canEdit}
               ariaLabel="요청 URL"
-              isUrlVariable={key => /^https?:\/\//i.test(agentEnvVars[key]?.trim()) || /(?:^|[_.-])base[_.-]?url$/i.test(key)}
+              isUrlVariable={isUrlVariable}
               environmentLabel={`${source === 'local' ? '내 PC' : '서버'} · ${agentEnvName || '공통 환경'}`}
               value={baseUrlValue}
               onChange={(v) => update(id, { baseUrl: v, baseUrlBound: null, agentMock: undefined })}
@@ -1179,9 +1206,9 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
           )
           const urlExtras = (
           <>
-            {usesMock && <div className="fl-http-address-note" title="실행기가 직접 호출하는 주소입니다. Mock 목록에서 복사한 접속 주소와 다를 수 있습니다.">
-              <span>{resources.agent === 'local' ? '내 PC' : '서버'} 실행기 내부 URL</span>
-              {mockAddress ? <code>{mockAddress}</code> : <span>{resources.available && mockFleet.isPending ? '주소 확인 중…' : '실행 위치와 Mock 연결을 확인하세요.'}</span>}
+            {usesMock && <div className="fl-http-address-note" title="실행기 내부 주소입니다. 요청 미리보기에서 경로와 쿼리를 합친 주소를 확인하세요.">
+              <span>{resources.agent === 'local' ? '내 PC' : '서버'} · Mock 기본 주소</span>
+              {mockBase ? <code>{mockBase}</code> : <span>{resources.available && mockFleet.isPending ? '주소 확인 중…' : '실행 위치와 Mock 연결을 확인하세요.'}</span>}
             </div>}
             {invalidHttpScheme(node) && <div role="alert" style={{color:'var(--fl-fail)',fontSize:12}}>{invalidSchemeHint}</div>}
             {!usesMock && !!node.path && (
@@ -1373,10 +1400,16 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
             <button onClick={() => setPreviewOpen((v) => !v)} style={advToggle} aria-expanded={previewOpen}>
               <AppIcon name={previewOpen ? 'chevronDown' : 'chevronRight'} size={13} style={{ color: 'var(--fl-text-muted)', verticalAlign: '-2px' }} /> 요청 미리보기
             </button>
-            {previewOpen && (
+            {request && (
               <div style={{ marginTop: 4 }}>
-                <pre style={singlePre}>{previewText}</pre>
-                <button onClick={() => copyText(previewText, '요청 미리보기를 복사했습니다.')} style={{ ...ghostMini, marginTop: 4 }}>복사</button>
+                <pre style={singlePre}>{showTemplate ? request.template : request.display}</pre>
+                <div className="fl-http-tools">
+                  {request.display !== request.template && <button type="button"
+                    onClick={() => setShowTemplate(v => !v)}>{showTemplate ? '이름으로 보기' : '원문 보기'}</button>}
+                  <button type="button" onClick={() => copyText(request.template, '요청 템플릿을 복사했습니다.')}>
+                    <AppIcon name="copy" size={13}/>{request.display !== request.template ? '원문 복사' : '복사'}
+                  </button>
+                </div>
               </div>
             )}
           </>

@@ -134,7 +134,7 @@ export function mockTargetLabel(fleet: MockFleet | undefined, workspace: string,
 
 // Mirror the executing agent's loopback URL. The UI origin may be a proxy or a
 // different computer. Never guess a port, follow another workspace, or expand secrets.
-export function mockRuntimeAddress(fleet: MockFleet | undefined, origin: 'server' | 'local', workspace: string,
+export function mockRuntimeBase(fleet: MockFleet | undefined, origin: 'server' | 'local', workspace: string,
   node: GraphNode): string | undefined {
   if (!fleet || !Number.isInteger(fleet.httpPort) || fleet.httpPort < 1 || fleet.httpPort > 65535 || !node.agentMock) return
   const target = connectedMock(fleet, workspace, node)
@@ -142,5 +142,17 @@ export function mockRuntimeAddress(fleet: MockFleet | undefined, origin: 'server
   const host = origin === 'local' ? 'localhost' : '127.0.0.1'
   const context = (fleet.contextPath ?? '').replace(/\/+$/, '')
   const path = target.basePath || '/mock/ws/' + encodeURIComponent(workspace) + '/' + encodeURIComponent(target.slug)
-  return requestUrlTemplate('http://' + host + ':' + fleet.httpPort + context + path + (node.path ?? ''), node)
+  return 'http://' + host + ':' + fleet.httpPort + context + path
+}
+
+export function mockRuntimeAddress(fleet: MockFleet | undefined, origin: 'server' | 'local', workspace: string,
+  node: GraphNode): string | undefined {
+  const base = mockRuntimeBase(fleet, origin, workspace, node)
+  return base && requestUrlTemplate(base + (node.path ?? ''), node)
+}
+
+/** 경로와 쿼리에 변수가 있어도 호스트가 고정돼 있으면 환경을 바꿔도 같은 곳에 요청한다. */
+export function fixedHttpOrigin(text: string): boolean {
+  const host = /^https?:\/\/([^/?#\s]+)/i.exec(text.trim())?.[1]
+  return !!host && !/[{}]/.test(host)
 }

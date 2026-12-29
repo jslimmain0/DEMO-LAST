@@ -50,6 +50,22 @@ class NodeReferencesTest {
         }
     }
 
+    @Test fun `JSON body preserves numeric and boolean types from explicit input tokens`() {
+        val request = node("""{"type":"http","method":"POST","baseUrl":"https://example.test/payments",
+          "bodyType":"json","fields":{"body":[
+            {"key":"amount","type":"number","value":"{{ value@paymentInput }}"},
+            {"key":"receipt","type":"boolean","value":"{{ receipt@paymentInput }}"}
+          ]}}""")
+        val expected = mapper.readTree("""{"amount":32000,"receipt":false}""")
+        for (input in listOf(mapOf("value" to 32000, "receipt" to false), mapOf("value" to "32000", "receipt" to "false"))) {
+            ctx.putOutput("paymentInput", input)
+            ctx.putOutput("other", mapOf("value" to 1, "receipt" to true))
+            val built = http.build(request, ctx)
+            assertEquals("application/json", built.headers["Content-Type"])
+            assertEquals(expected, mapper.readTree(built.body))
+        }
+    }
+
     @Test fun `SET and transform skip labels but still require live environment keys`() {
         val set = node("""{"type":"set","name":"{{title@env}}","vars":[{"key":"id","value":"{{id@env}}"}]}""")
         val transform = node("""{"type":"transform","name":"{{name@env}}","config":{"order":"{{id@env}}"}}""")

@@ -735,6 +735,25 @@ test('returning to the saved graph does not create a new version on run', () => 
   state().insertStep('input', {kind:'first',source:state().nodes[0].id})
   state().undo()
   assert.equal(state().dirty, true, 'auto-seeded empty workflows are not yet saved')
+  assert.equal(state().isUntouchedSeed(), true, 'returning to an empty draft has no user edits to discard')
+})
+
+test('자동 시작점만 있는 초안은 이탈 경고를 생략하고 이름·위치·페이지 편집은 보호한다', () => {
+  reset()
+  assert.equal(state().isUntouchedSeed(), true)
+  state().setName('카드 승인')
+  assert.equal(state().isUntouchedSeed(), false)
+  reset()
+  const start = state().nodes[0].id
+  state().onNodesChange([{ id: start, type: 'position', position: { x: 250, y: 440 }, dragging: true }])
+  assert.equal(state().isUntouchedSeed(), false)
+  reset()
+  state().updateNodeData(state().nodes[0].id, { workScreen: { title: '결제', fields: [] } })
+  assert.equal(state().isUntouchedSeed(), false)
+  state().undo()
+  assert.equal(state().isUntouchedSeed(), true)
+  state().markSaved(2)
+  assert.equal(state().isUntouchedSeed(), false)
 })
 
 test('undoing or redoing an insertion keeps later name and palette edits, while imports restore both', () => {

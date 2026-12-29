@@ -1,4 +1,5 @@
 import './workbench.css'
+import './AppShell.css'
 import { AppIcon, type AppIconName } from '../components/AppIcon'
 import { useWorkspace } from './WorkspaceContext'
 import { FRONTEND_MOCK } from '../lib/frontendMock'
@@ -64,14 +65,20 @@ export function AppShellTier1({ children, sidebarExtra }: { children: ReactNode;
   </div>
   const pendingCount = (serverAdmin.data?.pendingCount ?? 0) + (serverAdmin.data?.pendingPlugins ?? 0)
   const accountName = desktop ? scope.login ?? '서버 계정' : isGuest ? '게스트' : me?.username
-  const connectionStatus = !scope.connected ? '로그인 필요' : scope.remoteError ? '연결 확인 필요' : '연결됨'
+  const localStatus = { ready: '사용 가능', checking: '확인 중', unavailable: '확인 필요' }[scope.localStatus]
+  const connectionStatus = { checking: '확인 중', error: '연결 확인 필요', unconfigured: '주소 설정', signedOut: '로그인 필요', connected: '연결됨' }[scope.connectionStatus]
+  const connectionLabel = `회사 서버 · ${connectionStatus}`
+  const openConnection = () => { setSettingsTab('connection'); setSettingsOpen(true) }
 
   return <div className="fl-app-frame" style={{ display: 'flex', minHeight: '100dvh' }}>
     <a className="fl-workbench-skip" href="#main" style={skipLink}>본문 바로가기</a>
     <aside role="navigation" aria-label="주요" className={`fl-app-sidebar${compact ? ' fl-app-sidebar--compact' : ''}`} style={{ ...sidebar, width: sideW }}>
       <Link to={navHref('/flows')} className="fl-shell-brand" aria-label="FlowLink 제작실"><span className="fl-brand-mark"><AppIcon name="flow" size={26} /></span><span>FlowLink</span></Link>
       <div className="fl-sidebar-access" aria-label="작업 위치 바로가기">
-        {desktop && <Link to={`/flows?space=${encodeURIComponent(`local:${localId}`)}`} title="내 PC 워크플로" aria-label="내 PC 워크플로"><AppIcon name="monitor" size={16} /><span>내 PC</span><small>개인 작업</small></Link>}
+        {desktop && <Link to={`/flows?space=${encodeURIComponent(`local:${localId}`)}`} title={`내 PC 워크플로 · ${localStatus}`} aria-label="내 PC 워크플로" aria-describedby="fl-pc-status">
+          <i className="fl-device-icon" data-status={scope.localStatus} aria-hidden><AppIcon name="monitor" size={16} /></i>
+          <span>내 PC</span><small id="fl-pc-status" role="status">{localStatus}</small>
+        </Link>}
         <Link to={navHref('/workspaces', !FRONTEND_MOCK)} title="서버 공간 탐색" aria-label="서버 공간 탐색"><AppIcon name="workspace" size={16} /><span>서버 공간</span><AppIcon name="chevronRight" size={14} /></Link>
       </div>
       <div className="fl-sidebar-body">
@@ -84,11 +91,17 @@ export function AppShellTier1({ children, sidebarExtra }: { children: ReactNode;
       </div>
       <div className="fl-sidebar-footer">
         <DesktopUpdateNotice onOpen={() => { setSettingsTab('update'); setSettingsOpen(true) }} />
-        <div className="fl-shell-connection" role="status" aria-label={`회사 서버 · ${connectionStatus}`} title={`회사 서버 · ${connectionStatus}`}>
+        {desktop ? <>
+          <button className="fl-company-connection" data-narrow={!compact && sideW < 205} onClick={openConnection} aria-haspopup="dialog" aria-label={`${connectionLabel} · 연결 설정`} title={`${connectionLabel} · 연결 설정`}>
+            <i className="fl-device-icon" data-status={scope.connectionStatus} aria-hidden><AppIcon name="server" size={16} /></i>
+            <span>회사 서버</span><small role="status">{connectionStatus}</small><AppIcon name="chevronRight" size={14} />
+          </button>
+          {scope.connected ? <div className="fl-shell-account"><span>{accountName}</span><button onClick={logout} aria-label="서버 로그아웃" title="서버 로그아웃"><AppIcon name="logout" size={16} /></button></div>
+            : scope.connectionStatus === 'signedOut' && <div className="fl-shell-account"><button onClick={() => void desktopApi.login()} className="fl-shell-login">회사 계정으로 로그인</button></div>}
+        </> : <div className="fl-shell-connection" role="status" aria-label={connectionLabel} title={connectionLabel}>
           <span className="fl-shell-status-dot" data-connected={scope.connected && !scope.remoteError} aria-hidden /><span>회사 서버</span><small>{connectionStatus}</small>
-        </div>
-        {desktop ? <div className="fl-shell-account"><span>{scope.connected ? accountName : '내 PC에서 작업 중'}</span>{scope.connected ? <button onClick={logout} aria-label="서버 로그아웃" title="서버 로그아웃"><AppIcon name="logout" size={16} /></button> : <button onClick={() => void desktopApi.login()} className="fl-shell-login">로그인</button>}</div>
-          : authEnabled && me && <div className="fl-shell-account"><span>{accountName}{serverAdmin.data?.myStatus === 'PENDING' && <small>승인 대기 중</small>}</span>{isGuest ? <button onClick={requestLogin} className="fl-shell-login">로그인</button> : <button onClick={logout} aria-label="로그아웃" title="로그아웃"><AppIcon name="logout" size={16} /></button>}</div>}
+        </div>}
+        {!desktop && authEnabled && me && <div className="fl-shell-account"><span>{accountName}{serverAdmin.data?.myStatus === 'PENDING' && <small>승인 대기 중</small>}</span>{isGuest ? <button onClick={requestLogin} className="fl-shell-login">로그인</button> : <button onClick={logout} aria-label="로그아웃" title="로그아웃"><AppIcon name="logout" size={16} /></button>}</div>}
         <div className="fl-sidebar-preferences"><button onClick={() => { setSettingsTab(undefined); setSettingsOpen(true) }} aria-label="설정"><AppIcon name="settings" size={17} /><span>설정</span></button><button onClick={() => setTheme(toggleTheme())} aria-label={theme === 'dark' ? '라이트 모드로 전환' : '다크 모드로 전환'}><AppIcon name={theme === 'dark' ? 'sun' : 'moon'} size={17} /><span>{theme === 'dark' ? '라이트' : '다크'}</span></button></div>
       </div>
     </aside>

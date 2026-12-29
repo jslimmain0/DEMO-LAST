@@ -1,4 +1,4 @@
-import type { GraphNode, HttpMethod, MockFleetServer } from '../api/types'
+import type { GraphNode, HttpMethod, MockFleet, MockFleetServer, MockServerDetail, WorkspaceRole } from '../api/types'
 import { byName, compareNames } from '../lib/catalog'
 import { type foldersById, matches } from './model'
 
@@ -26,11 +26,38 @@ export function fixedRoute(label: string): { method: HttpMethod; path: string } 
   if (match && !match[2].split('/').some(s => /^\s*(?:\.|%2e){1,2}$/i.test(s))) return { method: match[1] as HttpMethod, path: match[2] }
 }
 
-export function mockPatch(node: GraphNode, role: 'local'|'server', workspace: string, target: MockFleetServer, route?: string): Partial<GraphNode> | null {
+type Agent = 'local' | 'server'
+const writable = (role?: WorkspaceRole | null) => role === 'OWNER' || role === 'EDITOR'
+
+export function canStartMock(mock: MockFleetServer, agent: Agent, workspaceRole?: WorkspaceRole | null) {
+  return !mock.enabled && mock.readable && !!mock.slug?.trim() && writable(mock.myRole) && writable(workspaceRole) &&
+    (!mock.listener || mock.listener.agent === agent && mock.listener.state === 'OFF')
+}
+
+// 클릭한 대상이 이동·교체되거나 경로, 포트가 바뀌었으면 갱신된 목록에서 다시 선택한다.
+export function checkedMock(fleet: MockFleet, selected: MockFleetServer) {
+  const mock = fleet.servers.find(item => item.id === selected.id && item.workspaceId === selected.workspaceId)
+  if (!mock?.readable || mock.slug !== selected.slug || mock.kind !== selected.kind || mock.name !== selected.name ||
+      mock.currentVersion !== selected.currentVersion || mock.tcpPort !== selected.tcpPort) {
+    throw new Error('Mock이 변경되었습니다. 목록에서 다시 선택하세요.')
+  }
+  return mock
+}
+
+export function checkMockDetail(detail: MockServerDetail, mock: MockFleetServer, agent: Agent) {
+  if (detail.id !== mock.id || (detail.workspaceId ?? 'public') !== mock.workspaceId || detail.kind !== mock.kind ||
+      detail.slug !== mock.slug || detail.currentVersion !== mock.currentVersion ||
+      detail.listener && detail.listener.agent !== agent || detail.spec.tcp?.port !== (mock.tcpPort ?? undefined)) {
+    throw new Error('Mock 설정이 변경되었습니다. 목록을 새로고침하세요.')
+  }
+}
+
+export function mockPatch(node: GraphNode, role: Agent, workspace: string, target: MockFleetServer, route?: string): Partial<GraphNode> | null {
   if (!target.readable || target.workspaceId !== workspace || !target.slug?.trim() || !target.enabled) return null
+  if (target.listener && (target.listener.agent !== role || target.listener.state !== 'LISTENING')) return null
   if (node.agentWorkspaceId && node.agentWorkspaceId !== workspace && role === 'server') return null
   const patch = { agentMock:target.slug, executionAgent:role }
-  if (node.type === 'tcp' && target.kind !== 'HTTP' && target.listening && target.tcpPort) {
+  if (node.type === 'tcp' && target.kind !== 'HTTP' && target.listening && !target.listenError && target.tcpPort) {
     return {...patch, tcpHost:'', tcpPort:undefined, tcpPortEnvKey:undefined}
   }
   if (node.type !== 'http' || node.reqMode === 'client' || target.kind === 'TCP') return null

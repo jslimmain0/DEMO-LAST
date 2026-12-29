@@ -1,4 +1,4 @@
-import { useReactFlow, useStore } from '@xyflow/react'
+import { useReactFlow, useStore, useStoreApi, type Connection, type Edge } from '@xyflow/react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ChooseMock } from '../work/NodeMockTarget'
@@ -11,7 +11,8 @@ import { NodeAddMenu, type StepMenu } from './NodeAddMenu'
 import { findNodePlacement } from './nodePlacement'
 import { NODE_W, TERMINAL_W } from './nodeMeta'
 import { StepContext } from './stepActions'
-import { allowedAt, connectionKey, defaultPlaces, insertionPorts, stepType, type Anchor, type Place, type StepItem, type StepOption } from './stepTargets'
+import { allowedAt, connectionKey, defaultPlaces, edgeOption, insertionPorts, stepType, type Anchor, type Place, type StepItem, type StepOption } from './stepTargets'
+import { sameWire } from './wireEdit'
 import './step-actions.css'
 
 const free: StepOption = { target: {kind:'free'}, title:'따로 놓기' }
@@ -21,7 +22,9 @@ export function StepComposer({ children, disabled, onAdded }: {
 }) {
   const [menu,setMenu] = useState<StepMenu & { mock?: GraphNode }>()
   const flowId = useEditorStore(s=>s.flowId)
-  const enabled = useStore(s => s.nodesConnectable) && !disabled
+  const readOnly = useEditorStore(s=>s.readOnly)
+  const flow = useStoreApi()
+  const enabled = useStore(s => s.nodesConnectable) && !disabled && !readOnly
   const latest = useRef(onAdded)
   latest.current = onAdded
   const { screenToFlowPosition } = useReactFlow()
@@ -91,23 +94,44 @@ export function StepComposer({ children, disabled, onAdded }: {
       return
     }
     const origin = document.activeElement
-    setMenu({at,options,item,existingId,askPlace,connectionKey:connectionKey(state.nodes,state.edges),
-      returnFocus: origin instanceof HTMLElement ? origin : undefined})
+    setMenu({at,flowId,options,item,existingId,askPlace,connectionKey:connectionKey(state.nodes,state.edges),
+      returnFocus: origin instanceof HTMLElement || origin instanceof SVGElement ? origin : undefined})
   },[enabled,flowId,add])
+
+  const editWire = useCallback((at:Anchor, edgeId:string)=>{
+    const state = useEditorStore.getState()
+    const edge = state.edges.find(e=>e.id===edgeId)
+    if (!enabled || state.readOnly || state.flowId!==flowId || !edge) return
+    setMenu({at,flowId,options:[edgeOption(edge,state.nodes)],askPlace:false,editWire:true,
+      connectionKey:connectionKey(state.nodes,state.edges),
+      returnFocus:document.activeElement instanceof HTMLElement || document.activeElement instanceof SVGElement ? document.activeElement : undefined})
+  },[enabled,flowId])
+
+  const changeWire = (edge:Edge, connection:Connection | null) => {
+    close()
+    const state = useEditorStore.getState()
+    if (!menu || !enabled || !flow.getState().nodesConnectable || state.readOnly || state.flowId!==menu.flowId ||
+        menu.connectionKey!==connectionKey(state.nodes,state.edges) || !state.edges.some(e=>sameWire(e,edge))) return
+    if (connection) {
+      state.updateEdge(edge.id,connection)
+      menu.returnFocus?.focus({preventScroll:true})
+    } else state.removeEdge(edge.id)
+  }
 
   // 조회 중이거나 취소한 경우에는 그래프에 임시 노드를 남기지 않는다.
   const chooseMock = useCallback((at:Anchor,option:StepOption)=>{
     const state=useEditorStore.getState()
     if (!enabled || state.readOnly || state.flowId!==flowId) return
-    setMenu({at,options:[option],askPlace:false,connectionKey:connectionKey(state.nodes,state.edges),mock:makeNode('http',0,0)})
+    setMenu({at,flowId,options:[option],askPlace:false,connectionKey:connectionKey(state.nodes,state.edges),mock:makeNode('http',0,0)})
   },[flowId,enabled])
-  const context = useMemo(()=>({enabled,open,close,chooseMock}),[enabled,open,close,chooseMock])
+  const menuPlace = menu?.options.length===1 ? menu.options[0] : undefined
+  const context = useMemo(()=>({enabled,open,close,chooseMock,editWire,menuPlace}),[enabled,open,close,chooseMock,editWire,menuPlace])
   const draft = menu?.mock
   return <StepContext.Provider value={context}>
     {children}
-    {enabled && menu && currentKey===menu.connectionKey && (draft
+    {enabled && menu && menu.flowId===flowId && currentKey===menu.connectionKey && (draft
       ? createPortal(<ChooseMock node={draft} disabled={false} creating close={close}
           update={patch=>add(menu.options[0].target,{...draft,...patch})}/>,document.body)
-      : <NodeAddMenu menu={menu} onPick={add} onClose={close}/>)}
+      : <NodeAddMenu menu={menu} onPick={add} onWire={changeWire} onClose={close}/>)}
   </StepContext.Provider>
 }

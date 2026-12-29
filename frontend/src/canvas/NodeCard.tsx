@@ -8,7 +8,9 @@ import { useQuery } from '@tanstack/react-query'
 import { Position } from '@xyflow/react'
 import type { NodeProps } from '@xyflow/react'
 
-import type { HttpMethod } from '../api/types'
+import type { GraphNode, HttpMethod } from '../api/types'
+import { useWorkspace } from '../app/WorkspaceContext'
+import { mockTargetLabel } from '../lib/httpAddress'
 import { MethodTag } from '../components/MethodTag'
 import { AppIcon, NodeTypeIcon } from '../components/AppIcon'
 import { getReachInfoCached } from '../lib/reachable'
@@ -41,7 +43,7 @@ export function NodeCard({ data, selected }: NodeProps) {
   const isHttp = n.type === 'http'
   const isTcp = n.type === 'tcp'
   const mockSlug = n.reqMode === 'client' && isHttp ? undefined : n.agentMock
-  const configuredAddress = mockSlug ? 'Mock · ' + mockSlug + (n.path || '/') : n.baseUrlBound ? '상위 노드에서 받은 주소' : `${n.baseUrl ?? ''}${n.path ?? ''}` || '요청 URL 또는 Mock 선택'
+  const configuredAddress = mockSlug ? (n.path || '/') : n.baseUrlBound ? '상위 노드에서 받은 주소' : `${n.baseUrl ?? ''}${n.path ?? ''}` || '요청 URL 또는 Mock 선택'
   const requestAddress = configuredAddress.split(/[?#]/)[0].replace(/(https?:\/\/)[^{}/]*@/, '$1')
   // 프로토콜 이름을 보여주려면 목록이 필요 — TCP 노드일 때만 조회(Editor 가 QueryClientProvider 로 감싸고 있다)
   const protos = useQuery({ queryKey: [...resources.key, 'protocols'], queryFn: protocolsApi.list, staleTime: 30_000, enabled: isTcp && resources.available })
@@ -113,6 +115,8 @@ export function NodeCard({ data, selected }: NodeProps) {
           </div>
           {!collapsed && (n.type === 'assert' && !waiting && !runState && !showUnreachable ?
             <ConditionCaption expression={n.condition} fallback="검증 조건 없음"/> :
+            isHttp && mockSlug && !waiting && !running && runState !== 'skipped' && !showUnreachable ?
+            <MockCaption node={n} resources={resources} path={requestAddress || '/'}/> :
             <div className="fl-task-subtitle" title={subtitle} style={{ color: showUnreachable ? 'var(--fl-put)' : undefined, fontWeight: showUnreachable ? 600 : 400 }}>
               {subtitle}
             </div>
@@ -135,9 +139,10 @@ export function NodeCard({ data, selected }: NodeProps) {
         </>}
         {isTcp && <>
           <span style={{ color: 'var(--fl-text-soft)', fontWeight: 600 }}>TCP</span>
-          <span title={mockSlug ? 'Mock · ' + mockSlug : (n.tcpHost ?? '') + ':' + (n.tcpPort ?? '')} style={{ flexShrink: 0, maxWidth: 92, fontSize: 10, fontFamily: 'var(--fl-font-mono)', color: 'var(--fl-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {mockSlug ? 'Mock · ' + mockSlug : (n.tcpHost || '(host)') + (n.tcpPort ? ':' + n.tcpPort : '')}
-          </span>
+          {mockSlug ? <MockCaption node={n} resources={resources}/> :
+            <span title={(n.tcpHost ?? '') + ':' + (n.tcpPort ?? '')} style={{ flexShrink: 0, maxWidth: 92, fontSize: 10, fontFamily: 'var(--fl-font-mono)', color: 'var(--fl-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {(n.tcpHost || '(host)') + (n.tcpPort ? ':' + n.tcpPort : '')}
+            </span>}
         </>}
       </div>}
 
@@ -145,6 +150,23 @@ export function NodeCard({ data, selected }: NodeProps) {
       <StepHandle type="source" id="out" position={vertical ? Position.Bottom : Position.Right} />
     </div>
   )
+}
+
+// 연결 창·속성 패널이 이미 받은 목록만 구독한다. 캔버스에서는 노드별로 요청하지 않는다.
+function MockCaption({ node, resources, path }: {
+  node: GraphNode; resources: ReturnType<typeof useNodeResources>; path?: string
+}) {
+  const { remoteKey } = useWorkspace()
+  const { agent, workspaceId, api, available } = resources
+  const fleet = useQuery({
+    queryKey: ['mock-fleet', agent, agent === 'server' ? remoteKey : workspaceId],
+    queryFn: api.mocksApi.fleet, enabled: false,
+  })
+  const label = mockTargetLabel(available && !fleet.isError ? fleet.data : undefined, workspaceId, node)
+  if (!path) return <span className="fl-task-mock-tcp" title={label}>{label}</span>
+  return <div className="fl-task-subtitle fl-task-mock" title={label + ' · 요청 경로 ' + path}>
+    <span>{label}</span> → <code>{path}</code>
+  </div>
 }
 
 /** 실행 경과 배지 — 진행 중 스피너 / 성공 ✓ / 실패 ✕ / 건너뜀 ⊘ / 대기 펄스. (role=img 로 보조기기 노출) */

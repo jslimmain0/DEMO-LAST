@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import type { GraphNode } from '../api/types'
 import { useCentralApi, useWorkspace, type WorkspaceOrigin } from '../app/WorkspaceContext'
 import { useAuth } from '../auth/AuthContext'
-import { destinationOverride } from '../lib/agentEnvironments'
+import { destinationOverride, destinationWorkspace } from '../lib/agentEnvironments'
 import { useEnvStore, useEnvironmentSource } from '../lib/environments'
 import { executionAgentPatch, usesWorkflowContext } from '../lib/executionAgentSelection'
 import type { useAgentEnvironmentBindings } from '../lib/useAgentEnvironmentBindings'
@@ -26,10 +26,6 @@ export function NodeAgentBadge({ node }: { node: GraphNode }) {
   const { current } = useWorkspace()
   if (!['http', 'tcp', 'transform', 'wait', 'form', 'input'].includes(node.type)) return null
   return <AgentBadge agent={nodeAgent(node, current.origin)} label={isBrowserRequest(node) ? '브라우저 요청' : node.type === 'wait' ? `${current.origin === 'local' ? '내 PC' : '서버'} 수신` : node.type === 'form' || node.type === 'input' ? '내 PC 화면' : undefined} />
-}
-function destinationWorkspace(scope: ReturnType<typeof useWorkspace>, agent: WorkspaceOrigin, node?: GraphNode | null) {
-  if (agent === 'local') return scope.workspaces.find(w => w.origin === 'local')?.id ?? 'local'
-  return node?.agentWorkspaceId ?? (scope.current.origin === 'server' ? scope.current.id : 'public')
 }
 export function useNodeResources(node?: GraphNode | null) {
   const scope = useWorkspace()

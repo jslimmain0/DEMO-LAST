@@ -14,6 +14,7 @@ import { getReachInfoCached, reachableNodes } from '../lib/reachable'
 import { ScreenBuilder } from '../work/ScreenBuilder'
 import { TaskResults } from '../work/TaskResults'
 import { AppIcon } from '../components/AppIcon'
+import { RequestLocations } from '../components/RequestLocations'
 import { ReactFlowProvider, useReactFlow } from '@xyflow/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { CSSProperties } from 'react'
@@ -86,7 +87,8 @@ export function Editor() {
   const loadGraph = useEditorStore((s) => s.loadGraph)
   const flowName = useEditorStore((s) => s.flowName)
   const setName = useEditorStore((s) => s.setName)
-  const graphDirty = useEditorStore(s => s.dirty)
+  const untouchedSeed = useEditorStore(s => s.isUntouchedSeed())
+  const graphDirty = useEditorStore(s => s.dirty) && !untouchedSeed
   const page = usePageDesigner(flowId, startFocused || routeParams.get('view') === 'page', startFocused)
   const dirty = graphDirty || page.dirty
   const savedInputs = useRunInput()
@@ -275,7 +277,6 @@ export function Editor() {
     page.select(true,{id:'results',run:execution?.id,source},false)
   }
   const resultKeys = page.results.filter(item=>item?.node===selectedId && typeof item.key==='string').map(item=>item.key.trim())
-  const pageLink = canEdit && !canvasLocked && !running && !planOpen ? openPageResults : undefined
   // 속성 패널/캔버스 메뉴 등 usePermissions 를 직접 보는 하위 컴포넌트를 위한 전파
   const setReadOnly = useEditorStore((s) => s.setReadOnly)
   useEffect(() => { setReadOnly(!canEdit) }, [canEdit, setReadOnly])
@@ -852,6 +853,12 @@ export function Editor() {
   }, [resumeExecutionId, flowQuery.data, canEdit])
 
   const trackingError = runError?.phase === 'tracking'
+  const canLinkPage = canEdit && !canvasLocked && !running && !planOpen && !save.isPending
+  const previewInput = canLinkPage && !restoring && !trackingError ? (nodeId: string) => {
+    setPropModal(false)
+    setShowLog(false)
+    changeView(true, nodeId)
+  } : undefined
   const recoverId = execution?.id ?? (resumedRef.current && validId(resumedRef.current) ? resumedRef.current : null)
   const recovery = trackingError && <section className="wk wk-card ip-recover" role="alert">
     <h1>실행 상태를 확인하지 못했습니다</h1>
@@ -888,7 +895,7 @@ export function Editor() {
           event.currentTarget.querySelectorAll('button')[open ? 1 : 0]?.focus()
         }}>
           <button type="button" aria-pressed={!showingPage} onClick={() => changeView(false)}><AppIcon name="flow" size={15}/>워크플로</button>
-          <button type="button" aria-pressed={showingPage} onClick={() => changeView(true)}><AppIcon name="file" size={15}/>페이지{page.dirty && !showingPage && <i aria-label="초안 있음"/>}</button>
+          <button type="button" aria-pressed={showingPage} title="페이지 미리보기 및 편집" onClick={() => changeView(true)}><AppIcon name="file" size={15}/>페이지{page.dirty && !showingPage && <i aria-label="초안 있음"/>}</button>
         </div>}
         <span title={`${scope.current.name} · ${scope.current.id}`} style={{ maxWidth: 230, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12, color: 'var(--fl-text-muted)' }}>{scope.current.name} <span style={{ color: 'var(--fl-primary)' }}> / </span></span>
         <input
@@ -901,7 +908,7 @@ export function Editor() {
           title={`워크플로 이름 — 눌러서 편집 · ${scope.current.origin === 'local' ? '내 PC' : '서버'} 저장 · 노드 ${nodeCount}개`}
           style={{ fontFamily: 'var(--fl-font-head)', fontWeight: 600, fontSize: 16, border: '1px solid transparent', borderRadius: 'var(--fl-radius-sm)', padding: '6px 8px', background: 'transparent', color: 'var(--fl-text)', flex: '1 1 140px', minWidth: 120, maxWidth: 280 }}
         />
-        <span role="status" style={{ fontSize: 12, color: save.isError && dirty ? 'var(--fl-fail)' : dirty ? 'var(--fl-put)' : 'var(--fl-text-muted)' }}>{save.isPending ? '저장 중…' : save.isError && dirty ? '저장 실패 · 다시 저장하세요' : dirty ? '● 미저장' : '✓ 저장됨'}</span>
+        <span role="status" style={{ fontSize: 12, color: save.isError && dirty ? 'var(--fl-fail)' : dirty ? 'var(--fl-put)' : 'var(--fl-text-muted)' }}>{save.isPending ? '저장 중…' : save.isError && dirty ? '저장 실패 · 다시 저장하세요' : dirty ? '● 미저장' : untouchedSeed ? '새 초안' : '✓ 저장됨'}</span>
         {isViewer && (
           <span title="viewer 역할은 조회만 가능합니다 — 저장/실행이 비활성화됩니다"
             style={{ fontSize: 12, fontWeight: 600, color: 'var(--fl-waiting)', border: '1px solid var(--fl-waiting)', borderRadius: 'var(--fl-radius-pill)', padding: '2px 8px' }}>
@@ -925,6 +932,12 @@ export function Editor() {
           <button type="button" aria-label="노드 편집 다시 적용" title="노드 편집 다시 적용" disabled={!canRedo || save.isPending || planOpen} onClick={redo}><AppIcon name="redo" size={16}/></button>
         </div>}
         <EnvSwitcher disabled={running || planOpen} compact />
+        <RequestLocations onSelect={id => {
+          if (showingPage) changeView(false)
+          focusNode(id)
+          setPropCollapsed(false)
+          persistUI('fl:editor:propColl', '0')
+        }}/>
         {!showingPage && <div className="fl-editor-tools" style={{ display: 'flex', gap: 6, position: 'relative', alignItems: 'center', flex: 1 }}>
           <button onClick={undo} disabled={!canEdit || canvasLocked || !canUndo} aria-label="되돌리기" title="되돌리기 (Ctrl+Z)" style={{ ...ghostBtn, padding: '8px 11px', opacity: canUndo ? 1 : 0.4 }}><AppIcon name="undo" size={16} /></button>
           <button onClick={redo} disabled={!canEdit || canvasLocked || !canRedo} aria-label="다시 적용" title="되돌린 편집 다시 적용 (Ctrl+Shift+Z)" style={{ ...ghostBtn, padding: '8px 11px', opacity: canRedo ? 1 : 0.4 }}><AppIcon name="redo" size={16} /></button>
@@ -988,7 +1001,7 @@ export function Editor() {
             )}
             <div style={{ flex: 1, minWidth: 0 }}>
               <InputPageContext.Provider value={canEdit ? { open: id => changeView(true, id), running, pending: pendingInput?.nodeId } : null}>
-                <FlowCanvas onArrange={canEdit && !canvasLocked ? arrangeCanvas : undefined} inactive={showingPage} onInteractiveChange={value=>setCanvasLocked(!value)} layoutTick={layoutTick} onExpandProps={() => { setPropCollapsed(false); setPropModal(true) }} />
+                <FlowCanvas onArrange={canEdit && !canvasLocked ? arrangeCanvas : undefined} inactive={showingPage} canvasLocked={canvasLocked} onLockChange={setCanvasLocked} layoutTick={layoutTick} onExpandProps={() => { setPropCollapsed(false); setPropModal(true) }} />
               </InputPageContext.Provider>
             </div>
             {selectedId && (propCollapsed ? (
@@ -997,7 +1010,8 @@ export function Editor() {
               <div className={propertyDrawer ? 'fl-editor-property-drawer' : 'fl-editor-property-docked'}>
                 {resizeProperty && <ResizeHandle axis="x" sign={-1} size={propertyW} min={360} max={maxPropertyW} defaultSize={400} onResize={setPropertyW} onResizeEnd={(n) => saveSize('propertyW', n)} ariaLabel="속성 패널 너비 조절" />}
                 <PropertyPanel canvasLocked={canvasLocked} execution={execution}
-                  pageResultKeys={resultKeys} onPageResults={save.isPending ? undefined : pageLink} nodeTest={nodeTest} setNodeTest={setNodeTest} width={propertyW}
+                  pageResultKeys={resultKeys} onPageResults={canLinkPage ? openPageResults : undefined} onPreviewInput={previewInput}
+                  nodeTest={nodeTest} setNodeTest={setNodeTest} width={propertyW}
                   onExpand={() => setPropModal(true)}
                   onCollapse={() => { setPropCollapsed(true); persistUI('fl:editor:propColl', '1') }} />
               </div>
@@ -1039,7 +1053,8 @@ export function Editor() {
           return (
             <Modal onClose={() => setPropModal(false)} ariaLabel="노드 편집" zIndex={250} maxHeight={wb ? '92vh' : '86vh'} card={wb ? modalCard : { ...modalCard, width: 'min(820px, 94vw)', height: 'auto', maxHeight: '86vh' }}>
               <PropertyPanel canvasLocked={canvasLocked} execution={execution}
-                  pageResultKeys={resultKeys} onPageResults={save.isPending ? undefined : pageLink} nodeTest={nodeTest} setNodeTest={setNodeTest} width="100%" modal onCloseModal={() => setPropModal(false)} />
+                  pageResultKeys={resultKeys} onPageResults={canLinkPage ? openPageResults : undefined} onPreviewInput={previewInput}
+                  nodeTest={nodeTest} setNodeTest={setNodeTest} width="100%" modal onCloseModal={() => setPropModal(false)} />
             </Modal>
           )
         })()}

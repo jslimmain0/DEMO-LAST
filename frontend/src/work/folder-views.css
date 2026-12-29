@@ -1,0 +1,26 @@
+.fl-folder-views {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--fl-surface-2);
+}
+.fl-folder-views > * {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 31px;
+  padding: 0 11px;
+  border-radius: 6px;
+  color: var(--fl-text-soft);
+  font-size: 13px;
+  font-weight: 550;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.fl-folder-views b { color: var(--fl-text-muted); font-variant-numeric: tabular-nums; font-size: 12px; font-weight: 500; }
+.fl-folder-views > [aria-current] { color: var(--fl-primary); background: var(--fl-surface); box-shadow: 0 1px 3px #0001; font-weight: 700; }
+.fl-folder-views > [aria-current] b { color: inherit; }
+.fl-folder-views a:hover { color: var(--fl-primary); background: var(--fl-surface-hover); }
+.fl-folder-views a:focus-visible { outline: 2px solid var(--fl-focus); outline-offset: 2px; }

@@ -9,7 +9,7 @@ interface Props {
   disabled?: boolean
   submit?: string
   autoFocus?: boolean
-  hint?: string
+  previewActions?: (confirm: () => void) => ReactNode
   initial?: Record<string, string | string[]>
   onConfirm?: (values: Record<string, unknown>) => void
   onCancel?: () => void
@@ -17,7 +17,7 @@ interface Props {
 }
 
 // 노드 한 개에 해당하는 폼이다. 각 단계에서만 값을 유지하고, 다른 노드의 같은 키와 합치지 않는다.
-export function NodeInputForm({ input, disabled, submit, autoFocus, hint, initial, onConfirm, onCancel, onEdit }: Props) {
+export function NodeInputForm({ input, disabled, submit, autoFocus, previewActions, initial, onConfirm, onCancel, onEdit }: Props) {
   const fields = input.fields.length > 0 ? input.fields : [{ key: 'value', label: '값', type: 'string' }]
   const [values, setValues] = useState<Record<string, string>>(() =>
     Object.fromEntries(fields.map(f => {
@@ -69,9 +69,9 @@ export function NodeInputForm({ input, disabled, submit, autoFocus, hint, initia
     onConfirm(out)
   }
   return <form className="fa-form fl-node-form" ref={form} aria-label={input.nodeName || '사용자 입력'}
-    noValidate onSubmit={e => { e.preventDefault(); confirm() }} autoComplete="off"
+    noValidate onSubmit={e => { e.preventDefault(); if (!previewActions) confirm() }} autoComplete="off"
     onKeyDown={e => {
-      if (e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229) return
+      if (previewActions || e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229) return
       const tag = (e.target as HTMLElement).tagName
       if (e.key === 'Enter' && (tag === 'INPUT' || (tag === 'TEXTAREA' && (e.ctrlKey || e.metaKey)))) {
         e.preventDefault()
@@ -117,12 +117,11 @@ export function NodeInputForm({ input, disabled, submit, autoFocus, hint, initia
         </label>)
       })}
     </fieldset>
-    {onConfirm && <div className="wk-actions">
-      {hint && <small>{hint}</small>}
+    {onConfirm && (previewActions ? previewActions(confirm) : <div className="wk-actions">
       {onCancel && <button type="button" className="wk-btn" disabled={disabled} onClick={onCancel}>중단</button>}
       <button type="submit" className="wk-btn primary" disabled={disabled}>
         {submit || '다음'}<AppIcon name="arrowRight" size={16}/>
       </button>
-    </div>}
+    </div>)}
   </form>
 }

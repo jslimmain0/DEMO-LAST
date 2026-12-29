@@ -22,11 +22,20 @@
 .fl-editor-primary-actions button { min-height:34px; padding:7px 12px !important; font-weight:650; white-space:nowrap; }
 /* 편집 직후 '실행'이 '저장 후 실행'으로 바뀌어도 저장 자리를 침범하지 않는다. */
 .fl-editor-save { min-inline-size:calc(4.5em + 26px); }
+.fl-editor-save:enabled:only-child { background:var(--fl-action-primary-bg) !important; border-color:var(--fl-action-primary-bg) !important; color:var(--fl-action-primary-ink) !important; }
+.fl-editor-save:enabled:only-child:hover { background:var(--fl-action-primary-hover) !important; }
 .fl-editor-execute { min-inline-size:calc(5.75em + 46px); }
 .fl-editor-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-width:0; }
 .fl-editor-tools { min-width:max-content; }
 .fl-editor-tools > div:last-of-type { max-height:60dvh; overflow:auto; }
 .fl-editor-toolbar button { gap:6px; white-space:nowrap; }
+.fl-editor-toolbar .fl-request-trigger { max-width: 184px; }
+.fl-request-menu { z-index: 100; border: 1px solid var(--fl-border); border-radius: var(--fl-radius); padding: 8px; background: var(--fl-surface); box-shadow: var(--fl-shadow); color: var(--fl-text); }
+.fl-request-menu button { display: flex; width: 100%; align-items: center; text-align: left; gap: 8px; font-size: 13px; padding: 10px 8px; border: 0; border-radius: var(--fl-radius-sm); background: transparent; color: inherit; cursor: pointer; }
+.fl-request-menu button:hover, .fl-request-menu button:focus-visible { background: var(--fl-surface-2); }
+.fl-request-menu button > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.fl-request-menu button small { display: block; margin-top: 4px; font-size: 12px; color: var(--fl-text-muted); }
+.fl-request-menu button b { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; color: var(--fl-primary); }
 .fl-editor-primary-actions button { gap:6px; }
 .fl-editor-run-summary { display:flex; align-items:center; gap:12px; text-align:left; border:0; border-top:1px solid var(--fl-border); background:var(--fl-surface); color:var(--fl-text-muted); padding:9px 16px; font-size:12px; flex-shrink:0; cursor:pointer; }
 .fl-editor-run-summary strong { color:var(--fl-text); font-size:13px; }

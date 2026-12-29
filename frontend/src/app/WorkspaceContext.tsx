@@ -18,6 +18,8 @@ interface Scope {
   resourceIdentity?: { serverUrl: string; login: string | null }
   connected: boolean
   login: string | null
+  localStatus: 'checking' | 'ready' | 'unavailable'
+  connectionStatus: 'checking' | 'error' | 'unconfigured' | 'signedOut' | 'connected'
   remoteError: boolean
   loading: boolean
   remoteLoading: boolean
@@ -120,7 +122,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     return createApi(desktop ? serverApi : localApi, workspaceId ?? (current.origin === 'server' ? current.id : 'public'), serverUrl, desktop ? login : null)
   }, [desktop, workspaces, current.origin, current.id, serverUrl, login])
   const resourceIdentity = desktop && !session?.serverUrl ? undefined : { serverUrl, login }
-  const value: Scope = { desktop, current, workspaces, api, scopeKey, remoteKey, resourceIdentity, connected, login, remoteError: remoteSpaces.isError, loading: current.origin === 'local' ? localSpaces.isLoading : remoteSpaces.isLoading, remoteLoading: remoteSpaces.isLoading,
+  // 경로용 기본 공간이나 조회 실패 후 남은 캐시로 사용 가능 여부를 판단하지 않는다.
+  const localStatus = localSpaces.isPending ? 'checking' : localSpaces.isSuccess && localDefault ? 'ready' : 'unavailable'
+  const connectionStatus = desktop && connection.isPending ? 'checking'
+    : desktop && connection.isError ? 'error'
+    : desktop && !session?.serverUrl ? 'unconfigured'
+    : !connected ? 'signedOut'
+    : remoteSpaces.isError ? 'error'
+    : desktop && !remoteSpaces.isSuccess ? 'checking' : 'connected'
+  const value: Scope = { desktop, localStatus, connectionStatus, current, workspaces, api, scopeKey, remoteKey, resourceIdentity, connected, login, remoteError: remoteSpaces.isError, loading: current.origin === 'local' ? localSpaces.isLoading : remoteSpaces.isLoading, remoteLoading: remoteSpaces.isLoading,
     select, refresh: () => { if (desktop) void localSpaces.refetch(); if (connected) void remoteSpaces.refetch() }, agentApi,
   }
   return <WorkspaceContext.Provider value={value}><QueryClientProvider key={scopeKey} client={queryClient}>{children}</QueryClientProvider></WorkspaceContext.Provider>

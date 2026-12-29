@@ -1,0 +1,99 @@
+.fl-device-icon {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+.fl-device-icon::after {
+  content: '';
+  position: absolute;
+  right: -3px;
+  bottom: -2px;
+  width: 6px;
+  height: 6px;
+  border: 1px solid var(--fl-surface);
+  border-radius: 50%;
+  background: var(--fl-text-muted);
+}
+.fl-device-icon:is([data-status=ready], [data-status=connected])::after { background: var(--fl-ok); }
+.fl-device-icon:is([data-status=unavailable], [data-status=error], [data-status=unconfigured])::after { background: var(--fl-waiting); }
+
+.fl-company-connection {
+  display: flex;
+  width: 100%;
+  min-height: 36px;
+  gap: 7px;
+  padding: 4px 7px;
+  align-items: center;
+  border: 0;
+  border-radius: var(--fl-radius-sm);
+  background: transparent;
+  color: var(--fl-text-soft);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  word-break: keep-all;
+}
+.fl-company-connection:hover { background: var(--fl-surface-2); color: var(--fl-text); }
+.fl-company-connection small { margin-left: auto; color: var(--fl-text-muted); font-size: 11px; }
+.fl-company-connection > svg { flex: none; }
+.fl-app-sidebar--compact .fl-company-connection { justify-content: center; }
+.fl-app-sidebar--compact .fl-company-connection > :not(.fl-device-icon) { display: none; }
+@media (max-width: 760px) {
+  .fl-company-connection { justify-content: center; }
+  .fl-company-connection > :not(.fl-device-icon) { display: none; }
+}
+@media (min-width: 761px) {
+  .fl-company-connection[data-narrow=true] {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    row-gap: 2px;
+    text-align: left;
+  }
+  .fl-company-connection[data-narrow=true] > :is(i, svg) { grid-row: span 2; }
+  .fl-company-connection[data-narrow=true] small { grid-area: 2 / 2; margin: 0; }
+}
+
+/* 폴더 목록만 먼저 줄여 메뉴와 관리자 링크를 유지한다. */
+@media (min-width: 761px) {
+  .fl-app-sidebar:not(.fl-app-sidebar--compact) {
+    gap: 10px !important;
+    padding-block: 12px 8px !important;
+  }
+  .fl-app-sidebar .fl-sidebar-access { padding-bottom: 6px; }
+  .fl-app-sidebar .fl-sidebar-body { container-type: size; }
+  .fl-sidebar-body .fl-shell-nav-group { gap: 2px; margin-bottom: 9px; }
+  .fl-sidebar-body .fl-shell-nav-label { line-height: 16px; padding-bottom: 2px; }
+  .fl-app-sidebar .fl-sidebar-body .fl-shell-nav-link { min-height: 34px; }
+  .fl-sidebar-body .fl-sidebar-folders {
+    /* 메뉴 8행, 그룹 제목 2행과 여백을 제외한 높이 */
+    max-height: clamp(108px, 100cqh - 356px, 320px);
+    scrollbar-width: thin;
+    margin-block: 3px 5px;
+  }
+}
+
+/* 위아래로 더 볼 수 있을 때만 목록 가장자리에 그림자가 남는다. */
+.fl-sidebar-folders {
+  --folder-edge: color-mix(in srgb, var(--fl-text) 18%, transparent);
+  overflow-x: hidden;
+  scroll-padding-block: 6px;
+  background:
+    linear-gradient(var(--fl-surface) 55%, transparent) top / 100% 20px no-repeat local,
+    linear-gradient(transparent, var(--fl-surface) 45%) bottom / 100% 20px no-repeat local,
+    linear-gradient(var(--folder-edge), transparent) top / 100% 10px no-repeat scroll,
+    linear-gradient(transparent, var(--folder-edge)) bottom / 100% 10px no-repeat scroll;
+}
+.fl-sidebar-folders button:focus-visible { outline-offset: -2px; }
+
+@media (min-width: 761px) and (max-height: 840px) {
+  .fl-app-sidebar:not(.fl-app-sidebar--compact) { gap: 8px !important; }
+  .fl-sidebar-body > .fl-shell-nav-group:first-child > .fl-shell-nav-label { display: none; }
+  .fl-app-sidebar .fl-sidebar-body .fl-shell-nav-link { min-height: 32px; }
+  .fl-sidebar-body .fl-sidebar-folders { max-height: clamp(108px, 100cqh - 320px, 260px); }
+  .fl-sidebar-folders > .fl-folder-tree-heading { margin: 3px 8px 2px !important; line-height: 16px; }
+  .fl-sidebar-folders:has(> .fl-folder-tree-heading) div > button {
+    min-height: 28px;
+    padding-block: 5px !important;
+  }
+  .fl-sidebar-folders > .fl-folder-tree-heading ~ button { margin-top: 2px !important; }
+}

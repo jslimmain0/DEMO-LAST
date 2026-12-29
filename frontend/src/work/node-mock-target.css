@@ -11,9 +11,10 @@ button.fl-target-link { font-size:12px; font-weight:600; white-space:nowrap; }
 .fl-target-picker header { gap:12px; }
 .fl-target-picker h2 { font-size:18px; margin:0; white-space:nowrap; }
 .fl-target-picker header span { font-size:13px; color:var(--fl-text-muted); overflow-wrap:anywhere; }
-.fl-target-picker header button { margin-left:auto; color:var(--fl-text); }
+.fl-target-picker header button { color:var(--fl-text); }
+.fl-target-picker header button:first-of-type { margin-left:auto; }
 .fl-target-search { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,3fr); gap:8px; }
-.fl-target-search select,.fl-target-search input {
+.fl-target-choice select,.fl-target-search select,.fl-target-search input {
   width:100%; min-width:0; background:var(--fl-surface); color:inherit; font:inherit;
   padding:9px; border:1px solid var(--fl-border); border-radius:7px;
 }
@@ -21,7 +22,6 @@ button.fl-target-link { font-size:12px; font-weight:600; white-space:nowrap; }
 .fl-target-list { max-height:min(48vh,454px); overflow:auto; min-width:0; }
 .fl-target-main { gap:12px; padding-right:10px; }
 .fl-target-main svg { flex:none; }
-.fl-target-main > small { flex:none; }
 .fl-target-item + .fl-target-item { border-top:1px solid var(--fl-border); }
 .fl-target-picker .fl-target-connect { display:grid; position:relative; min-width:0; flex:1; text-align:left; padding:12px 32px 12px 12px; gap:5px; color:inherit; overflow-wrap:anywhere; }
 .fl-target-picker button:disabled { opacity:.65; cursor:default; }
@@ -30,3 +30,14 @@ button.fl-target-link { font-size:12px; font-weight:600; white-space:nowrap; }
 .fl-target-routes { display:grid; margin:0 8px 9px; }
 .fl-target-routes button { justify-content:space-between; text-align:left; padding:7px 12px; }
 .fl-target-go { position:absolute; inset:0 7px 0 auto; display:flex; align-items:center; }
+.fl-target-picker footer,.fl-target-picker footer a,.fl-target-choice {
+  display:flex; align-items:center; justify-content:space-between; gap:10px; min-width:0;
+}
+.fl-target-picker footer a { font-size:12px; color:var(--fl-primary); gap:5px; white-space:nowrap; }
+.fl-target-state { display:grid; gap:5px; justify-items:end; white-space:nowrap; }
+.fl-target-picker .fl-target-start {
+  color:var(--fl-primary); border:1px solid currentColor; border-radius:6px;
+  white-space:nowrap; font-size:13px; font-weight:600; padding:7px 10px;
+}
+.fl-target-picker .fl-target-notice { color:var(--fl-text); }
+.fl-target-picker [role=alert] { color:var(--fl-fail); font-size:13px; overflow-wrap:anywhere; }

@@ -5,7 +5,7 @@ import { stepPorts, type StepTarget } from './stepEdit'
 import { typeLabel } from './nodeMeta'
 
 export type StepItem = NodeType | GraphNode
-export type Anchor = { x: number; y: number }
+export type Anchor = { x: number; y: number; trigger?: Pick<DOMRect,'left'|'right'|'top'|'bottom'> }
 export type Place = StepTarget | { kind: 'free'; position?: XYPosition }
 export interface StepOption { target: Place; title: string; detail?: string }
 
@@ -35,8 +35,10 @@ export function wireIndex(edges: Edge[]) {
 }
 
 export function atButton(element: Element) {
-  const { left, bottom, width } = element.getBoundingClientRect()
-  return { x: left + width / 2, y: bottom + 6 }
+  const edge = element.closest('.react-flow__edge')?.getAttribute('data-id')
+  const plus = edge && element.closest('.fl-canvas')?.querySelector('.fl-insert-step[data-edge="'+CSS.escape(edge)+'"]')
+  const { left, right, top, bottom, width } = (plus || element).getBoundingClientRect()
+  return { x: left + width / 2, y: bottom + 6, trigger: {left,right,top,bottom} }
 }
 export const stepType = (item: StepItem) => typeof item === 'string' ? item : item.type
 export const nameOf = (node?: Node) => node ? String(node.data.name || typeLabel(asGraphNode(node.data).type)) : '단계'
@@ -50,13 +52,18 @@ export function firstStepSource(nodes: Node[], edges: Edge[]) {
 }
 
 /** The named branch / track remains visible even when several wires meet the same destination. */
+export function wireTitle(edge: Edge, source?: Node, dest?: Node) {
+  const ports = source && (source.data.type === 'switch' || source.data.type === 'if')
+    ? stepPorts(asGraphNode(source.data)) : []
+  const port = ports.find(p => p.id === edge.sourceHandle)
+  const label = port && ports.some(p => p.id !== port.id && p.label === port.label)
+    ? port.label + ' · ' + port.id : port?.label
+  return nameOf(source) + (label ? ' · ' + label : '') + ' → ' + nameOf(dest)
+}
+
 export function edgeOption(edge: Edge, nodes: Node[]): StepOption {
-  const source = nodes.find(n => n.id === edge.source)
-  const dest = nodes.find(n => n.id === edge.target)
-  const ports = source ? stepPorts(asGraphNode(source.data)) : []
-  const port = ports.length > 1 ? ports.find(p => p.id === edge.sourceHandle)?.label : ''
-  const label = nameOf(source) + (port ? ' · ' + port : '')
-  return {target: {kind:'edge', edgeId:edge.id}, title:label + ' → ' + nameOf(dest), detail: '사이에 추가'}
+  const title = wireTitle(edge, nodes.find(n => n.id === edge.source), nodes.find(n => n.id === edge.target))
+  return {target: {kind:'edge', edgeId:edge.id}, title, detail: '사이에 추가'}
 }
 
 function nextPlaces(source: Node, nodes: Node[], edges: Edge[]) {

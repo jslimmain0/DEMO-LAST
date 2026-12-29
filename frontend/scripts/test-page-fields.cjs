@@ -23,7 +23,7 @@ const model = load('../src/work/model.ts', { '../lib/choiceFields': choices, '..
 const choiceField = load('../src/components/ChoiceField.tsx', { '../lib/choiceFields': choices, './choice-field.css': {}, './SearchSelect': { SearchSelect: 'search-select', SearchMultiSelect: 'search-multi' } })
 const helpers = load('../src/work/taskValues.ts', { './model': model, '../lib/choiceFields': choices })
 const { taskValues } = helpers
-const { TaskFields } = load('../src/work/TaskFields.tsx', { './taskValues': helpers, '../components/ChoiceField': choiceField, '../lib/choiceFields': choices })
+const { TaskFields } = load('../src/work/TaskFields.tsx', { '../components/AppIcon': {AppIcon:'icon'}, './taskValues': helpers, '../components/ChoiceField': choiceField, '../lib/choiceFields': choices })
 const fields = [
   { key: '수량', label: '주문 수량', kind: 'number' },
   { key: '이름', label: '받는 사람', kind: 'text', required: true },

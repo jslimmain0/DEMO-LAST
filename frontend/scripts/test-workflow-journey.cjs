@@ -410,7 +410,7 @@ function runFromResultPreview() {
     './model': { keysFor: () => [], statusNames: { SUCCEEDED: '실행 완료' } },
     './messageFields': { previewMessage: () => '' }, './previewValues': { previewValues: () => ({}) },
     './appScheme': { usesApp: () => false }, './AppSchemeSettings': {}, './AppHandoff': {}, './InputStage': {},
-    '../lib/fieldUndo': {}, '../components/NodeInputForm': {}, '../panels/PropertyPanel': {}, '../lib/choiceFields': {},
+    '../lib/fieldUndo': {}, '../components/NodeInputForm': { NodeInputForm: 'input-form' }, '../panels/PropertyPanel': {}, '../lib/choiceFields': {},
     './PageFields': {}, './TaskFields': {}, './TaskResults': {}, './taskValues': {},
   })
   const { InputPages } = load('work/InputPages.tsx')
@@ -430,6 +430,14 @@ function runFromResultPreview() {
   assert.deepEqual(actions, ['node:amount', 'start'], 'a start form precedes input nodes')
   props.screen.fields = []
   props.pages.direct = undefined
+  props.disabled = false
+  props.designer.focused = false
+  const indirectInput = () => walk(render(), n => n.type === 'input-form')[0].props
+  assert.equal(indirectInput().disabled, false, '앞에 다른 노드가 있어도 미리보기에서 입력한다')
+  assert.equal(indirectInput().onConfirm, undefined, '미리보기 값은 앞 노드를 거치는 실제 요청으로 전달하지 않는다')
+  props.designer.focused = true
+  assert.equal(indirectInput().disabled, true, '실제 실행에서는 입력을 요청하기 전까지 비활성')
+  props.designer.focused = false
   props.savingFirst = true
   button(result(), '저장 후 실행').props.onClick()
   assert.deepEqual(actions, ['node:amount', 'start', 'run'], 'a later input must not delay startup')

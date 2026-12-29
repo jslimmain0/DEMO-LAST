@@ -6,6 +6,28 @@ const now = () => new Date().toISOString()
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }) }
 const unsupported = () => fail(501, '프론트 mock 모드에서는 이 기능을 지원하지 않습니다. 실제 실행·외부 연결은 백엔드 모드에서 확인하세요.')
 
+function flowSummary(item, origin) {
+  const nodes = item.graph.nodes.filter(n => n.type !== 'group' && n.type !== 'note')
+  const byId = new Map(nodes.map(n => [n.id, n]))
+  const reached = new Set(nodes.filter(n => n.type === 'start').map(n => n.id))
+  const outgoing = new Map()
+  for (const { from, to } of item.graph.edges) {
+    if (!outgoing.has(from)) outgoing.set(from, [])
+    outgoing.get(from).push(to)
+  }
+  for (const id of reached) for (const to of outgoing.get(id) ?? []) if (byId.has(to)) reached.add(to)
+  const active = nodes.filter(n => reached.has(n.id))
+  const agents = active.filter(n => ['http', 'tcp'].includes(n.type))
+    .map(n => n.type === 'http' && n.reqMode === 'client' ? 'browser' : n.executionAgent ?? origin)
+  const inputStepCount = active.filter(n => n.type === 'input' || (n.type === 'wait' && !n.formAction?.trim() &&
+    n.waitTimeoutSec == null && n.callbackRespType == null && n.callbackRespBody == null && n.waitFields?.length)).length
+  return { ...item, nodeCount: nodes.length, nodeTypes: nodes.slice(0, 12).map(n => n.type),
+    nodeCats: nodes.slice(0, 12).map(n => n.cat ?? n.type),
+    nodeText: nodes.flatMap(n => [n.name, n.baseUrl, n.path]).filter(Boolean).join(' ').slice(0, 700),
+    hasTask: active.some(n => n.type !== 'start' && n.type !== 'end'),
+    inputStepCount, requestAgents: ['local', 'server', 'browser'].filter(a => agents.includes(a)) }
+}
+
 // shortcut: UI 개발용 메모리 데이터다, 실제 DB·실행 정확도 검증은 백엔드 통합 테스트를 사용한다.
 export function createMockApi({ origin = 'server', scenario = {}, central } = {}) {
   const timestamp = now()
@@ -118,11 +140,11 @@ export function createMockApi({ origin = 'server', scenario = {}, central } = {}
       if (id && method === 'DELETE') { if (index < 0) fail(404, '항목이 없습니다.'); list.splice(index, 1); return {} }
       if (resource === 'environments' && action === 'rename' && method === 'POST') { if (index < 0) fail(404, '환경이 없습니다.'); if (scoped(list).some(e => e.name === body.to)) fail(409, '환경 이름이 중복됩니다.'); list[index].name = body.to; return list[index] }
     }
-    if (resource === 'folders' && id === 'mock-servers' && method === 'PUT') {
+    if (resource === 'folders' && (id === 'mock-servers' || id === 'flows') && method === 'PUT') {
       const ids = action ? [action] : body.ids
-      const source = scoped(mocks)
+      const source = scoped(id === 'flows' ? flows : mocks)
       if (!Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length || ids.some(id => !source.some(m => m.id === id)) ||
-          (body.folderId && !scoped(folders).some(f => f.id === body.folderId))) fail(400, '같은 공간의 Mock과 폴더를 선택하세요.')
+          (body.folderId && !scoped(folders).some(f => f.id === body.folderId))) fail(400, '같은 공간의 항목과 폴더를 선택하세요.')
       for (const m of source) if (ids.includes(m.id)) m.folderId = body.folderId ?? null
       return {}
     }
@@ -133,7 +155,7 @@ export function createMockApi({ origin = 'server', scenario = {}, central } = {}
     const subAction = resource === 'plugins' ? no : action
     if (list) {
       if (['preview', 'try'].includes(itemId)) return unsupported()
-      if (!itemId && method === 'GET') return scoped(list).map(item => resource === 'flows' ? { ...item, nodeCount: item.graph.nodes.length, nodeTypes: item.graph.nodes.map(n => n.type), nodeCats: item.graph.nodes.map(n => n.cat ?? n.type) } : resource === 'folders' ? { ...item, flowCount: flows.filter(f => f.folderId === item.id).length, mockCount: mocks.filter(m => m.workspaceId === item.workspaceId && m.folderId === item.id).length } : resource === 'mock-servers' ? mockSummary(item) : resource === 'protocols' ? { ...item, encoding: item.spec.encoding, messageCount: item.spec.messages.length } : item)
+      if (!itemId && method === 'GET') return scoped(list).map(item => resource === 'flows' ? flowSummary(item, origin) : resource === 'folders' ? { ...item, flowCount: flows.filter(f => f.folderId === item.id).length, mockCount: mocks.filter(m => m.workspaceId === item.workspaceId && m.folderId === item.id).length } : resource === 'mock-servers' ? mockSummary(item) : resource === 'protocols' ? { ...item, encoding: item.spec.encoding, messageCount: item.spec.messages.length } : item)
       if ((!itemId || resource === 'flows' && id === 'import') && method === 'POST') {
         if (resource === 'flows' && id === 'import' && (!Array.isArray(body.nodes) || !Array.isArray(body.edges))) fail(400, 'nodes와 edges 배열이 필요합니다.')
         const item = { id: randomUUID(), name: body.name ?? '새 워크플로', workspaceId: body.workspaceId ?? workspaceId, createdAt: now(), updatedAt: now(), currentVersion: 1, myRole: 'OWNER' }

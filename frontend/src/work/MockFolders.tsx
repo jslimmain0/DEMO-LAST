@@ -11,8 +11,8 @@ import { apiErrorMessage } from '../lib/apiError'
 import { mockLocation } from '../lib/mockCatalog'
 import { DeliveryButton } from './Delivery'
 import { useTargetFolders } from './targetFolders'
-import { at } from './model'
-import { Link } from 'react-router-dom'
+import { at, folderFlowCounts } from './model'
+import { FolderViews } from './FolderViews'
 import type { MockFolderPickerState } from './useMockFolders'
 import './mock-folders.css'
 
@@ -78,13 +78,14 @@ export function MockFolders({ picker, servers, canEdit, select, onCollect }: {
     {current?.parentId && group
       ? <button type="button" className="mf-action" onClick={() => select(group.ws.id + ':' + current.parentId)}><AppIcon name="arrowLeft" size={14}/>상위 폴더</button>
       : value && <button type="button" className="mf-action" onClick={() => select('')}><AppIcon name="close" size={14}/>전체 보기</button>}
-    {current && source && <Link className="mf-action" to={at('/flows?folder='+current.id, source)} title="이 폴더의 워크플로 보기"><AppIcon name="flow" size={14}/>워크플로 보기</Link>}
+    {current && source && group && <FolderViews active="mocks" flowCount={folderFlowCounts(group.folders, group.paths).get(current.id) ?? 0} mockCount={counts.get(value) ?? 0}
+      otherHref={at('/flows?folder='+encodeURIComponent(current.id), source)}/>}
     {chosen && <button className="mf-action" type="button" onClick={() => setCreating(true)}><AppIcon name="plus" size={15}/>새 폴더</button>}
     {current && source && canManage && <>
+      {onCollect && <button type="button" className="mf-action" onClick={()=>{setMore(false);onCollect()}}><AppIcon name="folder" size={14}/>기존 Mock 가져오기</button>}
       <DeliveryButton showExport folder={current} source={source} onRemoved={()=>select(current.parentId && group ? group.ws.id + ':' + current.parentId : '')}/>
       <button type="button" className="mf-action" aria-label="폴더 관리" title="폴더 관리" aria-expanded={more} onClick={() => setMore(!more)}><AppIcon name="more" size={16}/></button>
       {more && <>
-        {onCollect && <button type="button" className="mf-action" onClick={()=>{setMore(false);onCollect()}}>기존 Mock 가져오기</button>}
         <button type="button" className="mf-action" onClick={() => setAsk({title:'폴더 이름 변경', input: {initial:current.name}, confirmLabel:'변경', onConfirm:name => void modify(name)})}>이름 변경</button>
         <button type="button" className="mf-action" onClick={() => setAsk({title:current.name+' 폴더 삭제', message:'워크플로와 Mock이 공유하는 폴더입니다. 안의 항목과 하위 폴더는 한 단계 위로 이동합니다.', danger:true, confirmLabel:'폴더만 삭제', onConfirm:() => void modify()})}>폴더 삭제</button>
       </>}

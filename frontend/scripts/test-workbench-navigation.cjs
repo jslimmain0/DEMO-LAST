@@ -10,7 +10,7 @@ const localStorage = { getItem: key => storage.get(key) ?? null, setItem: (key, 
 const scope = {
   current: { id: 'team-a', name: '결제팀', kind: 'TEAM', origin: 'server', myRole: 'EDITOR' },
   workspaces: [{ id: 'pc-id', name: '개인 공간', kind: 'PERSONAL', origin: 'local' }, { id: 'public', name: '공용', kind: 'PUBLIC', origin: 'server', myRole: 'EDITOR' }, { id: 'team-a', name: '결제팀', kind: 'TEAM', origin: 'server', myRole: 'EDITOR' }],
-  connected: true, remoteError: false, remoteKey: 'https://company:alice:true', scopeKey: 'server:https://company:alice:team-a', remoteLoading: false, login: 'alice',
+  localStatus: 'ready', connectionStatus: 'connected', connected: true, remoteError: false, remoteKey: 'https://company:alice:true', scopeKey: 'server:https://company:alice:team-a', remoteLoading: false, login: 'alice',
   select: (...args) => selections.push(args), agentApi: () => ({ adminApi: {}, workspacesApi: { create: () => {} } }),
 }
 const selections = [], serverFilters = []
@@ -22,6 +22,7 @@ const modules = {
   'react/jsx-runtime': { jsx, jsxs: jsx },
   'react-router-dom': { Link: 'link', useLocation: () => location },
   '@tanstack/react-query': { useQueryClient: () => ({ setQueryData(){} }), useQuery: () => ({ data: { admin: true, pendingCount: 1 } }) },
+  '../components/SettingsDialog': { SettingsDialog: 'settings-dialog' },
   './WorkspaceContext': { useWorkspace: () => scope },
   '../app/WorkspaceContext': { useWorkspace: () => scope },
   '../auth/AuthContext': { useAuth: () => ({ desktop, me: { username: 'alice' }, logout: () => {} }) },
@@ -62,9 +63,30 @@ assert.equal(link('시크릿').props['aria-current'], 'page')
 assert.equal(link('환경 변수').props['aria-current'], undefined, 'environment and secret tabs do not both appear active')
 scope.current = { ...scope.current, id: 'pc-id', origin: 'local' }
 scope.connected = false
+scope.connectionStatus = 'signedOut'
 tree = renderShell()
 assert.equal(walk(tree, node => node.type === 'link' && text(node) === '플러그인').length, 1, 'central resources stay discoverable from PC/offline')
-assert.match(text(tree), /내 PC에서 작업 중/)
+assert.match(text(tree), /내 PC사용 가능/)
+assert.match(text(tree), /회사 서버로그인 필요/)
+assert.doesNotMatch(text(tree), /내 PC에서 작업 중/)
+walk(tree, node => node.type === 'button' && text(node) === '회사 계정으로 로그인')[0].props.onClick()
+assert.equal(serverLogins, 1)
+serverLogins = 0
+scope.connectionStatus = 'unconfigured'
+scope.localStatus = 'unavailable'
+tree = renderShell()
+assert.doesNotMatch(text(tree), /사용 가능|회사 계정으로 로그인/)
+assert.match(text(tree), /내 PC확인 필요/)
+const settingsButton = walk(tree, node => node.type === 'button' && node.props['aria-label'] === '회사 서버 · 주소 설정 · 연결 설정')[0]
+settingsButton.props.onClick()
+const dialog = walk(renderShell(), node => node.type === 'settings-dialog')[0]
+assert.equal(dialog.props.initialTab, 'connection')
+dialog.props.onClose()
+scope.localStatus = 'ready'
+scope.connectionStatus = 'signedOut'
+desktop = undefined
+assert.doesNotMatch(text(renderShell()), /내 PC/)
+desktop = {}
 location = { pathname: '/mocks/server-id', search: '' }
 tree = renderShell()
 assert.equal(walk(tree, node => node.props?.className === 'fl-sidebar-folders' && text(node) === 'MOCK_NAVIGATOR').length, 1, 'Mock detail receives one contextual navigator')
@@ -77,6 +99,7 @@ pc.props.onClick()
 assert.deepEqual(selections.pop(), ['pc-id', 'local'])
 assert.equal(walk(tree, node => node.type === 'select')[0].props.disabled, true)
 scope.connected = true
+scope.connectionStatus = 'connected'
 tree = ResourceLocationBar({})
 walk(tree, node => node.type === 'select')[0].props.onChange({ target: { value: 'team-a' } })
 assert.deepEqual(selections.pop(), ['team-a', 'server'])

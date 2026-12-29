@@ -27,13 +27,17 @@
 .fl-pick-note:hover,.fl-step-tail:hover,.fl-add-start:hover,.fl-rejoin:hover {border-color:currentColor;box-shadow:var(--fl-shadow-lg)}
 .fl-canvas[data-picking=source] .react-flow__node:has(.target):hover .fl-editor-node,
 .fl-canvas[data-picking=target] .react-flow__node:has(.source):hover .fl-editor-node {outline:2px solid var(--fl-primary)}
+.fl-canvas .react-flow__edge:focus-visible .react-flow__edge-path {stroke:var(--fl-primary);stroke-width:3}
 .fl-wire-actions {position:absolute;pointer-events:all;display:flex;align-items:center;justify-content:center}
 .fl-wire-actions button {cursor:pointer;width:25px;height:25px;border-radius:50%;padding:0;display:grid;place-items:center;
   color:var(--fl-primary);background:var(--fl-surface);border:1px solid color-mix(in srgb,var(--fl-primary) 30%,var(--fl-border));box-shadow:var(--fl-shadow)}
 .fl-wire-actions button:hover,.fl-wire-actions button:focus-visible,.fl-wire-actions[data-selected=true] .fl-insert-step {
   background:var(--fl-action-primary-bg);border-color:var(--fl-action-primary-bg);color:var(--fl-action-primary-ink)
 }
+.fl-wire-actions .fl-change-wire {position:absolute;left:0;top:0;transform-origin:top left;box-sizing:border-box;
+  font:600 12px/15px var(--fl-font-ui);letter-spacing:0;word-break:keep-all;white-space:normal;border-radius:9px}
 .fl-wire-actions .fl-cut-wire {position:absolute;left:calc(100% + 5px);border-color:var(--fl-border);color:var(--fl-fail)}
+.fl-wire-actions[data-side=vertical] .fl-cut-wire {left:0;top:calc(100% + 5px)}
 .fl-wire-actions .fl-cut-wire:hover {background:var(--fl-surface-2);border-color:var(--fl-fail);color:var(--fl-fail)}
 .fl-palette-context {font-size:12px;color:var(--fl-primary);padding:3px 7px 6px;flex-shrink:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:600}
 .fl-palette-more {margin-top:6px;font-size:12px;color:var(--fl-text-muted);padding:9px 5px;white-space:normal;line-height:1.5;text-align:left}
@@ -62,7 +66,16 @@
 .fl-add-tabs {display:flex;align-items:center;gap:4px;padding:3px;border-radius:8px;margin:0 12px 11px;background:var(--fl-surface-2)}
 .fl-add-tabs button {flex:1;justify-content:center;padding:6px 4px;color:var(--fl-text-muted);font-size:12px}
 .fl-add-tabs button[aria-pressed=true] {background:var(--fl-surface);box-shadow:var(--fl-shadow);color:var(--fl-primary)}
-.fl-add-menu button.fl-remove-wire {flex-shrink:0;border-top:1px solid var(--fl-border);border-radius:0;color:var(--fl-fail);font-size:12px;padding:12px 16px;gap:6px}
+.fl-selected-wire {max-width:calc(100% - 24px)}
+.fl-selected-wire span {overflow:hidden;text-overflow:ellipsis}
+.fl-wire-menu {display:flex;flex-shrink:0;justify-content:space-between;gap:6px;border-top:1px solid var(--fl-border);padding:6px 8px}
+.fl-wire-menu button {padding:9px 10px;font-size:12px;gap:5px;white-space:nowrap}
+.fl-wire-menu button:hover {background:var(--fl-surface-hover)}
+.fl-wire-menu button.fl-edit-wire {color:var(--fl-primary);font-weight:650}
+.fl-wire-menu button.fl-remove-wire {color:var(--fl-fail)}
+.fl-add-menu[data-compact] header {padding:6px 10px}
+.fl-add-menu[data-compact] .fl-add-tabs,.fl-add-menu[data-compact] .fl-add-find {margin-bottom:5px}
+.fl-add-menu[data-compact] .fl-wire-menu {padding-block:2px}
 .fl-add-menu button.fl-remove-wire:hover {background:color-mix(in srgb,var(--fl-fail) 7%,var(--fl-surface))}
 @media(max-width:580px){.fl-first-step button {font-size:12px;gap:5px;padding:9px 7px}.fl-first-step button:last-child{padding:12px 5px}}
 

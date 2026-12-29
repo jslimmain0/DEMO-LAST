@@ -25,9 +25,30 @@ html[data-theme=dark] .fl-type-tile { background:color-mix(in srgb,var(--fl-tile
 .fl-canvas .fl-horizontal-controls { display:flex; flex-direction:row; border:1px solid var(--fl-border); border-radius:6px; box-shadow:var(--fl-shadow); }
 .fl-canvas .fl-horizontal-controls .react-flow__controls-button { width:30px; height:30px; border-bottom:0; border-right:1px solid var(--fl-border); }
 .fl-canvas .fl-horizontal-controls .react-flow__controls-button:last-child { border-right:0; }
+.fl-canvas .fl-horizontal-controls .fl-canvas-lock { width:auto; gap:4px; padding-inline:8px; font:inherit; font-size:12px; white-space:nowrap; }
+.fl-canvas .fl-horizontal-controls .fl-canvas-lock[aria-pressed=true] { color:var(--fl-primary); background:var(--fl-surface-2); font-weight:650; }
+.fl-canvas .fl-horizontal-controls .fl-canvas-zoom { width:46px; font:600 12px var(--fl-font-ui); font-variant-numeric:tabular-nums; }
+.fl-horizontal-controls:has(.fl-canvas-zoom[data-compact=true]) .fl-canvas-lock span { display:none; }
+/* 캔버스 축소 시 이름과 주요 값은 덜 줄인다. 행 높이는 고정해 연결선과 삽입 위치가 흔들리지 않게 한다. */
+.fl-canvas:has(.fl-canvas-zoom[data-scale=mid]) { --fl-node-title:17px; --fl-node-summary:14px; }
+.fl-canvas:has(.fl-canvas-zoom[data-scale=far]) { --fl-node-title:20px; --fl-node-summary:16px; }
+.fl-canvas .fl-task-title { font-size:var(--fl-node-title,14px); line-height:22px; }
+.fl-canvas .fl-task-subtitle { font-size:var(--fl-node-summary,12px); line-height:18px; }
+.fl-canvas .fl-task-header { padding-block:11px; }
+.fl-canvas .fl-terminal-label { font-size:var(--fl-node-summary,12px); }
+.fl-canvas .fl-editor-node .fl-agent-badge,
+.fl-canvas .fl-open-input-page { font-size:var(--fl-node-summary,12px); line-height:17px; }
+.fl-canvas .fl-task-footer { padding-left:12px; }
+.fl-canvas .fl-task-footer > .fl-open-input-page::before { content:none; }
 .fl-open-input-page {
   display: inline-flex; align-items: center; gap: 4px; margin-left: auto; padding: 4px 6px;
   border: none; border-radius: 6px; cursor: pointer; white-space: nowrap; background: transparent;
   color: var(--fl-primary); font-family: inherit; font-size: 12px; font-weight: 600;
 }
 .fl-open-input-page:is(:hover, :focus-visible) { background: var(--fl-surface-hover); }
+.fl-task-mock { display:flex; align-items:center; gap:5px; }
+.fl-task-mock > span, .fl-task-mock > code, .fl-task-mock-tcp {
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+.fl-task-mock > code { font:inherit; font-family:var(--fl-font-mono); color:var(--fl-text); }
+.fl-task-mock-tcp { max-width:130px; color:var(--fl-text-muted); }

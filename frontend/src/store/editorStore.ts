@@ -28,6 +28,8 @@ interface EditorState {
   focusTick: number
   focusId: string | null
   dirty: boolean
+  /** 자동 배치한 시작점만 있는 빈 초안은 저장 대상이지만 떠날 때 버릴 편집 내용은 없다. */
+  isUntouchedSeed: () => boolean
   palette: PaletteGroup[]
   // 워크스페이스 롤 읽기전용(VIEWER) — Editor 가 합성해 주입, 속성패널/캔버스 메뉴가 구독(전역 usePermissions 보완)
   readOnly: boolean
@@ -123,6 +125,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
   const HISTORY_MAX = 100
   // Compare only data that would actually be saved. Selection and measured card sizes do not create versions.
   let savedGraph: string | undefined
+  let initialSeed: string | undefined
   const changedAfter = (snapshot: Snapshot) => !savedGraph || JSON.stringify(graphOf({ ...get(), ...snapshot })) !== savedGraph
   let dragInProgress = false // 드래그는 시작 시 1회만 스냅샷(중간 이동은 흘려보냄 → undo 는 드래그 전 위치로)
   // Pair each canvas snapshot with the result of that command. Text edits do not push
@@ -180,6 +183,8 @@ export const useEditorStore = create<EditorState>()((set, get) => {
   focusTick: 0,
   focusId: null,
   dirty: false,
+  isUntouchedSeed: () => initialSeed !== undefined && get().nodes.length === 1 &&
+    JSON.stringify(graphOf(get())) === initialSeed,
   palette: [],
   readOnly: false,
   waitingNodeId: null,
@@ -199,6 +204,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
     const layoutDirection = graph.layoutDirection ?? (seeded ? 'TB' : undefined)
     const loaded = { flowName: name, nodes, edges, layoutDirection, palette: graph.palette ?? [] }
     savedGraph = seeded ? undefined : JSON.stringify(graphOf(loaded))
+    initialSeed = seeded ? JSON.stringify(graphOf(loaded)) : undefined
     set({ ...loaded, flowId, savedVersion, selectedId: null, newNodeFocusId: null, dirty: seeded, runView: null, past: [], future: [] })
   },
 
@@ -442,6 +448,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
   },
   markSaved: (savedVersion) => {
     savedGraph = JSON.stringify(graphOf(get()))
+    initialSeed = undefined
     set({ dirty: false, savedVersion })
   },
   selectedNode: () => {

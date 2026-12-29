@@ -35,3 +35,55 @@ assert.equal(focused.at(-1), 'fl-input-extra'); assert.equal(submitted.length, 2
 walk(tree, node => node.type === 'button' && node.props.children === '중단')[0].props.onClick()
 assert.equal(cancelled, 1)
 console.log('PASS: input prompt preserves IME and native controls, submits typed values, supports JSON Ctrl+Enter, focuses invalid fields and permits cancellation')
+
+// The editor reuses the same mounted form when switching to the focused runner.
+let explicitRun
+function preview() {
+  index = 0
+  return exported.NodeInputForm({ input, onConfirm: value => submitted.push(value), previewActions: run => { explicitRun = run } })
+}
+tree = preview()
+explicitRun()
+assert.equal(submitted.length, 2, 'explicit execution still checks malformed JSON')
+edit('extra', '{"ok":true}')
+tree = preview()
+tree.props.onKeyDown(key('INPUT'))
+tree.props.onKeyDown(key('TEXTAREA', { ctrlKey: true }))
+tree.props.onSubmit({ preventDefault() {} })
+assert.equal(submitted.length, 2, 'implicit submission in the editor never runs the workflow')
+explicitRun()
+assert.equal(submitted.length, 3)
+assert.equal(submitted.at(-1).amount, 456)
+tree = render()
+tree.props.onKeyDown(key('INPUT'))
+assert.equal(submitted.length, 4)
+assert.equal(submitted.at(-1).name, '한글 입력')
+
+const task = {}
+const form = { valid: false, value: '주문 123' }
+vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/work/TaskFields.tsx'), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX }
+}).outputText, {
+  exports: task, HTMLFormElement: { prototype: { reportValidity() { return this.valid } } },
+  require: name => ({
+    react: { useRef: () => ({ current: form }) }, 'react/jsx-runtime': { jsx, jsxs: jsx },
+    './taskValues': { taskValues: current => ({ name: current.value }) }
+  })[name] ?? {},
+})
+const start = focused => task.PageStartForm({ focused, screen: { fields: [], submit: '결제' }, savingFirst: true, onRun: value => submitted.push(value) })
+const editor = start(false)
+const actions = walk(editor, node => node.type === task.PreviewRunActions)[0]
+const button = walk(task.PreviewRunActions(actions.props), node => node.type === 'button')[0]
+assert.equal(button.props.type, 'button')
+assert.ok(button.props.children.includes('저장 후 실행'), 'custom labels cannot disguise the editor run button')
+button.props.onClick()
+assert.equal(submitted.length, 4, 'invalid form blocked')
+form.valid = true
+editor.props.onSubmit({ preventDefault() {} })
+assert.equal(submitted.length, 4, 'implicit start form submission ignored in preview')
+button.props.onClick()
+assert.equal(submitted.length, 5)
+assert.equal(submitted.at(-1).name, form.value)
+start(true).props.onSubmit({ preventDefault() {} })
+assert.equal(submitted.length, 6)
+console.log('PASS: editing forms require explicit validated execution, focused runners retain keyboard submission')

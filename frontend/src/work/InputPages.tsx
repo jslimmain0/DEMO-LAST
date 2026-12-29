@@ -15,9 +15,8 @@ import { messageFields, outputUses, previewMessage, type OutputUse } from './mes
 import { inputIssue } from '../lib/choiceFields'
 import { capturePreview, exampleValue, previewValues, type PreviewDraft } from './previewValues'
 import { PageFields } from './PageFields'
-import { TaskFields } from './TaskFields'
+import { PageStartForm, PreviewRunActions } from './TaskFields'
 import { TaskResults } from './TaskResults'
-import { taskValues } from './taskValues'
 import type { usePageDesigner } from './usePageDesigner'
 
 export interface PageExecution {
@@ -189,6 +188,9 @@ export function InputPages({ screen, designer, nodes, executedNodes, edges, page
   const backToStart = () => select(items[0].id)
   const done = completedInputs(execution, pages.steps)
   const startLabel = savingFirst && (!screen.submit || screen.submit === '실행') ? '저장 후 실행' : screen.submit?.trim() || '실행'
+  const runLabel = savingFirst ? '저장 후 실행' : '실제 실행'
+  const previewActions = (run: () => void) =>
+    <PreviewRunActions screen={screen} disabled={disabled} savingFirst={savingFirst} run={run}/>
   const visiblePage = running ? pending?.nodeId ?? 'busy' : active.id
   useEffect(() => {
     if (!designer.open) return
@@ -229,10 +231,10 @@ export function InputPages({ screen, designer, nodes, executedNodes, edges, page
         ? '앱 주소를 받으면 QR 코드가 표시됩니다. 결과 항목은 선택 사항입니다.'
         : '결과에 표시할 출력 필드를 선택하세요.'}</p>}
       {!ended && !focused && <div className="wk-actions">
-        <small>{inputFirst ? items[0].title : '실제 실행'}</small>
-        <button type="button" className="wk-btn primary" disabled={disabled}
+        <small>{inputFirst ? items[0].title : '실행 시 실제 요청을 보낼 수 있습니다.'}</small>
+        <button type="button" className="wk-btn" disabled={disabled}
           onClick={() => inputFirst ? onFirstInput(items[0].id) : onRun({})}>
-          <AppIcon name="play" size={15}/>{inputFirst ? '입력 후 실행' : startLabel}
+          <AppIcon name="play" size={15}/>{inputFirst ? '입력 후 실행' : runLabel}
         </button>
       </div>}
       {ended && <div className="wk-actions">
@@ -246,31 +248,23 @@ export function InputPages({ screen, designer, nodes, executedNodes, edges, page
         message={step ? previewMessage(step.node.waitMsg, position === index ? sources : [], example) || (position === 0 ? screen.description : undefined) : screen.description}
         aside={step?.branch && <small className="ip-branch"><AppIcon name="branch" size={14}/>{step.branch}</small>}/>
       {step ? <>
-        <NodeInputForm key={step.node.id} input={step.request} disabled={disabled || (!position && !direct)}
+        <NodeInputForm key={step.node.id} input={step.request} disabled={disabled || (focused && !direct)}
           onEdit={!disabled && !focused && position === index && step.request.fields.length ? editFromPreview : undefined}
           initial={previewValues(drafts.get(step.node.id), step.request)}
-          hint={direct && !focused ? savingFirst ? '저장 후 실제 실행' : '실제 실행' : undefined}
+          previewActions={!focused ? previewActions : undefined}
           autoFocus={focused && direct} submit={startLabel} onConfirm={direct ? values => onRun({}, { request: step.request, values }) : undefined}/>
         {!direct && <div className="wk-actions">
           {position === 0 ? <>
-            <small>앞 단계 실행 후 입력</small>
-            <button type="button" className="wk-btn primary" disabled={disabled} onClick={() => onRun({})}>
-              <AppIcon name="play" size={15}/>{startLabel}
+            <small>{focused ? '앞 단계 실행 후 입력' : '실행할 때는 앞 단계가 끝나면 다시 입력합니다.'}</small>
+            <button type="button" className={focused ? 'wk-btn primary' : 'wk-btn'} disabled={disabled} onClick={() => onRun({})}>
+              <AppIcon name="play" size={15}/>{focused ? startLabel : runLabel}
             </button>
           </> : <>
             <small>미리보기</small>
             <button type="button" className="wk-btn" onClick={backToStart} disabled={disabled}>첫 단계로</button>
           </>}
         </div>}
-      </> : <form className="fa-form" autoComplete="off" onSubmit={e => {
-        e.preventDefault()
-        if (!disabled) onRun(taskValues(e.currentTarget, screen.fields))
-      }}>
-        <TaskFields fields={screen.fields} disabled={disabled}/>
-        <div className="wk-actions"><small>실제 실행</small>
-          <button className="wk-btn primary" disabled={disabled} type="submit"><AppIcon name="play" size={15}/>{startLabel}</button>
-        </div>
-      </form>}
+      </> : <PageStartForm screen={screen} disabled={disabled} focused={focused} savingFirst={savingFirst} onRun={onRun}/>}
     </article>
   }
 
@@ -282,10 +276,10 @@ export function InputPages({ screen, designer, nodes, executedNodes, edges, page
           <strong>{screen.title}</strong>
           {!running && !focused && <div role="group" aria-label="단계 미리보기">
             <button type="button" aria-label="이전 화면" disabled={!index || disabled} onClick={() => select(items[index-1].id)}>
-              <AppIcon name="chevronLeft" size={16}/></button>
+              <AppIcon name="chevronLeft" size={16}/>이전</button>
             <span>미리보기　{index+1} / {items.length}</span>
             <button type="button" aria-label="다음 화면" disabled={index === items.length - 1 || disabled}
-              onClick={() => select(items[index+1].id)}><AppIcon name="chevronRight" size={16}/></button>
+              onClick={() => select(items[index+1].id)}>다음<AppIcon name="chevronRight" size={16}/></button>
           </div>}
         </div>}
         {(running || active.id === 'results') && <AppHandoff nodes={executedNodes ?? nodes} execution={execution}/>}

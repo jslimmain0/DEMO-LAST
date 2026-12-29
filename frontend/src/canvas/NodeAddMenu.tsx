@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
+import type { Connection, Edge } from '@xyflow/react'
 import type { GraphNode, NodeType } from '../api/types'
 import { AppIcon, NodeTypeIcon } from '../components/AppIcon'
 import { useEditorStore } from '../store/editorStore'
@@ -9,6 +10,8 @@ import { asGraphNode } from './graphAdapter'
 import { PALETTE } from './nodeFactory'
 import { typeLabel } from './nodeMeta'
 import { linkTargets } from './stepEdit'
+import { stepMenuPosition } from './stepMenuPosition'
+import { wireChoices, type WireEnd } from './wireEdit'
 import { allowedAt, insertionPorts, isTask, nameOf, type Anchor, type Place, type StepItem, type StepOption } from './stepTargets'
 
 export interface StepMenu {
@@ -18,7 +21,9 @@ export interface StepMenu {
   connectionKey: string
   item?: StepItem
   existingId?: string
-  returnFocus?: HTMLElement
+  flowId: string | null
+  editWire?: boolean
+  returnFocus?: HTMLElement | SVGElement
 }
 
 interface Row {
@@ -32,7 +37,8 @@ const aliases: Partial<Record<NodeType,string>> = {
   transform:'가공 변환', form:'결제 결제창 팝업', wait:'응답 대기 콜백', tcp:'전문 소켓', end:'종료 완료', note:'주석 메모',
 }
 
-export function NodeAddMenu({ menu, onPick, onClose }: {
+export function NodeAddMenu({ menu, onPick, onWire, onClose }: {
+  onWire: (edge:Edge,connection:Connection | null)=>void
   menu: StepMenu; onPick: (place:Place,item:StepItem,id?:string,port?:string)=>void; onClose: () => void
 }) {
   const steps = useStepActions()
@@ -49,10 +55,14 @@ export function NodeAddMenu({ menu, onPick, onClose }: {
   const templates = useEditorStore(s=>s.palette)
   const target = choice?.target
   const edge = target?.kind === 'edge' ? edges.find(e=>e.id === target.edgeId) : undefined
+  const [wireEnd,setWireEnd] = useState<WireEnd | undefined>(menu.editWire ? 'target' : undefined)
+  const wires = useMemo(()=>edge && wireEnd ? wireChoices(nodes,edges,edge,wireEnd) : [],[nodes,edges,edge,wireEnd])
   const reset = () => { setActive(0); setQuery(''); field.current?.focus() }
-  const canBack = choice && (menu.askPlace || (branch && !menu.item))
+  const editWire = (end:WireEnd) => { setWireEnd(end); reset() }
+  const canBack = wireEnd ? !menu.editWire : choice && (menu.askPlace || (branch && !menu.item))
   const back = () => {
-    if (branch && !menu.item) setBranch(undefined)
+    if (wireEnd) setWireEnd(undefined)
+    else if (branch && !menu.item) setBranch(undefined)
     else { setChoice(undefined); setBranch(undefined); setExisting(false) }
     reset()
   }
@@ -79,7 +89,10 @@ export function NodeAddMenu({ menu, onPick, onClose }: {
   const other = existing && old.length > 0
   let heading = '단계 추가'
   let options: Row[] = []
-  if (!choice) {
+  if (wireEnd && edge) {
+    heading = '연결 변경'
+    options = wires.map(({connection,...row})=>({...row,action:()=>onWire(edge,connection)}))
+  } else if (!choice) {
     heading = '연결할 위치'
     options = menu.options.map((op,i)=>({id:'place-'+i,title:op.title,detail:op.detail,action:()=>select(op,menu.item,menu.existingId)}))
   } else if (branch) {
@@ -136,41 +149,48 @@ export function NodeAddMenu({ menu, onPick, onClose }: {
     const place = () => {
       const el=panel.current
       if (!el) return
-      const room = window.innerWidth - el.offsetWidth - 8
-      let left = menu.at.x - 32
+      const viewport = window.visualViewport
+      const left = viewport?.offsetLeft ?? 0, top = viewport?.offsetTop ?? 0
+      const screen = {left,top,right:left+(viewport?.width ?? window.innerWidth),bottom:top+(viewport?.height ?? window.innerHeight)}
+      const canvas = document.querySelector('.fl-editor-stage .fl-canvas')
       const ids = edge ? [edge.source, edge.target] : target && target.kind!=='free' && target.kind!=='edge' ? [target.source] : []
       const boxes = ids.flatMap(id=>{
         const node = document.querySelector<HTMLElement>('.fl-canvas .react-flow__node[data-id="'+CSS.escape(id)+'"]')
         const box = (node?.querySelector('.fl-first-step') ?? node)?.getBoundingClientRect()
         return box ? [box] : []
       })
-      if (boxes.length) {
-        // Keep the names on both sides of a wire visible while choosing a step.
-        const rightOf = Math.max(...boxes.map(b=>b.right))+14
-        const leftOf = Math.min(...boxes.map(b=>b.left))-14-el.offsetWidth
-        if (left < rightOf && left > leftOf) {
-          if (rightOf<=room && (leftOf<8 || menu.at.x>=window.innerWidth/3)) left=rightOf
-          else if (leftOf>=8) left=leftOf
-        }
-      }
-      el.style.left=Math.max(8,Math.min(left,room))+'px'
-      el.style.top=Math.max(8,Math.min(menu.at.y,window.innerHeight-el.offsetHeight-8))+'px'
+      el.style.maxWidth = Math.max(0,screen.right-left-16)+'px'
+      el.style.removeProperty('max-height')
+      const position = stepMenuPosition(menu.at,{width:el.offsetWidth,height:el.offsetHeight},screen,boxes,canvas?.getBoundingClientRect())
+      el.style.left=position.left+'px'
+      el.style.top=position.top+'px'
+      el.style.maxHeight=position.maxHeight+'px'
+      el.toggleAttribute('data-compact',position.maxHeight<300)
     }
     place()
     window.addEventListener('resize',place)
-    return ()=>window.removeEventListener('resize',place)
-  },[menu.at,choice,branch,other,edge,target])
+    window.visualViewport?.addEventListener('resize',place)
+    window.visualViewport?.addEventListener('scroll',place)
+    return ()=>{
+      window.removeEventListener('resize',place)
+      window.visualViewport?.removeEventListener('resize',place)
+      window.visualViewport?.removeEventListener('scroll',place)
+    }
+  },[menu.at,choice,branch,other,edge,target,wireEnd])
   useEffect(()=>{
     panel.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({block:'nearest'})
-  },[index,query,other,branch,choice])
-  const tabs = choice && !branch && old.length>0
+  },[index,query,other,branch,choice,wireEnd])
+  const tabs = choice && !branch && !wireEnd && old.length>0
+  const description = choice && choice.target.kind !== 'free' && choice.target.kind !== 'first' ? choice.title : undefined
+  const endpoint = wireEnd === 'source' ? '출발 노드' : '도착 노드'
+  const search = wireEnd ? endpoint+' 검색' : '단계 검색'
   return createPortal(<div className="fl-add-shade" onMouseDown={e=>{if(e.target===e.currentTarget) dismiss()}}
     onClick={e=>e.stopPropagation()} onContextMenu={e=>{e.preventDefault();dismiss()}}>
-    <div ref={panel} role="dialog" aria-modal="true" aria-label={heading} className="fl-add-menu nokey" onKeyDown={onKey}>
+    <div ref={panel} role="dialog" aria-modal="true" aria-label={heading} aria-describedby={description ? id+'-place' : undefined} className="fl-add-menu nokey" onKeyDown={onKey}>
       <header>
         {canBack && <button type="button" aria-label="이전 선택으로" onClick={back}><AppIcon name="arrowLeft" size={16}/></button>}
         <div><strong>{heading}</strong>
-          {choice && choice.target.kind !== 'free' && choice.target.kind !== 'first' && <small title={choice.title}>{choice.title}</small>}
+          {description && <small id={id+'-place'} title={description}>{description}</small>}
         </div>
         <button type="button" aria-label="닫기" onClick={dismiss}><AppIcon name="close" size={16}/></button>
       </header>
@@ -178,24 +198,33 @@ export function NodeAddMenu({ menu, onPick, onClose }: {
         <button type="button" aria-pressed={!other} onClick={()=>{setExisting(false);reset()}}>새 단계</button>
         <button type="button" aria-pressed={other} onClick={()=>{setExisting(true);reset()}}>기존 노드 {old.length}</button>
       </div>}
+      {wireEnd && <div className="fl-add-tabs" role="group" aria-label="변경할 위치">
+        <button type="button" aria-pressed={wireEnd==='target'} onClick={()=>editWire('target')}>도착 노드</button>
+        <button type="button" aria-pressed={wireEnd==='source'} onClick={()=>editWire('source')}>출발 노드 · 경로</button>
+      </div>}
       <label className="fl-add-find"><AppIcon name="search" size={16}/>
-        <input ref={field} autoFocus role="combobox" aria-label="단계 검색" aria-expanded aria-controls={id}
+        <input ref={field} autoFocus role="combobox" aria-label={search} aria-expanded aria-controls={id}
           aria-autocomplete="list" aria-activedescendant={rows[index]?id+'-'+index:undefined}
-          placeholder={branch ? '경로 검색' : other || !choice ? '이름 검색' : '단계 검색'}
+          placeholder={wireEnd ? search : branch ? '경로 검색' : other || !choice ? '이름 검색' : '단계 검색'}
           value={query} onChange={e=>{setQuery(e.target.value);setActive(0)}}/>
       </label>
       <div className="fl-add-list" role="listbox" id={id} aria-label={heading}>
         {rows.map((row,i)=><button role="option" aria-selected={index===i} key={row.id} type="button"
-          tabIndex={-1} id={id+'-'+i} onPointerMove={()=>setActive(i)} onClick={row.action} title={row.title}>
+          tabIndex={-1} id={id+'-'+i} onPointerMove={()=>setActive(i)} onClick={row.action} title={wireEnd && row.detail ? row.title+' · '+row.detail : row.title}>
           {row.type ? <NodeTypeIcon type={row.type} size={28}/> : row.id==='mock'
             ? <span className="fl-mock-icon"><AppIcon name="folder" size={17}/></span> : <AppIcon name="arrowRight" size={16}/>}
           <span>{row.title}</span>{row.detail && <small>{row.detail}</small>}
         </button>)}
-        {!rows.length && <p>검색 결과가 없습니다.</p>}
+        {!rows.length && <p role="status">{wireEnd && !wires.length
+          ? wireEnd==='target' ? '연결할 다른 도착 노드가 없습니다.' : '연결할 다른 출발 노드나 경로가 없습니다.'
+          : '검색 결과가 없습니다.'}</p>}
       </div>
-      {edge && !branch && !other && <button className="fl-remove-wire" type="button" onClick={()=>{
-        useEditorStore.getState().removeEdge(edge.id); onClose()
-      }}><AppIcon name="close" size={14}/>연결 삭제</button>}
+      {edge && !branch && <footer className="fl-wire-menu">
+        {wireEnd
+          ? <button type="button" onClick={dismiss}>취소</button>
+          : <button className="fl-edit-wire" type="button" onClick={()=>editWire('target')}><AppIcon name="arrows" size={15}/>연결 변경</button>}
+        <button className="fl-remove-wire" type="button" onClick={()=>onWire(edge,null)}><AppIcon name="close" size={14}/>연결 삭제</button>
+      </footer>}
     </div>
   </div>,document.body)
 }

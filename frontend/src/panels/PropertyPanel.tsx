@@ -36,7 +36,7 @@ import { appUrl } from '../lib/appBase'
 import { fieldsToRaw, rawToFields, headersToRaw, rawToHeaders } from '../lib/bodyConvert'
 import { duplicateKeys, parseOutputKeys } from '../lib/bulkPaste'
 import { parseCurl, toCurl } from '../lib/curl'
-import { addressPrompt, addressQuery, invalidHttpScheme, invalidSchemeHint, missingHttpAddress, mockRuntimeAddress, queryFields, requestUrlTemplate } from '../lib/httpAddress'
+import { addressPrompt, addressQuery, invalidHttpScheme, invalidSchemeHint, missingHttpAddress, mockRuntimeAddress, mockTargetLabel, queryFields, requestUrlTemplate } from '../lib/httpAddress'
 import { computeReachInfo, isUnreachableExecutable } from '../lib/reachable'
 import { useEnvStore, useEnvironment } from '../lib/environments'
 import { useRunInput, useRunInputActions } from '../lib/runInput'
@@ -129,10 +129,11 @@ function respTypeLabel(rt: RespType): string {
 }
 export type NodeTest = { key: string; context: string; source: GraphNode | null; result: SingleNodeRunResult | null }
 
-export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageResults, width = 360, modal = false, onExpand, onCloseModal, onCollapse, execution, nodeTest, setNodeTest }: {
+export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageResults, onPreviewInput, width = 360, modal = false, onExpand, onCloseModal, onCollapse, execution, nodeTest, setNodeTest }: {
   execution: ExecutionDetail | null
   nodeTest: NodeTest | null
   setNodeTest: Dispatch<SetStateAction<NodeTest | null>>
+  onPreviewInput?: (nodeId: string) => void
   pageResultKeys?: string[]; onPageResults?: (source:string)=>void
   canvasLocked?: boolean; width?: number | string; modal?: boolean; onExpand?: () => void; onCloseModal?: () => void; onCollapse?: () => void
 }) {
@@ -529,8 +530,10 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
   // Base URL 과 Path 는 분리 입력(백엔드 build() 가 base+path 를 이어붙임). 각각 토큰({{ 키@노드 }}) 혼합 가능.
   // baseUrlValue = base 부분만(토큰화 가능한 구 bound 는 토큰 문자열로 표시). mergedUrl = base+path 파생값(cURL·미리보기·쿼리분리용).
   const usesMock = !!node.agentMock?.trim() && !isBrowserRequest(node)
-  const mockAddress = usesMock && resources.available && !mockFleet.isError
-    ? mockRuntimeAddress(mockFleet.data, resources.agent, resources.workspaceId, node) : undefined
+  const knownMocks = resources.available && !mockFleet.isError ? mockFleet.data : undefined
+  const mockLabel = usesMock ? mockTargetLabel(knownMocks, resources.workspaceId, node) : undefined
+  const mockAddress = usesMock && node.type === 'http'
+    ? mockRuntimeAddress(knownMocks, resources.agent, resources.workspaceId, node) : undefined
   const baseUrlValue = usesMock ? '' : node.baseUrlBound ? bindingToToken(node.baseUrlBound) : (node.baseUrl ?? '')
   const mergedUrl = baseUrlValue + (node.path ?? '')
 
@@ -639,7 +642,7 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
 
   // 요청 미리보기 — 보이는 것 = 보내는 것 (쿼리는 URL 에 붙이고, 백엔드가 자동 붙이는 Content-Type 도 포함)
   const requestUrl = previewOpen ? requestUrlTemplate(mergedUrl, node) : ''
-  const previewUrl = usesMock ? mockAddress ?? `Mock · ${node.agentMock}${requestUrl}` : requestUrl
+  const previewUrl = usesMock ? mockAddress ?? `${mockLabel} → ${requestUrl || '/'}` : requestUrl
   const copyCurl = () => copyText(toCurl({ method, url: requestUrlTemplate(mergedUrl, node), headers: headerList(), body: hasBody ? currentBody() : '' }), 'cURL을 복사했습니다.')
   const previewHeaders = (() => {
     const hs = headerList().map((h) => ({ ...h }))
@@ -901,7 +904,7 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
       {source === 'local' ? '내 PC' : '서버'} · {agentEnvName || '공통 환경'}
     </span>
   )
-  const outputTitle = <div className="fl-output-title">
+  const outputTitle = <div className="fl-node-fields-title">
     <span>출력 필드 {node.outputs?.filter(o=>o.key.trim()).length || ''}</span>
     {canEdit && !unreachable && onPageResults && !singleRunning && publicResultKeys(node).length>0 &&
       <button type="button" onClick={()=>onPageResults(node.id)}>페이지 결과 설정<AppIcon name="arrowRight" size={14}/></button>}
@@ -1143,7 +1146,7 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
             </span>
           )
           const baseUrlEl = usesMock ? <div className="fl-http-mock">
-            <code>Mock · {node.agentMock}</code>
+            <code title={'Mock ID '+node.agentMock}>{mockLabel}</code>
             {canEdit && <button type="button" className="fl-target-link"
               onClick={() => update(id, { agentMock: undefined, baseUrl: '', baseUrlBound: null })}>주소 직접 입력</button>}
           </div> : node.baseUrlBound && !isTokenizable(node.baseUrlBound) ? (
@@ -1555,7 +1558,7 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
 
         {node.type === 'tcp' && (() => {
           const reqCol = (
-            <TcpRequestPanel node={node} update={(p) => update(id, p)} sources={sources} canEdit={canEdit}
+            <TcpRequestPanel node={node} mockLabel={mockLabel} update={(p) => update(id, p)} sources={sources} canEdit={canEdit}
               preview={tcpPreview?.result ?? null} previewErr={tcpPreview?.error ?? null} onPreview={runTcpPreview} />
           )
           const respCol = (
@@ -1707,7 +1710,11 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
 
         {node.type === 'input' && (
           <div key={'input:' + id} ref={firstFieldRoot} data-input-settings={id}>
-            <label style={label}>입력 항목</label>
+            <div className="fl-node-fields-title">
+              <span>입력 항목</span>
+              {canEdit && onPreviewInput && !singleRunning && reachInfo.reachable.has(id) &&
+                <button type="button" onClick={() => onPreviewInput(id)}>페이지 미리보기<AppIcon name="arrowRight" size={14}/></button>}
+            </div>
             <WaitFieldsEditor fields={node.waitFields ?? []} readOnly={!canEdit} onChange={(waitFields) => update(id, { waitFields })} />
             {(node.waitFields ?? []).filter((f) => f.key?.trim()).length === 0 && <p style={{ ...hintP, color: 'var(--fl-put)', marginTop: 6 }}>⚠ 입력 필드가 없습니다 — 최소 1개(키)를 추가하세요.</p>}
             <details className="fl-editor-node-tools">

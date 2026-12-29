@@ -29,8 +29,8 @@ export function outputsFor(spec: ProtocolSpec, key: string | undefined): NodeOut
   return fieldsOf(spec, key).filter((f) => f.type !== 'length').map((f) => ({ key: f.name, type: 'string' }))
 }
 
-export function TcpRequestPanel({ node, update, sources, canEdit, preview, previewErr, onPreview }: {
-  node: GraphNode; update: Update; sources: BindableSource[]; canEdit: boolean
+export function TcpRequestPanel({ node, mockLabel, update, sources, canEdit, preview, previewErr, onPreview }: {
+  node: GraphNode; mockLabel?: string; update: Update; sources: BindableSource[]; canEdit: boolean
   preview: ProtocolPreview | null; previewErr: string | null; onPreview: () => void
 }) {
   const resources = useNodeResources(node)
@@ -56,7 +56,7 @@ export function TcpRequestPanel({ node, update, sources, canEdit, preview, previ
         <NodeMockTarget node={node} disabled={!canEdit} update={update}/>
       </div>
       {node.agentMock ? <div style={{ fontSize: 12, lineHeight: 1.6 }}>
-        <span style={{ color: 'var(--fl-text-muted)' }}>Mock · {node.agentMock}</span>
+        <span title={'Mock ID '+node.agentMock} style={{ color: 'var(--fl-text-muted)', overflowWrap: 'anywhere' }}>{mockLabel ?? 'Mock ID '+node.agentMock}</span>
         <button type="button" disabled={!canEdit} style={{ ...singleBtn, marginTop: 6 }} onClick={() => update({ agentMock: undefined, tcpHost: '', tcpPort: undefined, tcpPortEnvKey: undefined })}>주소 직접 입력</button>
       </div> : <>
       <HostPortInput node={node} update={update} canEdit={canEdit} />

@@ -36,7 +36,7 @@ const byLabel = (tree, label) => find(tree, node => node.props?.['aria-label'] =
 const button = (tree, label) => find(tree, node => node.type === 'button' && text(node).trim() === label)
 const enter = (composing = false) => ({ key: 'Enter', keyCode: composing ? 229 : 13, nativeEvent: { isComposing: composing }, preventDefault() {} })
 const saved = new Map(), notices = []
-let id = 0, canEdit = true
+let id = 0, canEdit = true, mockFleet
 function load(file, modules = {}, extra = '') {
   const exports = {}, code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src', file), 'utf8') + extra, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText
   vm.runInNewContext(code, { exports, require: name => modules[name] ?? {}, localStorage: { getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value) }, navigator: { clipboard: { writeText: async value => clipboard.push(value) } }, setTimeout, clearTimeout, structuredClone,
@@ -68,10 +68,10 @@ Object.assign(modules, {
   '../app/WorkspaceContext': { useApi: () => api, useWorkspace: () => scope },
   '../lib/responseMapping': load('lib/responseMapping.ts', { './bulkPaste': bulk }), './ResponseMapping': { ResponseMapping: 'mapping' },
   '../lib/frontendMock': { FRONTEND_MOCK: true }, '../auth/AuthContext': { usePermissions: () => ({ canEdit }) },
-  '@tanstack/react-query': { useQueryClient: () => ({ invalidateQueries() {} }), useQuery: options => ({ data: options.queryKey[0] === 'lastNodeRun' ? null : [], isSuccess: true }) }, axios: { isAxiosError: () => false },
-  '../canvas/graphAdapter': { asGraphNode: value => value }, '../canvas/nodeMeta': { typeLabel: type => type, METHOD_COLOR: {}, catColor: () => 'black' },
+  '@tanstack/react-query': { useQueryClient: () => ({ invalidateQueries() {} }), useQuery: options => ({ data: options.queryKey[0] === 'lastNodeRun' ? null : options.queryKey[0] === 'mock-fleet' ? mockFleet : [], isSuccess: true }) }, axios: { isAxiosError: () => false },
+  '../canvas/graphAdapter': { asGraphNode: value => value }, '../canvas/nodeMeta': { typeLabel: type => type, typeIcon: () => '', METHOD_COLOR: {}, catColor: () => 'black' },
   '../lib/environments': { useEnvironment: () => ({ prepareForRun: async () => { order.push('prepare'); await preparation }, activeEnvVars: () => ({}), activeEnvName: () => '개발', activeEnvSource: () => 'local' }), useEnvStore: () => ({ active: '개발', envs: { 개발: {} } }) },
-  '../lib/runInput': { useRunInput: () => inputVariables, useRunInputActions: () => ({ activeInputVars: () => ({ ...inputVariables }) }) }, '../store/editorStore': { useEditorStore }, '../lib/reachable': { computeReachInfo: () => ({}), isUnreachableExecutable: () => false },
+  '../lib/runInput': { useRunInput: () => inputVariables, useRunInputActions: () => ({ activeInputVars: () => ({ ...inputVariables }) }) }, '../store/editorStore': { useEditorStore }, '../lib/reachable': load('lib/reachable.ts'),
   '../binding/upstream': { bindableSources: () => [] }, '../binding/TokenInput': { TokenInput: 'token-input' },
   './KeyValueEditor': { KeyValueEditor: 'key-value' },
   '../lib/useTransformCatalog': { useTransformCatalog: () => ({ query: { data: [] } }) },
@@ -100,7 +100,7 @@ const mockPicker = load('work/NodeMockTarget.tsx', {
   '../auth/AuthContext': { useAuth: () => ({ desktop: true }) },
   '../components/AgentSettings': { nodeAgent: () => 'local' },
   './targetFolders': { useTargetFolders: () => ({ data: new Map() }) },
-  './mockTarget': load('work/mockTarget.ts', { './model': load('work/model.ts') }),
+  './mockTarget': load('work/mockTarget.ts', { './model': load('work/model.ts', { '../lib/catalog': load('lib/catalog.ts') }) }),
   '@tanstack/react-query': {
     useQueryClient: () => ({ getQueryData() {} }),
     useQuery: ({ queryKey }) => queryKey[0] === 'mock-fleet' ? { data: { workspaces: [], servers: [{
@@ -200,6 +200,12 @@ async function testHttpAddress() {
   assert.equal(button(choose(tree), '경로 선택'), undefined)
   tree = panel()
   assert.equal(node.agentMock, 'pay')
+  assert.match(text(tree), /Mock ID pay/)
+  mockFleet = { servers: [{ workspaceId: 'pc', kind: 'HTTP', readable: true, name: '결제 응답 샘플', slug: 'pay' }] }
+  tree = panel()
+  assert.match(text(tree), /Mock 결제 응답 샘플/)
+  assert.equal(token(tree, '요청 경로').props.value, '/approve')
+  mockFleet = undefined
   assert.equal(node.method, 'POST')
   assert.equal(node.path, '/approve')
   assert.equal(button(tree, '본문').props['aria-pressed'], true)
@@ -264,6 +270,30 @@ async function testHttpAddress() {
   document.activeElement = document.body
   assert.deepEqual(captionActions, ['focus', 'select'], 'no repeat, custom label, locked or displaced focus')
   panel.unmount()
+  const previews = []
+  const props = { modal: false, nodeTest: null, setNodeTest() {}, onPreviewInput: id => previews.push(id) }
+  const inspector = renderer(() => property.PropertyPanel(props))
+  const preview = () => button(inspector(), '페이지 미리보기')
+  assert.equal(preview(), undefined, 'a draft without a start node has no input page')
+  store.nodes = [{ id: 'start', data: { id: 'start', type: 'start' } }, ...store.nodes]
+  assert.equal(preview(), undefined, 'disconnected steps have no preview')
+  store.edges = [{ source: 'start', target: node.id }]
+  const beforePreview = order.length
+  preview().props.onClick()
+  props.modal = true
+  preview().props.onClick()
+  assert.deepEqual(previews, [node.id, node.id])
+  assert.equal(order.length, beforePreview, 'preview never saves or starts execution')
+  props.canvasLocked = true
+  assert.equal(preview(), undefined)
+  props.canvasLocked = false
+  store.readOnly = true
+  assert.equal(preview(), undefined)
+  store.readOnly = false
+  props.onPreviewInput = undefined
+  assert.equal(preview(), undefined, 'no preview while execution blocks navigation')
+  store.edges = []
+  inspector.unmount()
   console.log('PASS: new URL focus, one-paste URL, safe query movement, explicit root route, one-action Mock and cURL request tabs')
 }
 function testConditionBuilder() {

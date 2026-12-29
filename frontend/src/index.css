@@ -217,12 +217,19 @@ code, kbd, pre, samp { font-family: var(--fl-font-mono); letter-spacing: 0; }
 .fl-env-switcher > .fl-env-trigger:not(:only-child) { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .fl-env-trigger { width: auto; min-width: 0; max-width: 220px; justify-content: flex-start; }
 .fl-env-trigger > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.fl-env-switcher .fl-env-trigger, .fl-editor-toolbar .fl-request-trigger { min-height: 40px; padding: 4px 10px; gap: 10px; }
+.fl-run-setting { display: flex; flex-direction: column; text-align: left; gap: 1px; min-width: 0; line-height: 1.23; }
+.fl-run-setting small { color: var(--fl-text-muted); font-size: 11px; font-weight: 500; }
+.fl-run-setting b { font-size: 13px; font-weight: 650; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fl-env-menu__context { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; padding: 4px 6px; font-size: 13px; }
+.fl-env-menu__context span { color: var(--fl-text-muted); font-size: 12px; }
 .fl-env-trigger[aria-expanded='true'], .fl-env-trigger--active { border-color: var(--fl-primary); background: var(--fl-surface-2); }
 .fl-env-menu { background: var(--fl-surface); border: 1px solid var(--fl-control-border); border-radius: var(--fl-radius); box-shadow: var(--fl-shadow-lg); padding: 8px; z-index: 91; display: flex; flex-direction: column; gap: 6px; }
 .fl-env-menu__item { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; text-align: left; padding: 8px 10px; border: 0; border-radius: var(--fl-radius-sm); background: transparent; color: var(--fl-text); font: inherit; font-size: var(--fl-fs-sm); }
 .fl-env-menu__item:hover, .fl-env-menu__item[aria-pressed='true'] { background: var(--fl-surface-2); }
 .fl-env-menu__item[aria-pressed='true'] { font-weight: 600; }
 .fl-env-menu__name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.fl-env-menu__source { font-size: 12px; padding: 2px 7px; background: var(--fl-surface-2); color: var(--fl-text-soft); border-radius: var(--fl-radius-sm); }
 .fl-env-menu--inline { border: 0; padding: 0; box-shadow: none; z-index: auto; }
 .fl-env-menu__item:focus-visible { outline: 2px solid var(--fl-focus); outline-offset: -2px; }
 .fl-env-menu__status { margin: 0; padding: 2px 10px; color: var(--fl-text-muted); font-size: var(--fl-fs-xs); }

@@ -26,25 +26,21 @@ export function foldersById(folders: FolderSummary[]) {
     return [f.id,{label:names.join(' / '),ids}] as const
   }).sort((a,b) => compareNames(a[1].label,b[1].label)))
 }
-/** Mock 목록은 하위 폴더도 함께 보여 주므로 카드의 바로가기에도 같은 범위를 쓴다. */
-export function folderMockCounts(folders: FolderSummary[], paths = foldersById(folders)) {
+/** 두 보기는 모두 하위 폴더까지 보여 준다. 직접 소속된 항목을 각 조상에 한 번씩만 합한다. */
+function folderTotals(folders: FolderSummary[], paths: ReturnType<typeof foldersById>, key: 'mockCount' | 'flowCount') {
   const counts = new Map<string, number>()
   for (const folder of folders) {
-    if (!folder.mockCount) continue
+    const direct = folder[key]
+    if (!direct) continue
     for (const id of paths.get(folder.id)?.ids ?? []) {
-      counts.set(id, (counts.get(id) ?? 0) + folder.mockCount)
+      counts.set(id, (counts.get(id) ?? 0) + direct)
     }
   }
   return counts
 }
-const compact = (s:string) => s.normalize('NFC').toLowerCase().replace(/\s+/gu,'')
-export function matches(s:string, search:string) {
-  const q = compact(search)
-  const plain = compact(s)
-  if (plain.includes(q)) return true
-  if (!/[ㄱ-ㅎ]/.test(q)) return false
-  return plain.replace(/[가-힣]/g, k => 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ'[Math.floor((k.charCodeAt(0)-44032)/588)]).includes(q)
-}
+export const folderMockCounts = (folders: FolderSummary[], paths = foldersById(folders)) => folderTotals(folders, paths, 'mockCount')
+export const folderFlowCounts = (folders: FolderSummary[], paths = foldersById(folders)) => folderTotals(folders, paths, 'flowCount')
+export { matches } from '../lib/catalog'
 export function keyOK(key:string) {
   return typeof key === 'string' && /^[\p{Letter}\p{Number}_.-]{1,100}$/u.test(key) &&
     !['__proto__','constructor','prototype'].includes(key)

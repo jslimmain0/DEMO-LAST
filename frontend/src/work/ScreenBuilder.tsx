@@ -13,9 +13,8 @@ import { PageFields } from './PageFields'
 import { InputPages, type PageExecution } from './InputPages'
 import { inputSteps, pageFailure } from './inputSteps'
 import { insertInput, insertionPoint } from './insertInput'
-import { TaskFields } from './TaskFields'
+import { PageStartForm } from './TaskFields'
 import { TaskResults } from './TaskResults'
-import { taskValues } from './taskValues'
 import type { usePageDesigner } from './usePageDesigner'
 import './page-designer.css'
 
@@ -66,7 +65,6 @@ export function ScreenBuilder({designer, width, preferredWidth, onWidth, onWidth
     <div className="fl-page-stage"><div className="fl-page-preview">{recovery}</div></div>
   </section>
   const patch = (changes: Partial<WorkScreen>) => designer.change({ ...screen, ...changes })
-  const canRun = !disabled && !!steps.length
   const addStep = (afterId?: string) => {
     const state = useEditorStore.getState()
     if (state.readOnly || disabled || !designer.open) return
@@ -106,18 +104,8 @@ export function ScreenBuilder({designer, width, preferredWidth, onWidth, onWidth
             <button type="button" className="wk-btn primary" disabled={disabled} onClick={() => addStep()}>
               <AppIcon name="plus" size={16}/>첫 입력 단계 추가
             </button>
-          </div> : <form className="fa-form" autoComplete="off" onSubmit={e=>{
-            e.preventDefault()
-            if (canRun) onRun(taskValues(e.currentTarget, screen.fields))
-          }}>
-            <TaskFields fields={screen.fields} disabled={disabled}/>
-            <div className="wk-actions">
-              <small>{!steps.length ? '워크플로에 실행할 노드를 추가하세요.' : savingFirst ? '저장 후 실제 실행' : '실제 실행'}</small>
-              <button className="wk-btn primary" type="submit" disabled={!canRun}>
-                <AppIcon name="play" size={15}/>{screen.submit || '실행'}
-              </button>
-            </div>
-          </form>}
+          </div> : <PageStartForm screen={screen} disabled={disabled} unavailable={!steps.length}
+            focused={false} savingFirst={savingFirst} onRun={onRun}/>}
         </article>
         {(execution || !!screen.results?.length) && <section ref={result} className="wk-card fl-page-result" aria-label="페이지 실행 결과">
           <div className="wk-card-top"><strong>실행 결과</strong>

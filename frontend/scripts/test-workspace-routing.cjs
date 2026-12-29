@@ -70,3 +70,34 @@ assert.equal(personalView.props.value.api.flowsApi.transport, localTransport)
 assert.equal(personalView.props.value.api.protocolsApi.transport, serverTransport)
 assert.ok(!('assistantApi' in personalView.props.value.api))
 console.log('PASS: local and company definitions keep their own transport and use central protocols')
+
+const queryResults = {
+  desktop: { data: { connected: true, login: 'alice', serverUrl: 'https://company' } },
+  local: { isSuccess: true, data: [{ id: pcId, kind: 'PERSONAL' }] },
+  server: { isSuccess: true, data: [] },
+}
+providerModules['@tanstack/react-query'].useQuery = ({ queryKey }) => queryResults[queryKey[0] === 'desktop' ? 'desktop' : queryKey[1]]
+const status = () => {
+  const { localStatus, connectionStatus } = providerExports.WorkspaceProvider({ children: null }).props.value
+  return [localStatus, connectionStatus]
+}
+requestedSpace = 'server:public'
+assert.deepEqual(status(), ['ready', 'connected'])
+queryResults.server = { isPending: true }
+assert.deepEqual(status(), ['ready', 'checking'])
+queryResults.server = { isError: true, data: [] }
+assert.deepEqual(status(), ['ready', 'error'])
+queryResults.desktop = { isError: true }
+assert.deepEqual(status(), ['ready', 'error'])
+queryResults.desktop = { data: { connected: false, serverUrl: 'https://company' } }
+assert.deepEqual(status(), ['ready', 'signedOut'])
+queryResults.desktop.data.serverUrl = ''
+assert.deepEqual(status(), ['ready', 'unconfigured'])
+requestedSpace = 'local:local'
+queryResults.local = { isPending: true }
+assert.deepEqual(status(), ['checking', 'unconfigured'])
+queryResults.local = { isError: true, data: [{ id: pcId, kind: 'PERSONAL' }] }
+assert.deepEqual(status(), ['unavailable', 'unconfigured'])
+queryResults.local = { isSuccess: true, data: [] }
+assert.deepEqual(status(), ['unavailable', 'unconfigured'])
+console.log('PASS: PC and company status are independent of route, stale cache and fallback workspaces')

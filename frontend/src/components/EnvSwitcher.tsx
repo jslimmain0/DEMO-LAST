@@ -88,6 +88,7 @@ export function EnvSwitcher({ disabled = false, compact = false, onChoose }: Env
   const none = !active && scope.current.origin === source.origin
   const missing = active && current.available && current.status === 'ready' && !Object.hasOwn(envs, active)
   const selection = !current.available ? '서버 연결 필요' : missing ? `${current.label} 환경 다시 선택` : active ? `${current.label} 환경 · ${active}` : `${current.label} · 공통 환경`
+  const display = !current.available || missing ? selection : current.label + ' · ' + (active || '공통')
   const tokens = normalize(filter).split(/\s+/).filter(Boolean)
   const groups = visible ? (desktop ? [server, local] : [server]).map(group => {
     const heading = group.origin === 'local' ? '내 PC 환경' : '서버 공용 환경'
@@ -124,6 +125,8 @@ export function EnvSwitcher({ disabled = false, compact = false, onChoose }: Env
           else close()
         }}>
         <span className="fl-env-menu__name">{name}</span>
+        {groups.some(other => other.origin !== group.origin && other.names.includes(name)) &&
+          <small className="fl-env-menu__source">{group.label}</small>}
         {selected && <AppIcon name="check" size={16} />}
       </button>
     })
@@ -134,6 +137,7 @@ export function EnvSwitcher({ disabled = false, compact = false, onChoose }: Env
     onKeyDown={handleKey} onBlur={event => {
       if (!inline && event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false)
     }}>
+    {!inline && <div className="fl-env-menu__context"><strong>환경 변수 선택</strong><span>요청 위치는 바뀌지 않아요</span></div>}
     <input ref={searchRef} type="search" aria-label="환경 변수 출처와 이름 검색" value={filter}
       onChange={event => setFilter(event.target.value)} placeholder="출처 또는 환경 이름 검색" className="fl-control" />
     <div className="fl-env-menu__options">
@@ -167,10 +171,11 @@ export function EnvSwitcher({ disabled = false, compact = false, onChoose }: Env
   return (
     <div className="fl-env-switcher">
       <button type="button" ref={trigger} disabled={disabled} aria-expanded={visible} aria-controls={visible ? 'execution-environment-menu' : undefined}
+        aria-label={'환경 변수 · ' + selection}
         onClick={() => { if (!disabled) { setOpen(v => !v); setFilter('') } }}
         title={disabled ? '실행 준비·실행 중에는 환경을 바꿀 수 없습니다.' : missing ? `${current.label}에 ‘${active}’ 환경이 없습니다. 다시 선택하세요.` : selection}
         className={`fl-action-button fl-env-trigger${active ? ' fl-env-trigger--active' : ''}`}>
-        <AppIcon name={source.origin === 'local' ? 'monitor' : 'server'} size={16} /><span>{selection}</span><AppIcon name="chevronDown" size={14} />
+        <span className="fl-run-setting"><small>환경 변수</small><b>{display}</b></span><AppIcon name="chevronDown" size={14} />
       </button>
       {visible && createPortal(<>
         <div style={{ position: 'fixed', inset: 0, zIndex: 90 }} onClick={close} />

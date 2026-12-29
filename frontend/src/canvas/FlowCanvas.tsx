@@ -1,5 +1,6 @@
+import { useShallow } from 'zustand/react/shallow'
 import { useWorkspace } from '../app/WorkspaceContext'
-import { Background, ControlButton, Controls, MiniMap, ReactFlow, SelectionMode, getViewportForBounds, useReactFlow, useUpdateNodeInternals } from '@xyflow/react'
+import { Background, ControlButton, Controls, MiniMap, ReactFlow, SelectionMode, getViewportForBounds, useReactFlow, useStore, useUpdateNodeInternals } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import type { CSSProperties, DragEvent } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -16,7 +17,9 @@ import { useStepActions } from './stepActions'
 import { canBypass } from './stepEdit'
 import { PALETTE } from './nodeFactory'
 import { useStepConnections } from './useStepConnections'
-import { edgeOption, firstStepSource, isTask } from './stepTargets'
+import { atButton, edgeOption, firstStepSource, isTask, wireTitle } from './stepTargets'
+import { sameWire } from './wireEdit'
+import { WireShortcut } from './WireShortcut'
 import { hasStepOverlap, stepBounds, stepSize } from './arrangeSteps'
 import { NodeCard } from './NodeCard'
 import { NoteNode } from './NoteNode'
@@ -24,6 +27,7 @@ import { PresenceOverlay } from './PresenceOverlay'
 import { SwitchNode } from './SwitchNode'
 import { NODE_W, TERMINAL_W, catColor } from './nodeMeta'
 import { revealNodeViewport } from './revealNode'
+import { insertedPath, insertionArea, insertionViewport, scheduleStepReveal } from './insertViewport'
 import { canChangeExecutionAgent, type ExecutionAgent } from '../lib/executionAgentSelection'
 import { asGraphNode } from './graphAdapter'
 import './node-visuals.css'
@@ -33,6 +37,7 @@ const nodeTypes = { flnode: NodeCard, branch: BranchNode, switch: SwitchNode, no
 const edgeTypes = { deletable: DeletableEdge }
 const canvasAriaLabels = {
   'controls.ariaLabel': '캔버스 보기',
+  'edge.a11yDescription.default': '연결선',
   'controls.zoomIn.ariaLabel': '확대',
   'controls.zoomOut.ariaLabel': '축소',
   'controls.fitView.ariaLabel': '전체 흐름 맞춤',
@@ -44,6 +49,17 @@ const alignBtn: CSSProperties = { ...ui.icon, width: 26, height: 26, justifyCont
 // 배경 도트(gap 22)와 같은 간격으로 스냅 — 노드가 그리드에 딱딱 맞게 배치된다
 const GRID = 22
 const snap = (v: number) => Math.round(v / GRID) * GRID
+
+// 확대·축소 중에는 배율 표시만 다시 그린다. 카드의 저장 좌표와 크기는 그대로 둔다.
+function CanvasZoom({ reset }: { reset: () => void }) {
+  const percent = useStore(state => Math.round(state.transform[2] * 100))
+  const compact = useStore(state => state.width < 365)
+  const label = '현재 배율 ' + percent + '% · 100%로 보기'
+  return <ControlButton className="fl-canvas-zoom" onClick={reset} aria-label={label} title={label}
+    data-compact={compact} data-scale={percent < 70 ? 'far' : percent < 90 ? 'mid' : 'near'}>
+    <span>{percent}%</span>
+  </ControlButton>
+}
 
 /**
  * 캔버스를 만지면 입력 포커스·텍스트 선택을 회수한다.
@@ -61,7 +77,7 @@ function reclaimCanvasFocus() {
   if (sel && !sel.isCollapsed) sel.removeAllRanges()
 }
 
-export function FlowCanvas({ onArrange, onExpandProps, inactive = false, layoutTick=0, onInteractiveChange }: { onArrange?: () => void; onInteractiveChange?: (value:boolean)=>void; onExpandProps?: () => void; inactive?: boolean; layoutTick?:number } = {}) {
+export function FlowCanvas({ onArrange, onExpandProps, inactive = false, layoutTick=0, canvasLocked=false, onLockChange }: { onArrange?: () => void; onLockChange?: (locked:boolean)=>void; onExpandProps?: () => void; inactive?: boolean; layoutTick?:number; canvasLocked?: boolean } = {}) {
   const scope = useWorkspace()
 
   const nodes = useEditorStore((s) => s.nodes)
@@ -71,11 +87,17 @@ export function FlowCanvas({ onArrange, onExpandProps, inactive = false, layoutT
   const edges = useEditorStore((s) => s.edges)
   const waitingNodeId = useEditorStore((s) => s.waitingNodeId)
   const runView = useEditorStore((s) => s.runView)
+  const steps = useStepActions()
+  // 카드 위치나 선택만 바뀐 경우 연결선 전체를 다시 만들지 않는다.
+  const wireNames = useEditorStore(useShallow(state=>{
+    const index = new Map(state.nodes.map(n=>[n.id,n]))
+    return state.edges.map(e=>wireTitle(e,index.get(e.source),index.get(e.target)))
+  }))
   // 실행 경과 표시 — 지나간 엣지는 색으로, 진행 중인 엣지는 움직이는 점선으로.
   // (콜백 대기 노드 유입 엣지 애니메이션은 runView 가 없어도 waitingNodeId 폴백으로 유지)
   const displayEdges = useMemo(() => {
-    if (!runView && !waitingNodeId) return edges
-    return edges.map((e) => {
+    return edges.map((edge,i) => {
+      const e = { ...edge, ariaLabel: steps.enabled ? wireNames[i]+' · Enter로 연결 변경' : wireNames[i] }
       const st = runView?.edgeStates[e.id]
       if (st === 'active') return { ...e, animated: true, style: { ...e.style, stroke: 'var(--fl-running)', strokeWidth: 2 } }
       if (st === 'done') return { ...e, style: { ...e.style, stroke: 'var(--fl-ok)', strokeWidth: 2 } }
@@ -83,12 +105,11 @@ export function FlowCanvas({ onArrange, onExpandProps, inactive = false, layoutT
       if (waitingNodeId && e.target === waitingNodeId) return { ...e, animated: true }
       return e
     })
-  }, [edges, runView, waitingNodeId])
+  }, [edges, wireNames, steps.enabled, runView, waitingNodeId])
   const onNodesChange = useEditorStore((s) => s.onNodesChange)
   const onEdgesChange = useEditorStore((s) => s.onEdgesChange)
   const onConnect = useEditorStore((s) => s.onConnect)
   const selectNode = useEditorStore((s) => s.selectNode)
-  const steps = useStepActions()
   const overlapping = useMemo(() => steps.enabled && hasStepOverlap(nodes), [nodes, steps.enabled])
   const deleteNode = useEditorStore((s) => s.deleteNode)
   const duplicateSelection = useEditorStore((s) => s.duplicateSelection)
@@ -114,6 +135,11 @@ export function FlowCanvas({ onArrange, onExpandProps, inactive = false, layoutT
   const { screenToFlowPosition, fitBounds, zoomTo, setCenter, getZoom, getViewport, setViewport } = useReactFlow()
   const canvasRef = useRef<HTMLDivElement>(null)
   const connections = useStepConnections(canvasRef)
+  const selectedEdges = steps.enabled && !connections.connecting && !selectedCount ? edges.filter(e=>e.selected) : []
+  const selectedWire = selectedEdges.length === 1 ? selectedEdges[0] : null
+  const pendingReveal = useRef<(() => void) | null>(null)
+  const cancelPendingReveal = useCallback(()=>pendingReveal.current?.(),[])
+  const manualZoom = useRef(false)
   const [compactMinimap, setCompactMinimap] = useState(false)
   useEffect(() => {
     if (inactive) return
@@ -128,7 +154,10 @@ export function FlowCanvas({ onArrange, onExpandProps, inactive = false, layoutT
       width = nextWidth; height = canvas.clientHeight
       setCompactMinimap(width <= 600)
       cancelAnimationFrame(frame)
+      // The insertion reveal will use the final panel dimensions.
+      if (pendingReveal.current!==null) return
       frame = requestAnimationFrame(() => {
+        if (pendingReveal.current!==null) return
         const { selectedId: selected, nodes, edges } = useEditorStore.getState()
         const empty = firstStepSource(nodes,edges)
         if (empty && nodes.length===1) {
@@ -138,7 +167,7 @@ export function FlowCanvas({ onArrange, onExpandProps, inactive = false, layoutT
         }
         if (!selected) return
         const scale=getZoom()
-        if (nodes.length<=5 && scale>=0.68 && scale<=1.01 && nodes.every(n=>!['group','note'].includes(String(n.data.type)))) {
+        if (!manualZoom.current && nodes.length<=5 && scale>=0.68 && scale<=1.01 && nodes.every(n=>!['group','note'].includes(String(n.data.type)))) {
           const next = getViewportForBounds(stepBounds(nodes), width, Math.max(120, height - 52), 0.1, 1, 0.10)
           if (next.zoom>=0.69) { void setViewport(next,{duration:0}); return }
         }
@@ -222,6 +251,7 @@ export function FlowCanvas({ onArrange, onExpandProps, inactive = false, layoutT
     const arranged = lastLayout.current !== layoutTick
     lastLayout.current = layoutTick
     if (nodes.length === 0 || (didFit.current === flowId && !addedOnPage && !arranged)) return
+    manualZoom.current = false
     didFit.current = flowId // 플로우 전환 시(이전 노드 잔여 → 새 노드)마다 정확히 1회
     const first = firstStepSource(nodes,useEditorStore.getState().edges)
     const rect = stepBounds(nodes, first)
@@ -230,6 +260,7 @@ export function FlowCanvas({ onArrange, onExpandProps, inactive = false, layoutT
   }, [nodes, flowId, setViewport, inactive,layoutTick])
   // 선택(없으면 전체) 영역을 화면에 꽉 채움 — 큰 서브그래프를 한눈에
   const fitToSelection = useCallback(() => {
+    manualZoom.current = false
     const all = useEditorStore.getState().nodes
     const sel = all.filter((n) => n.selected)
     const target = sel.length ? sel : all
@@ -238,8 +269,9 @@ export function FlowCanvas({ onArrange, onExpandProps, inactive = false, layoutT
   }, [fitBounds])
   // Reveal the added step after the inspector and node have been measured. Preserve manual zoom for long flows.
   useEffect(()=>{
-    if (inactive) return
-    let frame = 0
+    if (inactive || canvasLocked || wsReadOnly) return
+    const canvas = canvasRef.current
+    if (!canvas) return
     const unsub = useEditorStore.subscribe((state,previous)=>{
       if (state.flowId !== previous.flowId || state.nodes === previous.nodes) return
       const connecting = state.edges.length > previous.edges.length
@@ -248,21 +280,32 @@ export function FlowCanvas({ onArrange, onExpandProps, inactive = false, layoutT
       const target = connecting && state.nodes.length === previous.nodes.length ? state.edges.at(-1)?.target : undefined
       const movedEnd = target && state.nodes.find(n => n.id === target && n.data.type === 'end' &&
         n.position !== previous.nodes.find(p => p.id === target)?.position)
-      const id = movedEnd ? target : state.selectedId
+      const path = insertedPath(state,previous)
+      const id = path?.id ?? (movedEnd ? target : state.selectedId)
       if (!id) return
       const newToGraph = !previous.nodes.some(n => n.id === id)
       const joined = connecting && !previous.edges.some(e => e.source === id || e.target === id)
       if (!newToGraph && !joined && !movedEnd) return
-      cancelAnimationFrame(frame)
-      frame=requestAnimationFrame(()=>{
-        const canvas=canvasRef.current
-        if (!canvas || useEditorStore.getState().selectedId !== state.selectedId) return
-        const all = useEditorStore.getState().nodes
+      const reveal = () => {
+        const live = useEditorStore.getState()
+        if (live.flowId!==state.flowId || live.selectedId!==state.selectedId) return
+        const all = live.nodes
         const n = all.find(node=>node.id===id)
         if (!n) return
         const {width,height}=stepSize(n)
         const w=canvas.clientWidth, h=canvas.clientHeight
         if (w<=0 || h<=0) return
+        if (path) {
+          const route = insertedPath(live,previous)
+          if (!route || route.source!==path.source || route.target!==path.target) return
+          const drawer = canvas.closest('.fl-editor-stage')?.querySelector('.fl-editor-property-drawer')
+          const exposed = drawer ? drawer.getBoundingClientRect().left-canvas.getBoundingClientRect().left : undefined
+          const minimap = canvas.querySelector('.react-flow__minimap')?.getBoundingClientRect().height
+          const area = insertionArea(w,h,exposed,minimap)
+          const viewport = insertionViewport(all,path,area,getViewport(),live.layoutDirection==='TB',manualZoom.current)
+          if (viewport) void setViewport(viewport,{duration:0})
+          return
+        }
         const zoom=Math.min(1,getZoom())
         if (all.length <= 5 && zoom >= (movedEnd ? 0.69 : 0.85) && all.every(node => !['group', 'note'].includes(String(node.data.type)))) {
           const fitted = getViewportForBounds(stepBounds(all), w, Math.max(120, h - 52), 0.1, 1, 0.10)
@@ -275,10 +318,11 @@ export function FlowCanvas({ onArrange, onExpandProps, inactive = false, layoutT
         const box={x:n.position.x*view.zoom+view.x,y:n.position.y*view.zoom+view.y,width:width*view.zoom,height:(height+58)*view.zoom}
         const viewport=revealNodeViewport(box,{width:w,height:Math.max(100,h-52)},view,true)
         if (viewport) void setViewport(viewport,{duration:0})
-      })
+      }
+      scheduleStepReveal(canvas,pendingReveal,reveal,!!path)
     })
-    return ()=>{unsub();cancelAnimationFrame(frame)}
-  },[inactive,getViewport,getZoom,setViewport])
+    return ()=>{unsub(); cancelPendingReveal()}
+  },[inactive,canvasLocked,wsReadOnly,getViewport,getZoom,setViewport,cancelPendingReveal])
 
   const onDrop = (e:DragEvent<HTMLDivElement>) => {
     e.preventDefault()
@@ -314,6 +358,14 @@ export function FlowCanvas({ onArrange, onExpandProps, inactive = false, layoutT
       className={connections.connecting ? 'fl-canvas connecting' : 'fl-canvas'}
       data-picking={connections.clickPort?.type}
       style={{ width: '100%', height: '100%', position: 'relative' }}
+      onKeyDown={e=>{
+        if (!steps.enabled || e.key!=='Enter' || e.nativeEvent.isComposing) return
+        const el = e.target as Element
+        const edgeId = el.closest('.react-flow__edge')?.getAttribute('data-id')
+        if (!edgeId) return
+        e.preventDefault()
+        steps.editWire(atButton(el), edgeId)
+      }}
       onClickCapture={e=>{
         if (!connections.clickPort || (e.target as Element).closest('.react-flow__handle')) return
         const id = (e.target as Element).closest<HTMLElement>('.react-flow__node')?.dataset.id
@@ -332,12 +384,17 @@ export function FlowCanvas({ onArrange, onExpandProps, inactive = false, layoutT
       }}
       onPointerLeave={() => presence.hideCursor()}
     >
-      {steps.enabled && !nodes.some(n=>n.data.type==='start') &&
+      {steps.enabled && !connections.connecting && <WireShortcut canvas={canvasRef}/>}
+      {selectedWire && <button type="button" className="fl-pick-note fl-selected-wire" aria-label="연결 변경"
+        onClick={e=>steps.editWire(atButton(e.currentTarget),selectedWire.id)}>
+        <AppIcon name="arrows" size={16}/>연결 변경<span>{edgeOption(selectedWire,nodes).title}</span>
+      </button>}
+      {!selectedWire && steps.enabled && !nodes.some(n=>n.data.type==='start') &&
         <button className="fl-add-start" type="button" onClick={e=>{
           const {left,bottom}=e.currentTarget.getBoundingClientRect()
           steps.open({x:left,y:bottom},{target:{kind:'free'},title:'시작 추가'},'start')
         }}><AppIcon name="plus" size={16}/>시작 추가</button>}
-      {overlapping && onArrange && !connections.connecting && !connections.clickPort && selectedCount < 2 &&
+      {!selectedWire && overlapping && onArrange && !connections.connecting && !connections.clickPort && selectedCount < 2 &&
         nodes.some(n => n.data.type === 'start') &&
         <button type="button" className="fl-add-start fl-fix-overlap" onClick={onArrange} title="전체 흐름을 정렬합니다. Ctrl+Z로 되돌릴 수 있습니다.">
           <AppIcon name="flow" size={15}/>겹친 노드 정렬
@@ -382,11 +439,19 @@ export function FlowCanvas({ onArrange, onExpandProps, inactive = false, layoutT
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         onConnect={onConnect}
-        onReconnect={(oldEdge, newConn) => updateEdge(oldEdge.id, newConn)}
+        onReconnect={(oldEdge, newConn) => {
+          if (steps.enabled && useEditorStore.getState().edges.some(edge=>sameWire(edge,oldEdge))) updateEdge(oldEdge.id,newConn)
+        }}
+        onEdgeClick={reclaimCanvasFocus}
+        onEdgeContextMenu={(e,edge)=>{
+          e.preventDefault()
+          connections.cancel()
+          steps.editWire({x:e.clientX,y:e.clientY},edge.id)
+        }}
         {...connections.handlers}
-        nodesConnectable={!wsReadOnly}
+        nodesConnectable={!wsReadOnly && !canvasLocked}
         connectOnClick={steps.enabled}
-        nodesDraggable={!wsReadOnly}
+        nodesDraggable={!wsReadOnly && !canvasLocked}
         edgesReconnectable={!wsReadOnly && steps.enabled}
         onBeforeDelete={async ({nodes:removed,edges:links})=>{
           if (steps.enabled && !document.querySelector('[role="dialog"][aria-modal="true"]')) useEditorStore.getState().removeElements(removed.map(n=>n.id),links.map(e=>e.id))
@@ -416,7 +481,12 @@ export function FlowCanvas({ onArrange, onExpandProps, inactive = false, layoutT
         onPaneContextMenu={(e) => { e.preventDefault(); openFree((e as MouseEvent).clientX, (e as MouseEvent).clientY) }}
         onDoubleClick={(e) => { if ((e.target as HTMLElement)?.classList?.contains('react-flow__pane')) openFree(e.clientX, e.clientY) }}
         // 우클릭으로 속성 패널이 열리면 자동으로 화면을 맞춘다. 사용자가 이동한 경우에만 메뉴를 닫는다.
-        onMoveStart={event => { if (event) setCtxMenu(null) }}
+        onMoveStart={event => {
+          if (!event) return
+          cancelPendingReveal()
+          if (event.type==='wheel' || ('touches' in event && event.touches.length>1)) manualZoom.current = true
+          setCtxMenu(null)
+        }}
         deleteKeyCode={!steps.enabled || inactive ? null : ['Delete', 'Backspace']}
         proOptions={{ hideAttribution: true }}
       >
@@ -432,8 +502,15 @@ export function FlowCanvas({ onArrange, onExpandProps, inactive = false, layoutT
             bgColor="var(--fl-surface)"
           />
         )}
-        <Controls className="fl-horizontal-controls" showInteractive={!wsReadOnly} onInteractiveChange={onInteractiveChange}>
-          <ControlButton onClick={() => zoomTo(1, { duration: 200 })} title="줌 100%" aria-label="줌 100%"><span style={{ fontSize: 9, fontWeight: 700 }}>100%</span></ControlButton>
+        <Controls className="fl-horizontal-controls" showInteractive={false}
+          onZoomIn={()=>{manualZoom.current=true}} onZoomOut={()=>{manualZoom.current=true}} onFitView={()=>{manualZoom.current=false}}>
+          {!wsReadOnly && onLockChange && <ControlButton
+            className="fl-canvas-lock" aria-pressed={canvasLocked} aria-label={canvasAriaLabels['controls.interactive.ariaLabel']}
+            title={canvasLocked ? '이 화면의 캔버스 잠금 해제' : '내 화면에서만 노드와 연결 편집 잠금'}
+            onClick={() => { connections.cancel(); onLockChange(!canvasLocked) }}>
+            <AppIcon name="lock" size={13}/><span>{canvasLocked ? '잠금 해제' : '캔버스 잠금'}</span>
+          </ControlButton>}
+          <CanvasZoom reset={() => { manualZoom.current=true; void zoomTo(1, { duration: reducedMotion.current ? 0 : 200 }) }}/>
           <ControlButton onClick={fitToSelection} title="선택 영역 맞춤 (없으면 전체)" aria-label="선택 영역 맞춤"><AppIcon name="expand" size={15} /></ControlButton>
           {nodes.length > 4 && <ControlButton onClick={toggleMinimap} title={showMinimap ? '미니맵 숨기기' : '미니맵 보기'} aria-label="미니맵 토글" aria-pressed={showMinimap}><AppIcon name="monitor" size={15} /></ControlButton>}
           <ControlButton onClick={toggleGrid} title={showGrid ? '그리드 숨기기' : '그리드 보기'} aria-label="그리드 토글"><AppIcon name="grid" size={15} /></ControlButton>

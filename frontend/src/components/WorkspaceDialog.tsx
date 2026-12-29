@@ -1,4 +1,5 @@
-import { useApi } from '../app/WorkspaceContext'
+import { usePermissions } from '../auth/AuthContext'
+import { useApi, useWorkspace } from '../app/WorkspaceContext'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import type { CSSProperties } from 'react'
@@ -22,7 +23,18 @@ export function WorkspaceDialog({ current, onClose, onDeleted }: {
   const { adminApi } = useApi()
 
   const me = useQuery({ queryKey: ['admin', 'me'], queryFn: adminApi.me })
-  const isTeam = current.kind === 'TEAM'
+  const scope = useWorkspace()
+  const { canEdit } = usePermissions()
+  const local = scope.current.origin === 'local'
+  const hasAccess = scope.workspaces.some(w => w.origin === scope.current.origin && w.id === current.id)
+  const unavailable = scope.loading ? '권한 확인 중…'
+    : !local && !scope.connected ? '회사 서버에 연결한 뒤 권한을 확인하세요.'
+    : (local ? scope.localStatus !== 'ready' : scope.remoteError) ? '공간 정보를 불러오지 못했습니다.'
+    : !hasAccess ? '이 공간에 접근할 수 없습니다.' : null
+  const canWrite = canEdit && (current.myRole === 'OWNER' || current.myRole === 'EDITOR')
+  const canManage = current.kind === 'TEAM' && current.canManage && canWrite
+  const access = !canWrite ? '읽기 전용' : canManage ? '팀 관리 · 편집 가능' : '편집 가능'
+  const location = local ? '내 PC · 개인 공간' : current.kind === 'PUBLIC' ? '회사 서버 · 공용 공간' : '회사 서버 · 팀 공간'
 
   return (
     <Modal onClose={onClose} ariaLabel="워크스페이스 관리" width={640} card={{ padding: 0 }}>
@@ -39,15 +51,18 @@ export function WorkspaceDialog({ current, onClose, onDeleted }: {
         <button onClick={onClose} aria-label="닫기" style={xBtn}>×</button>
       </div>
       <div style={{ padding: '16px 20px 20px', overflowY: 'auto' }}>
-        {current.kind === 'PUBLIC' ? (
-          <p style={hint}>공용 워크스페이스는 모두(게스트 포함)가 편집할 수 있는 공유 공간입니다 — 멤버·롤이 없습니다.<br />
-            접근을 제한하려면 팀 워크스페이스를 만들어 워크플로를 옮기고 멤버에게 롤(OWNER/EDITOR/VIEWER)을 부여하세요.</p>
-        ) : current.kind === 'PERSONAL' ? (
-          <p style={hint}>이 PC의 개인 H2 저장소입니다. 서버 관리자도 접근할 수 없습니다. 공유할 데이터만 직접 내보내 원격 팀에서 가져오세요.</p>
-        ) : (
-          <MembersTab ws={current} isTeam={isTeam} onDeleted={onDeleted} />
-        )}
-        <TransferSection ws={current} />
+        {unavailable ? <p role="status" style={hint}>{unavailable}</p> : <>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', fontSize: 14 }}>
+            <strong>{location}</strong>
+            <span style={{ color: canWrite ? 'var(--fl-primary)' : 'var(--fl-text-soft)' }}>{access}</span>
+          </div>
+          <p style={{ ...hint, marginTop: 6 }}>{local ? '개인 작업은 이 PC에 저장됩니다.'
+            : current.kind === 'PUBLIC' ? '공용 공간에는 별도의 멤버 설정이 없습니다.'
+            : canManage ? '멤버를 추가하고 역할을 변경할 수 있습니다.' : '팀 관리자만 멤버와 역할을 변경할 수 있습니다.'}</p>
+          {!canWrite && <p style={hint}>{canEdit ? '이 공간에' : '현재 계정에'} 편집 권한이 없어 가져오기를 할 수 없습니다.</p>}
+          {current.kind === 'TEAM' && <MembersTab ws={current} canManage={canManage} onDeleted={onDeleted} />}
+          <TransferSection ws={current} canWrite={canWrite} />
+        </>}
       </div>
     </Modal>
   )
@@ -57,7 +72,7 @@ export function WorkspaceDialog({ current, onClose, onDeleted }: {
  * 워크스페이스 통째 내보내기/가져오기 — 폴더 트리 + 워크플로(현재 그래프) + Mock(spec)을
  * 한 JSON 텍스트로. 파일 없이 **복사/붙여넣기**로 다른 워크스페이스·인스턴스에 옮긴다.
  */
-function TransferSection({ ws }: { ws: WorkspaceView }) {
+function TransferSection({ ws, canWrite }: { ws: WorkspaceView; canWrite: boolean }) {
   const { workspacesApi } = useApi()
 
   const qc = useQueryClient()
@@ -74,7 +89,7 @@ function TransferSection({ ws }: { ws: WorkspaceView }) {
   const doImport = useMutation({
     mutationFn: (raw: string) => {
       let parsed: unknown
-      try { parsed = JSON.parse(raw) } catch { throw new Error('JSON 파싱 실패 — 내보내기 텍스트를 그대로 붙여넣으세요.') }
+      try { parsed = JSON.parse(raw) } catch { throw new Error('JSON 형식이 올바르지 않습니다. 내보낸 내용을 모두 붙여넣으세요.') }
       return workspacesApi.importBundle(ws.id, parsed)
     },
     onSuccess: (r) => {
@@ -94,18 +109,16 @@ function TransferSection({ ws }: { ws: WorkspaceView }) {
     catch { toast('클립보드 복사 실패 — 텍스트를 직접 선택해 복사하세요.', 'error') }
   }
 
-  const canWrite = ws.kind === 'PUBLIC' || ws.myRole !== 'VIEWER'
-
   return (
     <div style={{ marginTop: 18, paddingTop: 14, borderTop: '1px solid var(--fl-border)' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-        <b style={{ fontSize: 13 }}>워크스페이스 이동</b>
-        <span style={{ fontSize: 12, color: 'var(--fl-text-muted)' }}>폴더·워크플로·Mock 을 JSON 텍스트로 복붙</span>
+        <b style={{ fontSize: 13 }}>데이터 복사</b>
+        <span style={{ fontSize: 12, color: 'var(--fl-text-muted)' }}>폴더 · 워크플로 · Mock</span>
         <span style={{ marginLeft: 'auto', display: 'inline-flex', gap: 6 }}>
           <button onClick={() => (mode === 'export' ? setMode('none') : doExport.mutate())} disabled={doExport.isPending}
             style={transferBtn(mode === 'export')}>⬆ 내보내기</button>
           <button onClick={() => { setMode(mode === 'import' ? 'none' : 'import'); setText(''); setResult(null) }}
-            disabled={!canWrite} title={canWrite ? undefined : 'VIEWER 는 가져올 수 없습니다'}
+            disabled={!canWrite} title={canWrite ? undefined : '가져오려면 편집 권한이 필요합니다.'}
             style={transferBtn(mode === 'import')}>⬇ 가져오기</button>
         </span>
       </div>
@@ -119,22 +132,22 @@ function TransferSection({ ws }: { ws: WorkspaceView }) {
               {copied ? '✓ 복사됨' : '⧉ 전체 복사'}
             </button>
             <span style={{ fontSize: 12, color: 'var(--fl-text-muted)' }}>
-              {text.length.toLocaleString()}자 — 다른 워크스페이스의 이 다이얼로그에서 [⬇ 가져오기]에 붙여넣으세요
+              {text.length.toLocaleString()}자 · 대상 공간의 ‘가져오기’에 붙여넣으세요.
             </span>
           </div>
         </div>
       )}
 
-      {mode === 'import' && (
+      {mode === 'import' && canWrite && (
         <div style={{ marginTop: 10 }}>
           <textarea value={text} onChange={(e) => setText(e.target.value)} spellCheck={false}
-            placeholder='내보내기로 복사한 JSON 을 붙여넣으세요 ({"kind":"flowlink-workspace", …})'
+            placeholder='다른 공간에서 내보낸 JSON을 붙여넣으세요.'
             style={transferArea} aria-label="가져오기 JSON" />
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 6 }}>
             <button onClick={() => doImport.mutate(text)} disabled={!text.trim() || doImport.isPending} style={addBtn}>
               {doImport.isPending ? '가져오는 중…' : `"${ws.name}" 으로 가져오기`}
             </button>
-            <span style={{ fontSize: 12, color: 'var(--fl-text-muted)' }}>전부 새로 생성 — 기존 데이터는 건드리지 않습니다</span>
+            <span style={{ fontSize: 12, color: 'var(--fl-text-muted)' }}>기존 데이터를 유지하고 복사본을 만듭니다.</span>
           </div>
           {result && (
             <div style={{ marginTop: 8, padding: '9px 12px', borderRadius: 'var(--fl-radius-sm)', background: 'color-mix(in srgb, var(--fl-ok) 9%, transparent)', fontSize: 13 }}>
@@ -167,20 +180,20 @@ const transferArea: CSSProperties = {
 }
 
 const ROLES = ['OWNER', 'EDITOR', 'VIEWER'] as const
-const roleDesc: Record<string, string> = { OWNER: '관리+편집', EDITOR: '편집', VIEWER: '조회만' }
+const roleDesc: Record<string, string> = { OWNER: '팀 관리자 · 멤버 관리 및 편집', EDITOR: '편집자', VIEWER: '열람자 · 읽기 전용' }
 
-function MembersTab({ ws, isTeam, onDeleted }: { ws: WorkspaceView; isTeam: boolean; onDeleted: () => void }) {
+function MembersTab({ ws, canManage, onDeleted }: { ws: WorkspaceView; canManage: boolean; onDeleted: () => void }) {
   const { workspacesApi } = useApi()
 
   const qc = useQueryClient()
-  const members = useQuery({ queryKey: ['workspaces', ws.id, 'members'], queryFn: () => workspacesApi.members(ws.id), enabled: isTeam })
+  const members = useQuery({ queryKey: ['workspaces', ws.id, 'members'], queryFn: () => workspacesApi.members(ws.id) })
   const [name, setName] = useState('')
   const [role, setRole] = useState<string>('EDITOR')
   const [armDelete, setArmDelete] = useState(false) // 삭제 2단계 확인(window.confirm 금지 규약)
   const [moveTo, setMoveTo] = useState('')
   const [memberSearch, setMemberSearch] = useState('')
   const [destinationSearch, setDestinationSearch] = useState('')
-  const destinations = useQuery({ queryKey: ['workspaces'], queryFn: workspacesApi.list, enabled: isTeam && ws.canManage })
+  const destinations = useQuery({ queryKey: ['workspaces'], queryFn: workspacesApi.list, enabled: canManage })
   const refresh = () => qc.invalidateQueries({ queryKey: ['workspaces', ws.id, 'members'] })
   const errMsg = (e: unknown) => (e as { response?: { data?: { message?: string } } })?.response?.data?.message
   const matchingMembers = (members.data ?? []).filter(m => matchesCatalog(memberSearch, [m.username, m.role, roleDesc[m.role]]))
@@ -204,19 +217,15 @@ function MembersTab({ ws, isTeam, onDeleted }: { ws: WorkspaceView; isTeam: bool
     onError: (e) => toast(errMsg(e) ?? '삭제에 실패했습니다.', 'error'),
   })
 
-  if (!isTeam) {
-    return <p style={hint}>개인 워크스페이스는 나만 쓰는 공간입니다(관리자는 열람 가능). 멤버를 추가할 수 없습니다.</p>
-  }
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      {!ws.canManage && <p style={hint}>멤버 편집은 OWNER 만 할 수 있습니다 (내 롤: {ws.myRole}).</p>}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 16 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}><input aria-label="워크스페이스 멤버 검색" placeholder="사용자명·역할 검색" value={memberSearch} onChange={e => setMemberSearch(e.target.value)} style={nameInput} /><span role="status" style={hint}>{matchingMembers.length}/{members.data?.length ?? 0}명</span></div>
       {members.isError && <p role="alert" style={{ ...hint, color: 'var(--fl-fail)' }}>멤버를 불러오지 못했습니다. <button onClick={() => void members.refetch()} style={cancelMini}>다시 불러오기</button></p>}
       <div style={{ maxHeight: 280, overflow: 'auto' }}>
       <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
         <thead style={{ position: 'sticky', top: 0, background: 'var(--fl-surface)' }}>
           <tr style={{ textAlign: 'left', color: 'var(--fl-text-muted)', fontSize: 12 }}>
-            <th style={th}>사용자</th><th style={th}>롤</th><th style={{ ...th, width: 60 }} />
+            <th style={th}>사용자</th><th style={th}>역할</th><th style={{ ...th, width: 60 }} />
           </tr>
         </thead>
         <tbody>
@@ -224,16 +233,16 @@ function MembersTab({ ws, isTeam, onDeleted }: { ws: WorkspaceView; isTeam: bool
             <tr key={m.username} style={{ borderTop: '1px solid var(--fl-border)' }}>
               <td style={td}><span style={{ fontFamily: 'var(--fl-font-mono)', overflowWrap: 'anywhere' }}>{m.username}</span></td>
               <td style={td}>
-                {ws.canManage ? (
+                {canManage ? (
                   <select aria-label={`${m.username} 역할`} value={m.role} onChange={(e) => put.mutate({ username: m.username, role: e.target.value })} style={roleSel}>
-                    {ROLES.map((r) => <option key={r} value={r}>{r} — {roleDesc[r]}</option>)}
+                    {ROLES.map((r) => <option key={r} value={r}>{roleDesc[r]}</option>)}
                   </select>
                 ) : (
-                  <span>{m.role} <span style={{ color: 'var(--fl-text-muted)' }}>— {roleDesc[m.role]}</span></span>
+                  <span>{roleDesc[m.role] ?? '역할 미확인'}</span>
                 )}
               </td>
               <td style={{ ...td, textAlign: 'right' }}>
-                {ws.canManage && <button onClick={() => remove.mutate(m.username)} title="내보내기" style={miniDanger}>내보내기</button>}
+                {canManage && <button onClick={() => remove.mutate(m.username)} aria-label={`${m.username} 멤버 제외`} style={miniDanger}>제외</button>}
               </td>
             </tr>
           ))}
@@ -243,7 +252,7 @@ function MembersTab({ ws, isTeam, onDeleted }: { ws: WorkspaceView; isTeam: bool
         </tbody>
       </table>
       </div>
-      {ws.canManage && (
+      {canManage && (
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <input
             value={name}
@@ -253,13 +262,13 @@ function MembersTab({ ws, isTeam, onDeleted }: { ws: WorkspaceView; isTeam: bool
             aria-label="추가할 사용자명"
             style={nameInput}
           />
-          <select value={role} onChange={(e) => setRole(e.target.value)} aria-label="롤" style={roleSel}>
-            {ROLES.map((r) => <option key={r} value={r}>{r} — {roleDesc[r]}</option>)}
+          <select value={role} onChange={(e) => setRole(e.target.value)} aria-label="추가할 멤버 역할" style={roleSel}>
+            {ROLES.map((r) => <option key={r} value={r}>{roleDesc[r]}</option>)}
           </select>
           <button onClick={() => name.trim() && put.mutate({ username: name.trim(), role })} disabled={!name.trim() || put.isPending} style={addBtn}>+ 추가</button>
         </div>
       )}
-      {ws.canManage && (
+      {canManage && (
         <div style={{ marginTop: 8, paddingTop: 12, borderTop: '1px dashed var(--fl-border)', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
           {eligibleDestinations.length > 8 && <input value={destinationSearch} onChange={e => setDestinationSearch(e.target.value)} aria-label="이관할 팀 검색" placeholder="이관할 팀 이름·ID 검색" style={{ ...nameInput, flexBasis: '100%' }} />}
           <select aria-label="삭제 시 데이터를 이관할 원격 팀" value={moveTo} onChange={e => { setMoveTo(e.target.value); setArmDelete(false) }} style={roleSel}>

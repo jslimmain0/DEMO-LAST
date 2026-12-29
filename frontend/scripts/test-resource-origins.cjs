@@ -17,7 +17,7 @@ function load(file, modules, globals = {}, extra = '') {
 const flag = { get FRONTEND_MOCK() { return mock } }
 const unloadHandlers = []
 const environment = load('lib/environments.ts', { react, '../app/WorkspaceContext': { useApi: () => scope.api, useWorkspace: () => scope }, '../components/toast': { toast() {} }, './frontendMock': flag }, { window: { addEventListener: (event, handler) => { if (event === 'beforeunload') unloadHandlers.push(handler) } } })
-const agent = load('components/AgentSettings.tsx', { react, '../app/WorkspaceContext': { useWorkspace: () => scope, useCentralApi: () => centralApi }, '../auth/AuthContext': { useAuth: () => ({ desktop: {} }) }, '../lib/frontendMock': flag, '../lib/executionAgentSelection': { usesWorkflowContext: () => false } })
+const agent = load('components/AgentSettings.tsx', { react, '../lib/agentEnvironments': load('lib/agentEnvironments.ts', {}), '../app/WorkspaceContext': { useWorkspace: () => scope, useCentralApi: () => centralApi }, '../auth/AuthContext': { useAuth: () => ({ desktop: {} }) }, '../lib/frontendMock': flag, '../lib/executionAgentSelection': { usesWorkflowContext: () => false } })
 const jsx = (type, props, key) => ({ type, props, key })
 const uiReact = { ...react, useEffect() {}, useRef: initial => ({ current: initial }), lazy: () => 'lazy-editor' }
 let stateIndex = 0

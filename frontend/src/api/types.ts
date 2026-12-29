@@ -211,6 +211,10 @@ export interface FlowGraph {
 export interface FlowSummary {
   screenTitle?: string | null
   inputCount?: number
+  /** 시작에서 이어진 HTTP/TCP 요청 위치와 입력 단계. 이전 서버는 생략할 수 있다. */
+  requestAgents?: RequestAgent[] | null
+  inputStepCount?: number | null
+  hasTask?: boolean | null
   id: string
   name: string
   description?: string | null
@@ -222,6 +226,8 @@ export interface FlowSummary {
   nodeCats?: string[] // 노드 카테고리(cat ?: type) — 미리보기 색상
   nodeText?: string | null // 노드 내용 검색용(이름/URL/조건 등, 소문자)
 }
+
+export type RequestAgent = 'local' | 'server' | 'browser'
 
 export interface FolderSummary {
   id: string

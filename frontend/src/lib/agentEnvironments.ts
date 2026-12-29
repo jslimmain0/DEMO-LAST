@@ -1,5 +1,10 @@
 import type { GraphNode } from '../api/types'
-import type { WorkspaceOrigin } from '../app/WorkspaceContext'
+import type { WorkspaceOrigin, useWorkspace } from '../app/WorkspaceContext'
+
+export function destinationWorkspace(scope: ReturnType<typeof useWorkspace>, agent: WorkspaceOrigin, node?: GraphNode | null) {
+  if (agent === 'local') return scope.workspaces.find(w => w.origin === 'local')?.id ?? 'local'
+  return node?.agentWorkspaceId ?? (scope.current.origin === 'server' ? scope.current.id : 'public')
+}
 
 export type AgentEnvironmentMap = Record<string, string>
 export function destinationKey(agent: WorkspaceOrigin, workspaceId: string) {

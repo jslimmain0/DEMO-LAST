@@ -121,12 +121,23 @@ export function requestUrlTemplate(address: string, node: GraphNode) {
   return query ? address + (address.includes('?') ? '&' : '?') + query : address
 }
 
+// 같은 식별자가 다른 공간에도 있다. 현재 실행 공간에서 읽을 수 있는 대상만 이름으로 표시한다.
+function connectedMock(fleet: MockFleet | undefined, workspace: string, node: GraphNode) {
+  return fleet?.servers?.find(s => s.readable && s.workspaceId === workspace && s.slug === node.agentMock &&
+    (node.type === 'tcp' ? s.kind !== 'HTTP' : s.kind !== 'TCP'))
+}
+
+export function mockTargetLabel(fleet: MockFleet | undefined, workspace: string, node: GraphNode) {
+  const name = connectedMock(fleet, workspace, node)?.name?.trim()
+  return name ? 'Mock ' + name : 'Mock ID ' + node.agentMock
+}
+
 // Mirror the executing agent's loopback URL. The UI origin may be a proxy or a
 // different computer. Never guess a port, follow another workspace, or expand secrets.
 export function mockRuntimeAddress(fleet: MockFleet | undefined, origin: 'server' | 'local', workspace: string,
   node: GraphNode): string | undefined {
   if (!fleet || !Number.isInteger(fleet.httpPort) || fleet.httpPort < 1 || fleet.httpPort > 65535 || !node.agentMock) return
-  const target = fleet.servers.find(s => s.readable && s.kind !== 'TCP' && s.workspaceId === workspace && s.slug === node.agentMock)
+  const target = connectedMock(fleet, workspace, node)
   if (!target) return
   const host = origin === 'local' ? 'localhost' : '127.0.0.1'
   const context = (fleet.contextPath ?? '').replace(/\/+$/, '')

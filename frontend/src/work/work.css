@@ -195,8 +195,6 @@
 }
 .wk-export-folder {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .wk-export-folder small {font-size:12px;color:var(--fl-text-muted)}
-.fl-folder-mocks {display:inline-flex;align-items:center;gap:6px;color:var(--fl-primary);font-size:13px;font-weight:580;text-decoration:none;white-space:nowrap;padding:6px 8px;border-radius:7px}
-.fl-folder-mocks:hover {background:var(--fl-surface-hover)}
 .fl-current-folder-tools { display:inline-flex; align-items:center; gap:4px; flex-wrap:wrap }
 .fl-current-folder-tools .wk-deliver { flex:none; border:0; border-radius:7px; min-height:32px; padding:5px 8px; font-size:13px; font-weight:580 }
 .fl-current-folder-tools .wk-deliver:hover { background:var(--fl-surface-hover); text-decoration:none }

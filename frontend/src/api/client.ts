@@ -134,6 +134,7 @@ const pluginsApi = {
 }
 
 const foldersApi = {
+  assignFlows: (ids: string[], folderId: string | null) => http.put('/folders/flows', { ids, folderId }).then(() => undefined),
   assignMocks: (ids:string[],folderId:string|null) => http.put('/folders/mock-servers',{ids,folderId}).then(()=>undefined),
   assignMock: (id:string,folderId:string|null) => http.put('/folders/mock-servers/'+id,{folderId}).then(()=>undefined),
   list: (workspaceId?: string) =>

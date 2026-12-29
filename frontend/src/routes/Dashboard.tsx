@@ -4,8 +4,10 @@ import type { CSSProperties, ReactNode } from 'react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { at, foldersById, folderMockCounts } from '../work/model'
+import { at, foldersById, folderFlowCounts, folderMockCounts, spaceName } from '../work/model'
 import { DeliveryButton } from '../work/Delivery'
+import { CollectFolderItems } from '../work/CollectFolderItems'
+import { FolderViews } from '../work/FolderViews'
 import { continueInput, pausedInputKey, type PausedInput } from '../work/runSession'
 import { useLaunch } from '../work/Launch'
 import { ImportButton } from '../work/ImportButton'
@@ -23,14 +25,15 @@ import { useAuth, usePermissions } from '../auth/AuthContext'
 import { AskDialog } from '../components/AskDialog'
 import type { AskSpec } from '../components/AskDialog'
 import { FlowGhost } from '../components/MiniFlow'
-import { AppIcon, NodeTypeIcon } from '../components/AppIcon'
+import { AppIcon } from '../components/AppIcon'
 import { useAnchoredPopover } from '../components/useAnchoredPopover'
 import { StatusBadge } from '../components/StatusBadge'
 import { SuiteRunDialog } from '../components/SuiteRunDialog'
 import { toast } from '../components/toast'
 import { relTime } from '../lib/format'
 import { apiErrorMessage } from '../lib/apiError'
-import { byName, catalogPage, matchesCatalog } from '../lib/catalog'
+import { byName, catalogPage, workflowResults } from '../lib/catalog'
+import { requestLabel } from '../lib/requestLocations'
 import { CatalogPagination } from '../components/CatalogPagination'
 import { useCatalogNavigation } from '../lib/useCatalogNavigation'
 import type { CatalogLink } from '../lib/catalogNavigation'
@@ -77,6 +80,8 @@ export function Dashboard() {
   const currentWs = scope.current
   const wsRole = currentWs?.myRole ?? 'EDITOR'
   const canEdit = canEditGlobal && wsRole !== 'VIEWER' // VIEWER 롤은 조회만
+  const accessLabel = scope.loading ? '권한 확인 중' : !canEdit ? '읽기 전용'
+    : currentWs.origin === 'local' ? '개인 공간' : currentWs.kind === 'PUBLIC' ? '공용 편집' : currentWs.canManage ? '팀 관리' : '편집 가능'
   const [wsDialog, setWsDialog] = useState(false)
   // 팀 생성 가능 여부 — 개인 워크스페이스 부재 = 게스트/승인 대기(백엔드 403 대신 옵션 자체를 숨김)
   const canCreateWs = scope.connected && (desktop || runtime.kind === 'server') && adminMe.data?.myStatus === 'APPROVED'
@@ -98,11 +103,11 @@ export function Dashboard() {
     const first = workspace.current.querySelector<HTMLElement>('.fl-folder-open, .fl-flow-open')
     ;(first ?? workspace.current.querySelector<HTMLElement>('[data-create-flow]'))?.focus()
   }, [sel, flows.isLoading, folders.isLoading])
-  const setSel = (s: Sel, keyboard = false) => {
+  const setSel = (s: Sel, keyboard = false, keepQuery = false) => {
     keyboardFolder.current = keyboard && sel !== s ? s : null
     const next = new URLSearchParams(params)
     if (s === 'all') next.delete('folder'); else next.set('folder', s)
-    catalog.update({ page: 1 }, next.toString(), false)
+    catalog.update({ page: 1, search: keepQuery ? catalog.view.search : '' }, next.toString(), false)
   }
   // 워크스페이스 전환 — 위치/검색/선택 초기화 + localStorage 지속
   const setWsId = (id: string) => {
@@ -111,6 +116,19 @@ export function Dashboard() {
     setSelectedIds(new Set())
   }
   const search = catalog.view.search
+  const searchRef = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    const focusSearch = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey || e.key !== '/') return
+      if (document.querySelector('[role="dialog"], dialog[open]') ||
+        (e.target instanceof Element && e.target.closest('input,textarea,select,[contenteditable],[role="textbox"],[role="combobox"]'))) return
+      e.preventDefault()
+      searchRef.current?.focus()
+      searchRef.current?.select()
+    }
+    document.addEventListener('keydown', focusSearch)
+    return () => document.removeEventListener('keydown', focusSearch)
+  }, [])
   const sort = catalog.view.sort as Sort
   const setSearch = (search: string) => catalog.update({ search, page: 1 })
   const setSort = (sort: Sort) => catalog.update({ sort, page: 1 })
@@ -159,9 +177,40 @@ export function Dashboard() {
     },
     onSuccess: invalidate,
   })
-  const moveFlow = useMutation({ mutationFn: (v: { id: string; folderId: string | null }) => flowsApi.move(v.id, v.folderId), onSuccess: invalidate, onError: error => toast(apiErrorMessage(error, '워크플로를 이동하지 못했습니다. 접근 권한과 연결 상태를 확인하세요.'), 'error') })
+  // 같은 공간의 여러 워크플로는 한 번에 모두 옮긴다. 개별 이동은 기존 서버도 지원한다.
+  const [collecting, setCollecting] = useState('')
+  const collectionKey = JSON.stringify([scope.scopeKey, sel])
+  const collectingHere = collecting === collectionKey
+  const moveFlow = useMutation({
+    mutationFn: ({ ids, folderId }: { ids: string[]; folderId: string | null }) =>
+      ids.length === 1 ? flowsApi.move(ids[0], folderId) : foldersApi.assignFlows(ids, folderId),
+    onSuccess: () => { invalidate(); void qc.invalidateQueries({ queryKey: ['delivery'] }) },
+    onError: error => {
+      if (!collectingHere) toast(apiErrorMessage(error, '이동하지 못했습니다. 공간과 편집 권한을 확인하세요.'), 'error')
+      invalidate()
+    },
+  })
+  const moveToFolder = (ids: string[], folderId: string | null) => {
+    if (!ids.length || moveFlow.isPending || !canEdit || !scopeReady) return
+    const destination = folderId ? folderPaths.get(folderId)?.label : '미분류'
+    if (!destination) return
+    moveFlow.mutate({ ids, folderId }, { onSuccess: () => {
+      setCollecting('')
+      exitSelect()
+      toast('워크플로 ' + ids.length + '개를 ‘' + destination + '’로 옮겼습니다.', 'ok')
+    } })
+  }
   const moveFolder = useMutation({ mutationFn: (v: { id: string; parentId: string | null }) => foldersApi.move(v.id, v.parentId), onSuccess: invalidate, onError: error => toast(apiErrorMessage(error, '폴더를 이동하지 못했습니다. 접근 권한과 연결 상태를 확인하세요.'), 'error') })
-  const createFolder = useMutation({ mutationFn: (v: { name: string; parentId: string | null }) => foldersApi.create(v.name, v.parentId, wsId), onSuccess: invalidate })
+  const createFolder = useMutation({
+    mutationFn: (v: { name: string; parentId: string | null }) => foldersApi.create(v.name, v.parentId, wsId),
+    onSuccess: folder => {
+      // 새 경로로 이동할 때 직전 폴더 목록으로 '없는 폴더' 판정을 내리지 않는다.
+      qc.setQueryData<FolderSummary[]>(['folders', wsId], old =>
+        !old || old.some(item => item.id === folder.id) ? old : [...old, folder])
+      invalidate()
+    },
+    onError: error => toast(apiErrorMessage(error, '폴더를 만들지 못했습니다.'), 'error'),
+  })
   const renameFolder = useMutation({ mutationFn: (v: { id: string; name: string }) => foldersApi.rename(v.id, v.name), onSuccess: invalidate })
   const removeFolder = useMutation({ mutationFn: (id: string) => foldersApi.remove(id), onSuccess: () => {
     invalidate()
@@ -195,9 +244,16 @@ export function Dashboard() {
 
   // ---- 폴더 트리(중첩) ----
   const childFolders = (parentId: string | null) => folderList.filter((f) => (f.parentId ?? null) === parentId)
-  // 현재 스코프의 하위 폴더(탐색기 타일) — 전체=루트 폴더들, 폴더 안=그 폴더의 하위. 미분류/검색 중엔 없음.
-  const scopeFolders = sel === 'none' || search.trim() ? [] : childFolders(isFolderId(sel) ? sel : null)
-  const folderScopeKey = `${scope.scopeKey}:${sel}`
+  const folderPaths = useMemo(() => foldersById(folderList), [folderList])
+  const { visible: matches, scopeFolders } = useMemo(() => workflowResults(allFlows, folderList, folderPaths, sel, search),
+    [allFlows, folderList, folderPaths, sel, search])
+  // 즐겨찾기도 한 번만 표시한다. 각 그룹 안에서는 현재 정렬 순서를 유지한다.
+  const visible = useMemo(() => {
+    if (sel !== 'all' || search.trim() || !favorites.length) return matches
+    const pinned = new Set(favorites)
+    return [...matches.filter(f => pinned.has(f.id)), ...matches.filter(f => !pinned.has(f.id))]
+  }, [matches, favorites, sel, search])
+  const folderScopeKey = `${scope.scopeKey}:${sel}:${search.trim()}`
   const showAllFolders = expandedFolderScope === folderScopeKey
   const shownFolders = showAllFolders ? scopeFolders : scopeFolders.slice(0, 8)
   // URL 의 folder 가 이 워크스페이스에 실재할 때만 폴더 컨텍스트 액션 허용 — ws 전환 직후/뒤로가기로
@@ -258,7 +314,7 @@ export function Dashboard() {
     walk(null, 0)
     return out
   }, [folderList])
-  const folderPaths = useMemo(() => foldersById(folderList), [folderList])
+  const subtreeCounts = useMemo(() => folderFlowCounts(folderList, folderPaths), [folderList, folderPaths])
   const mockCounts = useMemo(() => folderMockCounts(folderList, folderPaths), [folderList, folderPaths])
   const mockFolderHref = (id: string) => at('/mocks?mockFolder=' + encodeURIComponent(scope.current.origin + ':' + scope.current.id + ':' + id), scope.current)
   const flowFolderLabel = (flow: FlowSummary) => flow.folderId ? folderPaths.get(flow.folderId)?.label ?? '폴더 정보 없음' : '홈 · 미분류'
@@ -271,8 +327,13 @@ export function Dashboard() {
   const newTeamWs = () => setAsk({ title: '새 팀 워크스페이스', input: { label: '워크스페이스 이름', placeholder: '예: 결제팀' }, confirmLabel: '만들기', onConfirm: (name) => createWs.mutate(name, { onSuccess: ws => scope.select(ws.id, 'server') }) })
 
   const currentFolder = folderPath.at(-1)
+  const directCount = currentFolder ? allFlows.filter(flow => flow.folderId === currentFolder.id).length : 0
+  const canCollect = !!currentFolder && canEdit && scopeReady && allFlows.length > directCount && !selectMode && !search.trim()
+  const collect = canCollect ? () => { moveFlow.reset(); setCollecting(collectionKey) } : undefined
   const newFolderIn = (parentId: string | null) => {
-    setAsk({ title: parentId ? '새 하위 폴더' : '새 폴더', message: parentId ? folderPaths.get(parentId)?.label : undefined, input: { label: '폴더 이름', placeholder: '폴더 이름' }, confirmLabel: '만들기', onConfirm: (name) => createFolder.mutate({ name, parentId }) })
+    setAsk({ title: parentId ? '새 하위 폴더' : '새 폴더', message: parentId ? folderPaths.get(parentId)?.label : undefined, input: { label: '폴더 이름', placeholder: '폴더 이름' }, confirmLabel: '만들기', onConfirm: (name) => createFolder.mutate({ name, parentId }, {
+      onSuccess: folder => setSel(folder.id),
+    }) })
   }
   const askRenameFolder = (f: FolderSummary) => setAsk({ title: '폴더 이름 변경', input: { label: '폴더 이름', initial: f.name }, onConfirm: (name) => renameFolder.mutate({ id: f.id, name }) })
   const askRenameFlow = (f: FlowSummary) => setAsk({ title: '워크플로 이름 변경', input: { label: '이름', initial: f.name }, onConfirm: (name) => renameFlow.mutate({ id: f.id, name }) })
@@ -282,16 +343,8 @@ export function Dashboard() {
   const dragRef = useRef<{ kind: 'flows'; ids: string[] } | { kind: 'folder'; id: string } | null>(null)
   const [dragging, setDragging] = useState(false) // 드롭 가능한 타깃 하이라이트용
 
-  const isDescendantOf = (candidateId: string, ancestorId: string): boolean => {
-    const byId = new Map(folderList.map((f) => [f.id, f]))
-    let cur = byId.get(candidateId)
-    let guard = 0
-    while (cur && guard++ < 50) {
-      if (cur.id === ancestorId) return true
-      cur = cur.parentId ? byId.get(cur.parentId) : undefined
-    }
-    return false
-  }
+  const isDescendantOf = (candidateId: string, ancestorId: string) =>
+    !!folderPaths.get(candidateId)?.ids.has(ancestorId)
   /** 지금 끌고 있는 것을 folderId(null=루트/미분류)에 놓을 수 있는가 — 폴더는 자기/자기 하위 금지. */
   const canDropInto = (folderId: string | null): boolean => {
     if (!canEdit) return false
@@ -305,8 +358,7 @@ export function Dashboard() {
     const d = dragRef.current
     if (!d || !canDropInto(folderId)) return
     if (d.kind === 'flows') {
-      for (const fid of d.ids) moveFlow.mutate({ id: fid, folderId })
-      if (selectMode) exitSelect()
+      moveToFolder(d.ids, folderId)
     } else {
       moveFolder.mutate({ id: d.id, parentId: folderId })
     }
@@ -329,8 +381,7 @@ export function Dashboard() {
   }
   // 일괄 폴더 이동(선택 모드 액션 바)
   const bulkMove = (folderId: string | null) => {
-    for (const id of selectedIds) moveFlow.mutate({ id, folderId })
-    exitSelect()
+    moveToFolder([...selectedIds], folderId)
   }
   const deleteFolder = (f: FolderSummary) => {
     setAsk({
@@ -347,17 +398,6 @@ export function Dashboard() {
     return m
   }, [runs.data])
 
-  const visible = useMemo(() => {
-    let list = allFlows
-    const q = search.trim().toLowerCase()
-    if (sel === 'none') list = list.filter((f) => !f.folderId)
-    else if (isFolderId(sel)) list = list.filter((f) => f.folderId === sel)
-    // 홈(루트)은 탐색기처럼 미분류만 — 폴더 안 워크플로는 폴더에 들어가야 보인다. 검색 중엔 전체를 뒤진다.
-    else if (!q) list = list.filter((f) => !f.folderId)
-    // 이름·설명 + 노드 내용(nodeText: 노드 이름/URL/조건 등)까지 가로질러 검색
-    if (q) list = list.filter((f) => matchesCatalog(q, [f.name, f.description, f.nodeText]))
-    return list
-  }, [allFlows, sel, search])
   const flowPage = catalog.view.page
   const flowPageSize = catalog.view.size
   const setFlowPage = (page: number) => catalog.update({ page })
@@ -366,7 +406,9 @@ export function Dashboard() {
 
   // ---- 다중 선택 + 일괄 삭제 ----
   const visibleIds = visible.map((f) => f.id)
-  const selectedOutsideScope = [...selectedIds].filter(id => !visibleIds.includes(id)).length
+  const inScope = new Set(visibleIds)
+  const selectedOutsideScope = [...selectedIds].filter(id => !inScope.has(id)).length
+  const includesNested = visible.some(flow => flow.folderId && flow.folderId !== sel)
   const pageIds = new Set(visible.slice(page.start, page.end).map(flow => flow.id))
   const selectedOutsidePage = [...selectedIds].filter(id => !pageIds.has(id)).length
   const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedIds.has(id))
@@ -394,17 +436,21 @@ export function Dashboard() {
     if (ids.length === 0) return
     setAsk({
       title: '선택 삭제', danger: true, confirmLabel: '삭제',
-      message: `선택한 ${ids.length}개 워크플로를 삭제할까요? 되돌릴 수 없습니다.`,
+      message: `선택한 워크플로 ${ids.length}개를 삭제할까요? ${selectedOutsidePage ? '이 페이지 밖의 ' + selectedOutsidePage + '개도 포함됩니다. ' : ''}되돌릴 수 없습니다.`,
       onConfirm: async () => {
-        try { await Promise.all(ids.map((id) => flowsApi.remove(id))) } catch (e) { console.warn('일괄 삭제 중 일부 실패', e) }
+        const result = await Promise.allSettled(ids.map(id => flowsApi.remove(id)))
+        const failed = ids.filter((_, index) => result[index].status === 'rejected')
         invalidate()
-        exitSelect()
+        if (failed.length) {
+          setSelectedIds(new Set(failed))
+          toast('워크플로 ' + failed.length + '개를 삭제하지 못했습니다. 해당 항목만 선택해 뒀습니다.', 'error')
+        } else exitSelect()
       },
     })
   }
 
   const noneCount = allFlows.filter((f) => !f.folderId).length
-  const scopeName = sel === 'all' ? (search.trim() ? '검색 (전체)' : '홈') : sel === 'none' ? '미분류' : folderList.find((f) => f.id === sel)?.name ?? '워크플로'
+  const scopeName = sel === 'none' ? '미분류 검색' : '검색 결과'
 
   // 사이드바 폴더 트리 — 들여쓰기로 중첩 표현. 각 항목은 드롭 타깃(워크플로/폴더 이동).
   const dropTo = (folderId: string | null) => ({
@@ -417,7 +463,7 @@ export function Dashboard() {
       <div key={f.id}>
         <SidebarItem
           label={f.name}
-          count={f.flowCount}
+          count={subtreeCounts.get(f.id) ?? 0}
           active={sel === f.id}
           onClick={keyboard => setSel(f.id, keyboard)}
           glyph={<AppIcon name="folder" size={15} />}
@@ -431,15 +477,16 @@ export function Dashboard() {
 
   const folderNav = (
     <>
-      {wsRole === 'VIEWER' && <div style={{ padding: '0 12px 6px', fontSize: 12, color: 'var(--fl-text-muted)' }}>읽기전용 — 조회만 가능합니다</div>}
       {adminMe.data?.myStatus === 'PENDING' && (
         <div style={{ margin: '0 10px 6px', padding: '7px 10px', borderRadius: 'var(--fl-radius-sm)', background: 'color-mix(in srgb, var(--fl-waiting) 14%, transparent)', fontSize: 12, color: 'var(--fl-text)', lineHeight: 1.5 }}>
           가입 승인 대기 중입니다. 승인되면 팀을 만들 수 있습니다.
         </div>
       )}
-      {/* 홈 = 탐색기 루트: 폴더 타일 + 미분류 워크플로. 여기로 드롭하면 폴더 밖(미분류)으로 꺼낸다. */}
-      <SidebarItem label="홈" count={noneCount} active={sel === 'all'} onClick={() => setSel('all')} glyph={<AppIcon name="flow" size={15} />} drop={dropTo(null)} />
-      <div style={sidebarLabel}>폴더</div>
+      <SidebarItem label="홈" count={allFlows.length} active={sel === 'all'} onClick={() => setSel('all')} glyph={<AppIcon name="flow" size={15} />} />
+      {(folderList.length > 0 || sel === 'none') &&
+        <SidebarItem label="미분류" count={noneCount} active={sel === 'none'} onClick={keyboard => setSel('none', keyboard)}
+          glyph={<AppIcon name="folder" size={15} />} drop={dropTo(null)} />}
+      <div className="fl-folder-tree-heading" style={sidebarLabel}>폴더</div>
       {renderFolderTree(null, 0)}
       {canEdit && <button disabled={!scopeReady} onClick={() => newFolderIn(currentFolder?.id ?? null)} style={newFolderBtn}>+ {currentFolder ? '새 하위 폴더' : '새 폴더'}</button>}
     </>
@@ -453,23 +500,40 @@ export function Dashboard() {
             <div className="fl-library-header-actions">
               <div className="fl-flow-search" style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
                 <AppIcon name="search" size={16} style={{ position: 'absolute', left: 11, color: 'var(--fl-text-muted)', pointerEvents: 'none' }} />
-                <input value={search} onChange={e => setSearch(e.target.value)} placeholder="워크플로 검색…" title="이름·설명·노드 내용으로 검색" aria-label={isFolderId(sel) ? '이 폴더의 워크플로 검색' : sel === 'none' ? '미분류 워크플로 검색' : '전체 워크플로 검색'} style={searchBox} onKeyDown={e => { if (e.key === 'Escape' && search) { e.stopPropagation(); setSearch('') } }} />
+                <input ref={searchRef} value={search} onChange={e => setSearch(e.target.value)}
+                  placeholder={isFolderId(sel) ? '이 폴더와 하위 폴더 검색' : sel === 'none' ? '미분류 워크플로 검색' : '폴더·워크플로·노드 검색'}
+                  aria-keyshortcuts="/" title="폴더 경로·이름·설명·노드 내용 검색 (/)"
+                  aria-label={isFolderId(sel) ? '이 폴더의 워크플로 검색' : sel === 'none' ? '미분류 워크플로 검색' : '전체 워크플로 검색'}
+                  style={searchBox} onKeyDown={e => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                    if (e.key === 'Escape') { e.stopPropagation(); if (search) setSearch(''); else e.currentTarget.blur() }
+                    if (e.key === 'Enter' && search.trim()) {
+                      const first = workspace.current?.querySelector<HTMLElement>('.fl-folder-open, .fl-flow-open')
+                      if (!selectMode && visible.length + scopeFolders.length === 1) first?.click()
+                      else first?.focus()
+                    }
+                  }} />
+                {!search && <kbd aria-hidden className="fl-flow-search-key">/</kbd>}
                 {search && <button onClick={() => setSearch('')} aria-label="검색 지우기" title="지우기 (Esc)" style={{ position: 'absolute', right: 6, border: 0, background: 'transparent', color: 'var(--fl-text-muted)', cursor: 'pointer' }}><AppIcon name="close" size={14} /></button>}
               </div>
               <EnvSwitcher compact/>
               {canEdit && scopeReady && <ImportButton folderId={isFolderId(sel)?sel:undefined}/>}
+              {canEdit && sel === 'all' && !folderList.length && !search.trim() && <button type="button" onClick={() => newFolderIn(null)} disabled={!scopeReady} style={ghostBtn}><AppIcon name="folder" size={15}/>새 폴더</button>}
               {canEdit && <button data-create-flow onClick={newFlow} disabled={createFlow.isPending || !scopeReady} style={primaryBtn}><AppIcon name="plus" size={17} /> 새 워크플로</button>}
             </div>
           </header>
 
-          <ResourceLocationBar label="목록 위치" actions={<>
+          <ResourceLocationBar label="저장 공간" actions={<>
             {canCreateWs && <button onClick={newTeamWs} className="fl-workbench-button"><AppIcon name="plus" size={14} /> 팀 공간</button>}
-            <button onClick={() => setWsDialog(true)} aria-label="현재 공간 관리" title="현재 공간 관리" className="fl-workbench-button"><AppIcon name="settings" size={16} /></button>
+            <button onClick={() => setWsDialog(true)} aria-label="현재 공간 관리" aria-description={accessLabel}
+              title={'현재 공간 관리 · ' + accessLabel} className="fl-workbench-button">
+              <AppIcon name={canEdit ? 'settings' : 'lock'} size={15}/>{accessLabel}
+            </button>
           </>} />
 
           {/* 툴바 — 폴더 안이면 브레드크럼(전체 › 부모 › 현재)으로 위로 이동 */}
-          <div className="fl-flow-toolbar" style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-            <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, minWidth: 0, flexWrap: 'wrap' }}>
+          {(isFolderId(sel) || !!search.trim()) && <div className="fl-flow-toolbar" style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <div className="fl-folder-breadcrumbs">
               {folderPath.length > 0 ? (
                 <nav aria-label="폴더 경로" style={{ display: 'flex', alignItems: 'baseline', gap: 6, minWidth: 0, flexWrap: 'wrap' }}>
                   <CrumbButton label="홈" onClick={() => setSel('all')} drop={dropTo(null)} />
@@ -487,70 +551,30 @@ export function Dashboard() {
               ) : (
                 <h2 style={{ fontFamily: 'var(--fl-font-head)', fontSize: 14, fontWeight: 600, letterSpacing: '-.01em', margin: 0 }}>{scopeName}</h2>
               )}
-              <span style={{ fontSize: 'var(--fl-fs-xs)', color: 'var(--fl-text-muted)', fontVariantNumeric: 'tabular-nums' }}>워크플로 {visible.length}개</span>
-              {currentFolder && canEdit && scopeReady && <div className="fl-current-folder-tools">
-                {!scopeFolders.length && !search.trim() && <button className="wk-deliver" onClick={() => newFolderIn(currentFolder.id)}><AppIcon name="plus" size={14} />새 하위 폴더</button>}
+              {currentFolder && !search.trim()
+                ? <FolderViews active="flows" flowCount={visible.length} mockCount={currentFolder.mockCount == null ? undefined : mockCounts.get(sel) ?? 0}
+                  otherHref={mockFolderHref(sel)}/>
+                : <span role="status" className="fl-scope-count">
+                    {search.trim() ? '폴더 ' + scopeFolders.length + ' · 워크플로 ' + visible.length
+                      : '워크플로 ' + visible.length}
+                  </span>}
+              {currentFolder && search.trim() && <button type="button" className="wk-deliver" onClick={() => setSel('all', false, true)}>
+                <AppIcon name="search" size={14}/>이 공간 전체에서 검색</button>}
+              {!scopeFolders.length && !search.trim() && canEdit && scopeReady && sel !== 'none' &&
+                <button className="wk-deliver" onClick={() => newFolderIn(currentFolder?.id ?? null)}><AppIcon name="plus" size={14}/>{currentFolder ? '새 하위 폴더' : '새 폴더'}</button>}
+              {currentFolder && canEdit && scopeReady && !search.trim() && <div className="fl-current-folder-tools">
+                {collect && (visible.length > 0 || scopeFolders.length > 0) &&
+                  <button type="button" className="wk-deliver" onClick={collect} disabled={moveFlow.isPending}><AppIcon name="folder" size={14}/>기존 워크플로 가져오기</button>}
                 <DeliveryButton folder={currentFolder} showExport onRemoved={() => setSel(currentFolder.parentId ?? 'all')}/>
               </div>}
-              {isFolderId(sel) && <Link className="fl-folder-mocks" to={mockFolderHref(sel)}
-                title="이 폴더의 Mock 보기"><AppIcon name="server" size={14}/>Mock 보기</Link>}
             </div>
-            <div className="fl-flow-toolbar-actions" style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <div style={seg} role="group" aria-label="정렬">
-                <button onClick={() => setSort('name')} aria-pressed={sort === 'name'} style={segBtn(sort === 'name')}>이름순</button>
-                <button onClick={() => setSort('recent')} aria-pressed={sort === 'recent'} style={segBtn(sort === 'recent')}>최근순</button>
-              </div>
-              <div className="fl-flow-view-toggle" style={seg} role="group" aria-label="워크플로 보기">
-                <button onClick={() => setLayout('cards')} aria-pressed={layout === 'cards'} style={segBtn(layout === 'cards')}><AppIcon name="workspace" size={15} /> 카드</button>
-                <button onClick={() => setLayout('list')} aria-pressed={layout === 'list'} style={segBtn(layout === 'list')}><AppIcon name="list" size={15} /> 목록</button>
-              </div>
-              {canEdit && isFolderId(sel) && !selectMode && !search.trim() && visible.length > 0 && (
-                <button onClick={() => runSuite.mutate({ folderId: sel })} disabled={suiteDisabled} title="이 폴더의 워크플로를 한 번에 실행하고 성공/실패를 봅니다" style={selectToggleBtn(false)}><AppIcon name="play" size={14} />폴더 실행</button>
-              )}
-              {canEdit && (visible.length > 0 || selectMode) && (
-                <button onClick={toggleSelectMode} aria-pressed={selectMode} style={selectToggleBtn(selectMode)}><AppIcon name="check" size={15} />{selectMode ? '선택 완료' : '선택'}</button>
-              )}
-              {canEdit && !!bindings.error && (selectMode || isFolderId(sel)) && (
-                <button onClick={() => void bindings.reload()} style={ghostBtn}>환경 연결 다시 확인</button>
-              )}
-            </div>
-          </div>
+          </div>}
 
-          {/* 선택 액션 바 */}
-          {selectMode && (
-            <div className="fl-flow-selection" style={selectBar}>
-              <label style={selectAllLabel}>
-                <input ref={selectAllRef} type="checkbox" checked={allSelected} onChange={toggleAll} style={{ width: 16, height: 16, accentColor: 'var(--fl-primary)', cursor: 'pointer' }} />
-                현재 범위 전체 선택 ({visible.length})
-              </label>
-              <span style={{ fontSize: 13, color: 'var(--fl-text-muted)', fontVariantNumeric: 'tabular-nums' }}>{selectedIds.size}개 선택됨</span>
-              <span style={{ fontSize: 12, color: 'var(--fl-text-muted)' }}>카드 본문 또는 체크박스로 선택</span>
-              {selectedOutsidePage > 0 && <span className="fl-selection-hidden" role="status" style={{ fontSize: 12, color: 'var(--fl-text-muted)' }}>이 페이지 밖 {selectedOutsidePage}개{selectedOutsideScope > 0 ? ` · 현재 범위 밖 ${selectedOutsideScope}개 포함` : ''}</span>}
-              {selectedIds.size > 0 && <button onClick={() => setSelectedIds(new Set())} style={ghostBtn}>선택 해제</button>}
-              <span style={{ fontSize: 12, color: 'var(--fl-text-muted)' }}>· 카드를 폴더로 끌어다 놓거나:</span>
-              <select
-                aria-label="선택 항목 폴더로 이동"
-                value=""
-                disabled={selectedIds.size === 0}
-                onChange={(e) => { if (e.target.value) bulkMove(e.target.value === '@none' ? null : e.target.value) }}
-                style={bulkMoveSel}
-              >
-                <option value="">폴더로 이동…</option>
-                <option value="@none">미분류</option>
-                {flatFolders.map(({ f: fo, depth }) => (
-                  <option key={fo.id} value={fo.id}>{'  '.repeat(depth) + (depth > 0 ? '└ ' : '') + fo.name}</option>
-                ))}
-              </select>
-              <button onClick={() => runSuite.mutate({ flowIds: [...selectedIds] })} disabled={selectedIds.size === 0 || suiteDisabled} style={{ ...selectToggleBtn(false), marginLeft: 'auto' }}><AppIcon name="play" size={14} />선택 실행 ({selectedIds.size})</button>
-              <button onClick={bulkDelete} disabled={selectedIds.size === 0} style={dangerBtn(selectedIds.size === 0)}>선택 삭제 ({selectedIds.size})</button>
-            </div>
-          )}
-
-          {sel !== 'none' && !search.trim() && (folders.isLoading || folders.isError || scopeFolders.length > 0) && (
+          {sel !== 'none' && (folders.isLoading || folders.isError || scopeFolders.length > 0) && (
             <section className="fl-folder-section" aria-label="하위 폴더">
               <div className="fl-folder-heading">
                 <h3>폴더 <span>{scopeFolders.length}</span></h3>
-                {canEdit && <button onClick={() => newFolderIn(isFolderId(sel) ? sel : null)} disabled={!scopeReady} style={ghostBtn}><AppIcon name="plus" size={14} /> {currentFolder ? '새 하위 폴더' : '새 폴더'}</button>}
+                {canEdit && !search.trim() && <button onClick={() => newFolderIn(isFolderId(sel) ? sel : null)} disabled={!scopeReady} style={ghostBtn}><AppIcon name="plus" size={14} /> {currentFolder ? '새 하위 폴더' : '새 폴더'}</button>}
               </div>
               {folders.isLoading ? <p className="fl-folder-hint">폴더를 불러오는 중…</p>
                 : folders.isError ? <p className="fl-folder-hint">폴더를 불러오지 못했습니다. <button onClick={() => folders.refetch()} style={ghostBtn}>다시 시도</button></p>
@@ -560,6 +584,8 @@ export function Dashboard() {
                   <FolderTile
                     key={f.id}
                     folder={f}
+                    flowCount={subtreeCounts.get(f.id) ?? 0}
+                    parentPath={search.trim() && f.parentId ? folderPaths.get(f.parentId)?.label : undefined}
                     subCount={childFolders(f.id).length}
                     mockCount={mockCounts.get(f.id) ?? 0}
                     mockHref={mockFolderHref(f.id)}
@@ -577,6 +603,55 @@ export function Dashboard() {
             </section>
           )}
 
+          {(visible.length > 0 || selectMode) && <div className="fl-flow-toolbar-actions">
+              <h3>{search.trim() ? '워크플로 검색 결과' : sel === 'all' ? '전체 워크플로' : sel === 'none' ? '미분류' : '워크플로'} <span>{visible.length}</span></h3>
+              <div style={seg} role="group" aria-label="정렬">
+                <button onClick={() => setSort('name')} aria-pressed={sort === 'name'} style={segBtn(sort === 'name')}>이름순</button>
+                <button onClick={() => setSort('recent')} aria-pressed={sort === 'recent'} style={segBtn(sort === 'recent')}>최근순</button>
+              </div>
+              <div className="fl-flow-view-toggle" style={seg} role="group" aria-label="워크플로 보기">
+                <button onClick={() => setLayout('cards')} aria-pressed={layout === 'cards'} style={segBtn(layout === 'cards')}><AppIcon name="workspace" size={15} /> 카드</button>
+                <button onClick={() => setLayout('list')} aria-pressed={layout === 'list'} style={segBtn(layout === 'list')}><AppIcon name="list" size={15} /> 목록</button>
+              </div>
+              {canEdit && isFolderId(sel) && !selectMode && !search.trim() && directCount > 0 && (
+                <button onClick={() => runSuite.mutate({ folderId: sel })} disabled={suiteDisabled} title={'이 폴더에 직접 담긴 워크플로 ' + directCount + '개 실행 · 하위 폴더 제외'} style={selectToggleBtn(false)}><AppIcon name="play" size={14} />{scopeFolders.length ? '직속 ' + directCount + '개 실행' : '폴더 실행'}</button>
+              )}
+              {canEdit && (visible.length > 0 || selectMode) && (
+                <button onClick={toggleSelectMode} aria-pressed={selectMode} style={selectToggleBtn(selectMode)}><AppIcon name="check" size={15} />{selectMode ? '선택 완료' : '선택'}</button>
+              )}
+              {canEdit && !!bindings.error && (selectMode || isFolderId(sel)) && (
+                <button onClick={() => void bindings.reload()} style={ghostBtn}>환경 연결 다시 확인</button>
+              )}
+          </div>}
+
+          {/* 선택 액션 바 */}
+          {selectMode && (
+            <div className="fl-flow-selection" style={selectBar}>
+              <label style={selectAllLabel}>
+                <input ref={selectAllRef} type="checkbox" checked={allSelected} onChange={toggleAll} style={{ width: 16, height: 16, accentColor: 'var(--fl-primary)', cursor: 'pointer' }} />
+                {search.trim() ? '검색 결과 전체 선택' : '전체 선택'} ({visible.length}){includesNested && ' · 하위 폴더 포함'}
+              </label>
+              <span style={{ fontSize: 13, color: 'var(--fl-text-muted)', fontVariantNumeric: 'tabular-nums' }}>{selectedIds.size}개 선택됨</span>
+              {selectedOutsidePage > 0 && <span className="fl-selection-hidden" role="status" style={{ fontSize: 12, color: 'var(--fl-text-muted)' }}>이 페이지 밖 {selectedOutsidePage}개{selectedOutsideScope > 0 ? ` · 현재 범위 밖 ${selectedOutsideScope}개 포함` : ''}</span>}
+              {selectedIds.size > 0 && <button onClick={() => setSelectedIds(new Set())} style={ghostBtn}>선택 해제</button>}
+              <select
+                aria-label="선택 항목 폴더로 이동"
+                value=""
+                disabled={moveFlow.isPending || selectedIds.size === 0}
+                onChange={(e) => { if (e.target.value) bulkMove(e.target.value === '@none' ? null : e.target.value) }}
+                style={bulkMoveSel}
+              >
+                <option value="">폴더로 이동…</option>
+                <option value="@none">미분류</option>
+                {flatFolders.map(({ f: fo, depth }) => (
+                  <option key={fo.id} value={fo.id}>{'  '.repeat(depth) + (depth > 0 ? '└ ' : '') + fo.name}</option>
+                ))}
+              </select>
+              <button onClick={() => runSuite.mutate({ flowIds: [...selectedIds] })} disabled={selectedIds.size === 0 || suiteDisabled} style={{ ...selectToggleBtn(false), marginLeft: 'auto' }}><AppIcon name="play" size={14} />선택 실행 ({selectedIds.size})</button>
+              <button onClick={bulkDelete} disabled={selectedIds.size === 0} style={dangerBtn(selectedIds.size === 0)}>선택 삭제 ({selectedIds.size})</button>
+            </div>
+          )}
+
           {/* 그리드 */}
           {flows.isLoading && <Grid layout={layout}>{[0, 1, 2, 3].map((i) => <CardSkeleton key={i} />)}</Grid>}
           {flows.isError && (
@@ -589,35 +664,14 @@ export function Dashboard() {
               <button onClick={() => flows.refetch()} style={{ ...ghostBtn, marginLeft: 'auto' }}>다시 시도</button>
             </div>
           )}
-          {flows.data && visible.length === 0 && (search.trim() !== '' || scopeFolders.length === 0) && (
-            <EmptyState mode={search ? 'search' : sel === 'all' ? 'onboarding' : 'folder'} canEdit={canEdit} ready={scopeReady} creating={createFlow.isPending} mockHref={`/mocks?space=${encodeURIComponent(`${scope.current.origin}:${scope.current.id}`)}`} onCreate={newFlow} onClearSearch={() => setSearch('')} />
+          {flows.data && !folders.isLoading && !folders.isError && visible.length === 0 && scopeFolders.length === 0 && (
+            <EmptyState mode={search.trim() ? 'search' : sel === 'all' ? 'onboarding' : sel === 'none' ? 'none' : 'folder'} canEdit={canEdit} ready={scopeReady} creating={createFlow.isPending} mockHref={currentFolder ? mockFolderHref(currentFolder.id) : at('/mocks', scope.current)} onCreate={newFlow} onCollect={collect} onClearSearch={() => { setSearch(''); searchRef.current?.focus() }} />
           )}
-
-          {/* 즐겨찾기 — 홈에서만, 검색·선택 모드 아닐 때 상단 고정 */}
-          {sel === 'all' && !search.trim() && !selectMode && favorites.length > 0 && (() => {
-            const favFlows = allFlows.filter(f => favorites.includes(f.id))
-            if (favFlows.length === 0) return null
-            return (
-              <div style={{ marginBottom: 22 }}>
-                <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--fl-text-muted)', letterSpacing: '.05em', textTransform: 'uppercase', marginBottom: 10 }}>★ 즐겨찾기</div>
-                <Grid layout={layout}>
-                  {favFlows.map((f) => (
-                    <FlowCard launch={launch} key={'fav-' + f.id} flow={f} detailLink={catalog.detail(f.id)} lastRun={lastRunByFlow.get(f.id)} runState={runs.isError ? 'error' : runs.isPending ? 'loading' : 'ready'} folderOptions={flatFolders} folderLabel={flowFolderLabel(f)}
-                      selectMode={false} selected={false} onToggleSelect={() => {}}
-                      pinned onTogglePin={() => toggleFav(f.id)}
-                      onRename={() => askRenameFlow(f)} onDuplicate={() => duplicateFlow.mutate(f)}
-                      onDelete={() => setAsk({ title: '워크플로 삭제', danger: true, confirmLabel: '삭제', message: `'${f.name}' 워크플로를 삭제할까요? 되돌릴 수 없습니다.`, onConfirm: () => removeFlow.mutate(f.id) })}
-                      onMove={(folderId) => moveFlow.mutate({ id: f.id, folderId })} onDragStartSelf={() => startFlowDrag(f.id)} onDragEndSelf={endDrag} readOnly={!canEdit} />
-                  ))}
-                </Grid>
-              </div>
-            )
-          })()}
 
           {visible.length > 0 && (
             <div>
               {layout === 'list' && !selectMode && !search.trim() && sel !== 'none' && (
-                <div className="fl-flow-list-heading"><span>워크플로 이름</span><span>최근 실행 · 저장 버전</span></div>
+                <div className="fl-flow-list-heading"><span>워크플로 이름</span><span>최근 실행</span></div>
               )}
             <Grid layout={layout}>
               {visible.slice(page.start, page.end).map((f) => (
@@ -628,7 +682,7 @@ export function Dashboard() {
                   detailLink={catalog.detail(f.id)}
                   lastRun={lastRunByFlow.get(f.id)}
                   runState={runs.isError ? 'error' : runs.isPending ? 'loading' : 'ready'}
-                  folderLabel={search.trim() ? flowFolderLabel(f) : undefined}
+                  folderLabel={search.trim() || (f.folderId && f.folderId !== sel) ? flowFolderLabel(f) : undefined}
                   folderOptions={flatFolders}
                   selectMode={selectMode}
                   selected={selectedIds.has(f.id)}
@@ -638,7 +692,7 @@ export function Dashboard() {
                   onRename={() => askRenameFlow(f)}
                   onDuplicate={() => duplicateFlow.mutate(f)}
                   onDelete={() => setAsk({ title: '워크플로 삭제', danger: true, confirmLabel: '삭제', message: `'${f.name}' 워크플로를 삭제할까요? 되돌릴 수 없습니다.`, onConfirm: () => removeFlow.mutate(f.id) })}
-                  onMove={(folderId) => moveFlow.mutate({ id: f.id, folderId })}
+                  onMove={(folderId) => moveToFolder([f.id], folderId)}
                   onDragStartSelf={() => startFlowDrag(f.id)}
                   onDragEndSelf={endDrag}
                   readOnly={!canEdit}
@@ -649,6 +703,11 @@ export function Dashboard() {
             </div>
           )}
         </div>
+      {collectingHere && currentFolder && canEdit && scopeReady && <CollectFolderItems
+        type="워크플로" destination={spaceName(scope.current) + ' · ' + folderPaths.get(currentFolder.id)?.label}
+        items={allFlows.filter(f => f.folderId !== currentFolder.id).map(f => ({ id: f.id, name: f.name, detail: flowFolderLabel(f) }))}
+        busy={moveFlow.isPending} error={moveFlow.error ? apiErrorMessage(moveFlow.error, '이동하지 못했습니다. 공간과 편집 권한을 확인하세요.') : undefined}
+        onClose={() => setCollecting('')} onMove={ids => moveToFolder(ids, currentFolder.id)}/>}
       {launch.views}
       {ask && <AskDialog spec={ask} onClose={() => setAsk(null)} />}
       {approval && <AskDialog spec={{ title: '내 PC 환경을 서버에 보낼까요?', message: approval.message,
@@ -692,7 +751,8 @@ function FlowCard({ launch, flow, detailLink, lastRun, runState, folderOptions, 
   const {current,remoteKey}=useWorkspace()
   const paused = useQueryClient().getQueryData<PausedInput>(pausedInputKey(remoteKey, flow.id))
   const resume = continueInput(paused, lastRun)
-  const runLabel = resume ? '입력 계속' : '실행'
+  const draft = !resume && flow.hasTask === false
+  const runLabel = resume ? '입력 계속' : draft ? '이어서 만들기' : '실행'
   const [menu, setMenu] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const firstActionRef = useRef<HTMLButtonElement>(null)
@@ -715,19 +775,23 @@ function FlowCard({ launch, flow, detailLink, lastRun, runState, folderOptions, 
   }, [menu, anchored.ready])
   useEffect(() => { if (selectMode || readOnly) setMenu(false) }, [selectMode, readOnly])
 
-  const types = flow.nodeTypes ?? []
-  const shownTypes = types.slice(0, 7)
+  const request = requestLabel(flow.requestAgents)
+  const saved = 'v' + flow.currentVersion + ' · ' + new Date(flow.updatedAt).toLocaleString('ko-KR') + ' 저장'
   const cardContent = <>
-    {types.length > 0 && <span className="fl-flow-preview" aria-label={`노드 ${flow.nodeCount ?? types.length}개`}>
-      {shownTypes.map((t, i) => <span key={i} className="fl-flow-preview-step">{i > 0 && <span className="fl-flow-preview-line" />}<NodeTypeIcon type={t} size={22} /></span>)}
-      {types.length > shownTypes.length && <span className="fl-flow-preview-more">+{types.length - shownTypes.length}</span>}
-      <span className="fl-flow-preview-count">노드 {flow.nodeCount ?? types.length}</span>
-    </span>}
     <span className="fl-flow-identity">
       <span className="fl-flow-name" title={flow.name}>{flow.name}</span>
       {flow.description && <span className="fl-flow-description" title={flow.description}>{flow.description}</span>}
     </span>
     {folderLabel && <span className="fl-flow-folder" title={folderLabel}><AppIcon name="folder" size={13} /> {folderLabel}</span>}
+    <span className="fl-flow-facts" title={saved}>
+      {draft ? <span><AppIcon name="pencil" size={14}/>작성 중</span> : <>
+        {request && <span title="시작에 연결된 HTTP·TCP 노드의 요청 위치">
+          <AppIcon name={request === '내 PC' ? 'monitor' : request === '서버' ? 'server' : request === '브라우저' ? 'globe' : 'arrows'} size={14}/>요청 위치 <b>{request}</b>
+        </span>}
+        {!!flow.inputStepCount && <span title="분기 포함 · 사용자 입력 노드"><AppIcon name="keyboard" size={14}/>입력 {flow.inputStepCount}단계</span>}
+        {flow.nodeCount != null && <span><AppIcon name="flow" size={14}/>노드 {flow.nodeCount}</span>}
+      </>}
+    </span>
   </>
 
   return (
@@ -758,15 +822,22 @@ function FlowCard({ launch, flow, detailLink, lastRun, runState, folderOptions, 
       </div>
       <div className="fl-flow-footer">
         <div className="fl-flow-result">
-          {lastRun ? <Link className="wk-link" to={at('/result/'+lastRun.id,current)}><StatusBadge status={lastRun.status} /><span title={lastRun.startedAt ? new Date(lastRun.startedAt).toLocaleString('ko-KR') : undefined}>{relTime(lastRun.startedAt)}</span></Link>
-            : <span title={runState === 'ready' ? '이 워크플로의 실행 기록을 확인했습니다.' : undefined}>{runState === 'loading' ? '최근 실행 확인 중…' : runState === 'error' ? '최근 실행을 확인하지 못했습니다' : '최근 실행 기록 없음'}</span>}
+          {lastRun ? <Link className="wk-link" title={flow.name + ' 최근 실행 결과'} to={at('/result/'+encodeURIComponent(lastRun.id),current)}
+            state={{ ...detailLink.state, from: 'catalog' }}>
+            <StatusBadge status={lastRun.status} /><span className="fl-last-time" title={lastRun.startedAt ? new Date(lastRun.startedAt).toLocaleString('ko-KR') : undefined}>{relTime(lastRun.startedAt)}</span>
+            <span className="fl-last-action">결과 보기<AppIcon name="chevronRight" size={13}/></span>
+          </Link>
+            : <span title={saved}>{runState === 'loading' ? '최근 실행 확인 중…' : runState === 'error' ? '실행 기록 조회 실패' : <time dateTime={flow.updatedAt}>{relTime(flow.updatedAt)} 저장</time>}</span>}
         </div>
-        <div className="fl-flow-version" title={`v${flow.currentVersion} · 마지막 저장 ${new Date(flow.updatedAt).toLocaleString('ko-KR')}`}><time dateTime={flow.updatedAt}>{relTime(flow.updatedAt)} 저장</time></div>
         <div className="fl-flow-card-actions">
           {!selectMode && !readOnly && <button type="button" className="fl-flow-run"
             aria-label={flow.name + ' ' + runLabel} disabled={!!launch.pending} aria-busy={launch.pending === flow.id}
-            onClick={() => resume ? navigate(detailLink.to + '&view=run&execution=' + encodeURIComponent(resume), {state:detailLink.state}) : void launch.start(flow)}>
-            <AppIcon name={resume ? 'keyboard' : 'play'} size={14}/>{launch.pending === flow.id ? '준비 중' : runLabel}</button>}
+            onClick={() => {
+              if (draft) navigate(detailLink.to, { state: detailLink.state })
+              else if (resume) navigate(detailLink.to + '&view=run&execution=' + encodeURIComponent(resume), {state:detailLink.state})
+              else void launch.start(flow)
+            }}>
+            <AppIcon name={resume ? 'keyboard' : draft ? 'pencil' : 'play'} size={14}/>{launch.pending === flow.id ? '준비 중' : runLabel}</button>}
           <button onClick={onTogglePin} aria-label={flow.name + ' 즐겨찾기 ' + (pinned ? '해제' : '추가')} aria-pressed={!!pinned} title={pinned ? '즐겨찾기 해제' : '즐겨찾기 추가'} className="fl-flow-favorite" style={iconBtn}><AppIcon name="star" size={15} style={{ fill: pinned ? 'currentColor' : 'none' }} /></button>
           {!selectMode && !readOnly && <button ref={triggerRef} onClick={() => setMenu(value => !value)} aria-label={flow.name + ' 작업 메뉴'} aria-haspopup="dialog" aria-expanded={menu} title="작업" style={iconBtn}><AppIcon name="moreVertical" size={17} /></button>}
         </div>
@@ -798,8 +869,10 @@ interface DropSpec {
 }
 
 /** 탐색기식 폴더 타일 — 클릭해 들어가고, 드래그로 넣기/재배치, 호버 시 이름변경/삭제. */
-function FolderTile({ folder, subCount, mockCount, mockHref, onOpen, drop, onDragStartSelf, onDragEndSelf, onRename, onDelete, readOnly }: {
+function FolderTile({ folder, flowCount, parentPath, subCount, mockCount, mockHref, onOpen, drop, onDragStartSelf, onDragEndSelf, onRename, onDelete, readOnly }: {
   folder: FolderSummary
+  flowCount: number
+  parentPath?: string
   subCount: number
   mockCount: number
   mockHref: string
@@ -839,25 +912,24 @@ function FolderTile({ folder, subCount, mockCount, mockHref, onOpen, drop, onDra
       <button className="fl-folder-open" onClick={e => onOpen(e.detail === 0)} title={`${folder.name} 폴더 열기`}>
         <AppIcon name="folder" size={28} style={{ fill: 'color-mix(in srgb, currentColor 18%, transparent)' }} />
         <span className="fl-folder-info">
+          {parentPath && <span className="fl-folder-parent" title={parentPath}>{parentPath} /</span>}
           <span className="fl-folder-name">{folder.name}</span>
-          <span className="fl-folder-count">워크플로 {folder.flowCount}{subCount > 0 ? ` · 폴더 ${subCount}` : ''}</span>
+          <span className="fl-folder-count">워크플로 {flowCount}{subCount > 0 ? ` · 폴더 ${subCount}` : ''}</span>
         </span>
         <AppIcon name="chevronRight" size={14} />
       </button>
       {!readOnly && (
         <div className="fl-folder-actions">
-          <button onClick={onRename} aria-label={`${folder.name} 이름 변경`} title="이름 변경" style={miniBtn}>✎</button>
-          <button onClick={onDelete} aria-label={`${folder.name} 삭제`} title="삭제" style={miniBtn}><AppIcon name="close" size={14} /></button>
+          <button onClick={onRename} aria-label={`${folder.name} 이름 변경`} title="이름 변경" style={miniBtn}><AppIcon name="pencil" size={14} /></button>
+          <button onClick={onDelete} aria-label={`${folder.name} 삭제`} title="폴더 삭제" style={miniBtn}><AppIcon name="trash" size={14} /></button>
         </div>
       )}
       {(mockCount > 0 || !readOnly) && (
         <div className="fl-folder-tools">
-          {mockCount > 0 && (
-            <Link to={mockHref} draggable={false} aria-label={folder.name + ' Mock ' + mockCount + '개 보기'}
-              title={subCount ? '하위 폴더까지 Mock 보기' : '이 폴더의 Mock 보기'}>
-              <AppIcon name="server" size={14}/>Mock {mockCount}
-            </Link>
-          )}
+          <Link to={mockHref} draggable={false} aria-label={folder.name + ' Mock ' + (mockCount ? mockCount + '개 보기' : '보기')}
+            title={subCount ? '하위 폴더까지 Mock 보기' : '이 폴더의 Mock 보기'}>
+            <AppIcon name="server" size={14}/>Mock {mockCount || (folder.mockCount == null ? '보기' : '추가')}
+          </Link>
           {!readOnly && <DeliveryButton folder={folder}/>}
         </div>
       )}
@@ -877,7 +949,7 @@ function CardSkeleton() {
 
 // ---------- 빈 상태 ----------
 
-function EmptyState({ mode, canEdit, ready, creating, mockHref, onCreate, onClearSearch }: { mode: 'onboarding' | 'folder' | 'search'; canEdit: boolean; ready: boolean; creating: boolean; mockHref: string; onCreate: () => void; onClearSearch: () => void }) {
+function EmptyState({ mode, canEdit, ready, creating, mockHref, onCreate, onCollect, onClearSearch }: { mode: 'onboarding' | 'folder' | 'none' | 'search'; canEdit: boolean; ready: boolean; creating: boolean; mockHref: string; onCreate: () => void; onCollect?: () => void; onClearSearch: () => void }) {
   if (mode === 'search') {
     return (
       <div style={emptyBox}>
@@ -886,22 +958,50 @@ function EmptyState({ mode, canEdit, ready, creating, mockHref, onCreate, onClea
       </div>
     )
   }
+  if (mode === 'none') return <div style={emptyBox}>미분류 워크플로가 없습니다.</div>
   if (mode === 'folder') {
-    return <div style={emptyBox}><div style={{ color: 'var(--fl-text-muted)', fontSize: 14 }}>이 폴더에 워크플로가 없습니다.</div></div>
+    return <div style={emptyBox}>
+      <div>이 폴더에 워크플로가 없습니다.</div>
+      {canEdit && <div className="fl-empty-actions">
+        <button onClick={onCreate} disabled={creating || !ready} style={primaryBtn}><AppIcon name="plus" size={16}/>{creating ? '만드는 중…' : '이 폴더에 워크플로 만들기'}</button>
+        {onCollect && <button type="button" onClick={onCollect} style={ghostBtn}><AppIcon name="folder" size={15}/>기존 워크플로 가져오기</button>}
+      </div>}
+    </div>
   }
   return (
     <div style={{ ...emptyBox, padding: '32px 28px', display: 'grid', gap: 16, justifyItems: 'center' }}>
       <FlowGhost />
       <div style={{ textAlign: 'center' }}>
         <div style={{ fontFamily: 'var(--fl-font-head)', fontWeight: 700, fontSize: 18 }}>{canEdit ? '첫 워크플로를 만들어 보세요' : '아직 워크플로가 없습니다'}</div>
-        <div style={{ color: 'var(--fl-text-muted)', fontSize: 14, marginTop: 6 }}>{canEdit ? 'HTTP 노드를 추가해 API를 호출하고, 실행 결과를 확인하세요. 기존 API는 cURL·OpenAPI로 가져올 수 있습니다.' : '이 공간은 읽기 전용입니다. 팀 편집자에게 생성을 요청하거나 관리자에게 편집 권한을 요청하세요.'}</div>
+        {!canEdit && <div style={{ color: 'var(--fl-text-muted)', fontSize: 14, marginTop: 6 }}>읽기 전용 공간입니다.</div>}
       </div>
-      {canEdit && <><button onClick={onCreate} disabled={creating || !ready} style={primaryBtn}>{creating ? '만드는 중…' : '+ 새 워크플로'}</button><Link to={mockHref} style={{ fontSize: 13, color: 'var(--fl-primary)' }}>대상 API가 아직 없나요? HTTP Mock 만들기 →</Link></>}
+      {canEdit && <div className="fl-empty-actions"><button onClick={onCreate} disabled={creating || !ready} style={primaryBtn}><AppIcon name="plus" size={16}/>{creating ? '만드는 중…' : '첫 워크플로 만들기'}</button><Link to={mockHref} className="wk-link"><AppIcon name="server" size={15}/>Mock 보기</Link></div>}
     </div>
   )
 }
 
 // ---------- 사이드바 항목 ----------
+
+// 활성 행이 바뀔 때만 목록 안에서 드러낸다. 새로고침이나 직접 스크롤로 포커스를 옮기지 않는다.
+function revealActiveFolder(button: HTMLButtonElement | null) {
+  const list = button?.closest<HTMLElement>('.fl-sidebar-folders')
+  if (!button || !list) return
+  const reveal = () => {
+    const row = button.getBoundingClientRect()
+    const bounds = list.getBoundingClientRect()
+    if (row.top < bounds.top + 6) list.scrollTop += row.top - bounds.top - 6
+    else if (row.bottom > bounds.bottom - 6) list.scrollTop += row.bottom - bounds.bottom + 6
+  }
+  if (list.clientHeight) return reveal()
+  // 아이콘만 보이는 좁은 창에서 폴더를 선택한 뒤 메뉴를 펼치는 경우.
+  const observer = new ResizeObserver(() => {
+    if (!list.clientHeight) return
+    observer.disconnect()
+    reveal()
+  })
+  observer.observe(list)
+  return () => observer.disconnect()
+}
 
 function SidebarItem({ label, count, active, onClick, glyph, title, indent = 0, drop }: { label: string; count: number; active: boolean; onClick: (keyboard: boolean) => void; glyph: ReactNode; title?: string; indent?: number; drop?: DropSpec }) {
   const [over, setOver] = useState(false)
@@ -915,7 +1015,7 @@ function SidebarItem({ label, count, active, onClick, glyph, title, indent = 0, 
         background: over ? 'color-mix(in srgb, var(--fl-primary) 14%, var(--fl-surface))' : active ? 'var(--fl-surface-2)' : 'transparent',
         outline: over ? '1.5px dashed var(--fl-primary)' : 'none', outlineOffset: -1,
       }}>
-      <button onClick={e => onClick(e.detail === 0)} title={title ?? label} aria-current={active ? 'page' : undefined} style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 6, padding: '8px 6px', paddingLeft: 8 + Math.min(indent, 3) * 8, border: 'none', background: 'transparent', cursor: 'pointer', color: active ? 'var(--fl-text)' : 'var(--fl-text-muted)', fontWeight: active ? 600 : 500, fontSize: 14, textAlign: 'left' }}>
+      <button ref={active ? revealActiveFolder : undefined} onClick={e => onClick(e.detail === 0)} title={title ?? label} aria-current={active ? 'page' : undefined} style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 6, padding: '8px 6px', paddingLeft: 8 + Math.min(indent, 3) * 8, border: 'none', background: 'transparent', cursor: 'pointer', color: active ? 'var(--fl-text)' : 'var(--fl-text-muted)', fontWeight: active ? 600 : 500, fontSize: 14, textAlign: 'left' }}>
         <span aria-hidden style={{ width: 16, flexShrink: 0, textAlign: 'center' }}>{glyph}</span>
         <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
         <span style={{ flexShrink: 0, fontSize: 12, color: 'var(--fl-text-muted)', fontVariantNumeric: 'tabular-nums' }}>{count}</span>

@@ -86,9 +86,13 @@ class FlowExecutor(
     /** wait(콜백 대기) 노드에서 중단할 때 넘기는 대기 명세. receiveUrl 은 relay 미연동이면 null. */
     data class PendingWait(val nodeId: String?, val nodeName: String?, val timeoutSec: Int, val receiveUrl: String?)
 
-    /** input(사용자 입력) 노드에서 중단할 때, 브라우저가 모달로 띄울 입력 명세. */
+    /** input(사용자 입력) 노드에서 중단할 때, 해당 페이지에 표시할 입력 명세. */
     data class PendingInput(val nodeId: String?, val nodeName: String?, val message: String, val fields: List<Field>) {
-        data class Field(val key: String?, val label: String?, val type: String?)
+        data class Field(
+            val key: String?, val label: String?, val type: String?,
+            val options: List<WaitField.Option>? = null, val required: Boolean? = null,
+            val min: java.math.BigDecimal? = null, val max: java.math.BigDecimal? = null, val integer: Boolean? = null,
+        )
     }
 
     /**
@@ -311,17 +315,24 @@ class FlowExecutor(
                     receiveUrl(st.relayBase, st.relayRunId, id)))
             }
 
-            // input(사용자 입력) 노드: 브라우저 모달로 값을 받도록 중단 — confirm 값이 노드 출력이 된다
+            // input 노드는 사용자가 이 단계의 입력을 완료할 때까지 기다린다.
             if (et == NodeType.INPUT) {
-                st.pendingNodeId = id
                 val msg = tokens.resolveTokens(
                     if (node.waitMsg == null || node.waitMsg.isBlank()) "값을 입력하세요" else node.waitMsg, st.ctx)
                 val fs = ArrayList<PendingInput.Field>()
                 for (f in node.waitFields ?: emptyList<WaitField>()) {
                     if (f.key != null && !f.key.isBlank()) {
-                        fs.add(PendingInput.Field(f.key, f.label, f.type))
+                        val choices = f.choices()
+                        if ((choices != null && !f.validChoices(choices)) || !f.validRange()) {
+                            val message = "입력 항목 '${f.label ?: f.key}'의 " +
+                                if (choices != null) "선택지를 확인하세요." else "숫자 범위를 확인하세요."
+                            recorder.record(node, st.seq++, NodeResult.fail(0, "(사용자 입력)", message), NodeExecutionStatus.FAILED, 0)
+                            return Outcome.failed(message)
+                        }
+                        fs.add(PendingInput.Field(f.key, f.label, f.type, choices, f.required, f.min, f.max, f.integer))
                     }
                 }
+                st.pendingNodeId = id
                 return Outcome.pendingInput(PendingInput(id, node.name, msg, fs))
             }
 
@@ -476,6 +487,12 @@ class FlowExecutor(
         }
         val values: Map<String, Any?> = if (input == null || input.formValues == null)
             LinkedHashMap() else LinkedHashMap(input.formValues)
+        for (field in node.waitFields.orEmpty()) {
+            if (field.key.isNullOrBlank() || (field.required == false && !values.containsKey(field.key))) continue
+            if (!field.accepts(values[field.key])) {
+                return NodeResult.fail(0, "(사용자 입력)", "입력 항목 '${field.label ?: field.key}'의 값이 올바르지 않습니다.")
+            }
+        }
         val msg = node.waitMsg ?: ""
         return NodeResult.ok(null, "(사용자 입력) " + msg, json.toJson(values), values)
     }

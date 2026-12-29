@@ -157,13 +157,13 @@ async function start() {
   console.log('FlowLink 준비 완료 · 모의 결제 전용 · 데이터 ' + data)
   if (!noOpen) await browse(api)
   if (process.stdin.isTTY) {
-    console.log('Enter로 업무 홈 열기 · L 입력으로 일회용 주소 표시 · Ctrl+C로 종료')
+    console.log('Enter로 제작실 열기 · L 입력으로 일회용 주소 표시 · Ctrl+C로 종료')
     process.stdin.setEncoding('utf8')
     process.stdin.on('data', async line => {
       try {
         if (line.trim().toLowerCase() === 'l') console.log('30초 동안 한 번만 사용할 수 있습니다.\n' + await openUrl(api))
         else if (!line.trim()) await browse(api)
-      } catch { console.error('업무 홈을 열지 못했습니다. PC 앱 상태를 확인하세요.') }
+      } catch { console.error('제작실을 열지 못했습니다. PC 앱 상태를 확인하세요.') }
     })
   }
   const done = child => child.exitCode !== null || child.signalCode ? child.exitCode : once(child, 'exit').then(([code]) => code)

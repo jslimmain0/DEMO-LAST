@@ -1,3 +1,4 @@
+import { choiceList, isChoice } from '../lib/choiceFields'
 import { reachableNodes } from '../lib/reachable'
 import type { FlowGraph, GraphNode, WorkScreen } from '../api/types'
 import { keyOK, keysFor, screenOf } from './model'
@@ -55,10 +56,12 @@ export function preparePage(graph: FlowGraph, draft: WorkScreen): WorkScreen {
     if (!keyOK(key)) throw new Error(`${i + 1}번 입력 키의 형식을 확인하세요.`)
     if (keys.has(key)) throw new Error(`${i + 1}번 입력 키가 중복됩니다.`)
     keys.add(key)
-    if (field.kind !== 'select') return { ...field, key, label }
-    const options = [...new Set(field.options?.map(v => v.trim()).filter(Boolean))]
-    if (!options.length) throw new Error(`${i + 1}번 입력 항목에 선택지를 추가하세요.`)
-    return { ...field, key, label, options }
+    const { options, ...rest } = field
+    if (!isChoice(field.kind)) return { ...rest, key, label }
+    const legacy = options?.every(option => typeof option === 'string')
+    const { choices, problem } = choiceList(field.kind, legacy ? options.filter(v => v.trim()) : options)
+    if (problem) throw new Error(`${label} · ${problem}`)
+    return { ...rest, key, label, options: legacy ? choices.map(v => v.value) : choices }
   })
 
   const seen = new Set<string>()

@@ -1,26 +1,30 @@
 import { useApi, useWorkspace } from '../app/WorkspaceContext'
 import './editor.css'
 import { usePageDesigner } from '../work/usePageDesigner'
-import { at, keysFor } from '../work/model'
+import { runDefaults } from '../work/taskValues'
+import { RunFieldsDialog } from '../work/RunFieldsDialog'
+import { inputIssue, isInputStep } from '../lib/choiceFields'
 import { getReachInfoCached, reachableNodes } from '../lib/reachable'
 import { ScreenBuilder } from '../work/ScreenBuilder'
+import { TaskResults } from '../work/TaskResults'
 import { AppIcon } from '../components/AppIcon'
 import { ReactFlowProvider, useReactFlow } from '@xyflow/react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import type { CSSProperties } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
-import type { ExecutionDetail, FlowGraph, FlowVersionSummary, PendingClientRequest, PendingInputRequest, ResumeRequest, RunRequest } from '../api/types'
+import type { ExecutionDetail, FlowGraph, GraphNode, FlowVersionSummary, PendingClientRequest, PendingInputRequest, ResumeRequest, RunRequest, WorkScreen } from '../api/types'
 
 import { catColor, typeIcon, typeLabel } from '../canvas/nodeMeta'
 import { FlowCanvas } from '../canvas/FlowCanvas'
+import { InputPageContext } from '../canvas/inputPageContext'
 import { Palette } from '../canvas/Palette'
 import { PropertyPanel, type NodeTest } from '../panels/PropertyPanel'
 import { RunPanel } from '../panels/RunPanel'
 import type { WaitStatus } from '../panels/RunPanel'
 import { WorkflowIODialog } from '../openapi/WorkflowIODialog'
 import { ImportDialog } from '../openapi/ImportDialog'
-import { InputPromptDialog } from '../components/InputPromptDialog'
+import { answerMatches, type FirstAnswer } from '../work/inputSteps'
 import { ResizeHandle } from '../components/ResizeHandle'
 import { Modal } from '../components/Modal'
 import { ConflictDialog } from '../components/ConflictDialog'
@@ -52,7 +56,8 @@ export function Editor() {
   const scope = useWorkspace()
   const [planOpen, setPlanOpen] = useState(false)
   const [pageInput, setPageInput] = useState<RunRequest['input']>()
-  const closePlan = useCallback(() => { setPlanOpen(false); setPageInput(undefined) }, [])
+  const [firstAnswer, setFirstAnswer] = useState<FirstAnswer>()
+  const closePlan = useCallback(() => { setPlanOpen(false); setPageInput(undefined); setFirstAnswer(undefined) }, [])
   const { loadRunInput, activeInputVars } = useRunInputActions()
 
   const environment = useEnvironment()
@@ -74,9 +79,8 @@ export function Editor() {
   const page = usePageDesigner(flowId, routeParams.get('view') === 'page')
   const dirty = graphDirty || page.dirty
   const savedInputs = useRunInput()
-  const pageForm = useRef<HTMLFormElement>(null)
-  const missingValue = (key: string) => !Object.hasOwn(savedInputs, key) || savedInputs[key] === ''
-  const needsPageInput = page.required.some(missingValue)
+  const [askFields, setAskFields] = useState<{ flowId: string; screen: WorkScreen; initial: Record<string, unknown> }>()
+  const needsPageInput = runDefaults(page.fields, savedInputs).needsInput
   const selectedId = useEditorStore((s) => s.selectedId)
   const paletteToggleRef = useRef<HTMLButtonElement>(null)
   const getGraph = useEditorStore((s) => s.getGraph)
@@ -91,7 +95,8 @@ export function Editor() {
 
   // presence — 같은 플로우를 연 사람들끼리 커서/편집중/저장 알림(별도 presenceStore, 그래프 불변)
   useEffect(() => {
-    if (!id) return
+    // PC의 개인 파일은 공동 편집 대상이 아니다. 데스크톱은 서버 공간만 중계한다.
+    if (!id || scope.current.origin === 'local') return
     // 이름: 로그인 사용자명, 게스트/dev 는 브라우저별 닉네임(게스트 /me 는 전원 "guest" 라 devNickname 사용)
     const displayName = authEnabled && !isGuest ? (me?.username ?? devNickname()) : devNickname()
     presence.connect(id, displayName, authEnabled && !isGuest ? getAccessToken : undefined, !!desktop && scope.current.origin === 'server')
@@ -104,6 +109,8 @@ export function Editor() {
   }, [id, me?.username, authEnabled, isGuest, desktop, scope.current.origin])
 
   const [execution, setExecution] = useState<ExecutionDetail | null>(null)
+  const [resultGraph, setResultGraph] = useState<FlowGraph>()
+  const results = resultGraph?.nodes.find(node => node.type === 'start')?.workScreen?.results
   // 같은 노드를 넓게 편집하거나 다시 도킹해도 테스트를 반복하지 않는다.
   const [nodeTest, setNodeTest] = useState<NodeTest | null>(null)
   useEffect(() => { setNodeTest(null) }, [flowId, scope.scopeKey, scope.remoteKey])
@@ -123,10 +130,12 @@ export function Editor() {
   flowIdRef.current = flowId
   const isCurrentEditor = () => !detachedRef.current && flowIdRef.current === flowId && useEditorStore.getState().flowId === flowId
   const pendingSaveRef = useRef<{ flowId: string; promise: Promise<{ flowId: string; graph: FlowGraph; version: FlowVersionSummary }> } | null>(null)
-  // input(사용자 입력) 노드 모달 — 실행 루프가 confirm 값(취소=null)을 기다리도록 resolver 보관
+  // 현재 단계의 폼만 실행을 재개할 수 있다. 다른 화면을 봐도 같은 대기를 이어간다.
   const [pendingInput, setPendingInput] = useState<PendingInputRequest | null>(null)
   const inputResolverRef = useRef<((values: Record<string, unknown> | null) => void) | null>(null)
   const askInput = (pi: PendingInputRequest): Promise<Record<string, unknown> | null> => {
+    page.select(true)
+    setShowLog(false)
     setPendingInput(pi)
     return new Promise((resolve) => { inputResolverRef.current = resolve })
   }
@@ -225,10 +234,12 @@ export function Editor() {
   const showingPage = canEdit && page.open
   const pageActive = useRef(showingPage)
   pageActive.current = showingPage
-  const changeView = (open: boolean) => {
+  const changeView = (open: boolean, requestedId = selectedId) => {
     setToolsOpen(false)
     setFloatingPaletteOpen(false)
-    page.select(open)
+    if (open !== showingPage && execution && !running && !runError) setShowLog(!open)
+    const target = open && !showingPage && !running && requestedId && getGraph().nodes.find(node => node.id === requestedId && isInputStep(node))
+    page.select(open, target ? { id: 'node:' + target.id, run: execution?.id } : undefined)
   }
   // 속성 패널/캔버스 메뉴 등 usePermissions 를 직접 보는 하위 컴포넌트를 위한 전파
   const setReadOnly = useEditorStore((s) => s.setReadOnly)
@@ -247,11 +258,16 @@ export function Editor() {
       stopRef.current?.abort()
       stopRef.current = null
       setExecution(null)
+      setResultGraph(undefined)
       setWaitStatus(null)
+      setAskFields(undefined)
+      inputResolverRef.current = null
+      setPendingInput(null)
+      closePlan()
       setRunning(false)
       setRunError(null)
     }
-  }, [flowId])
+  }, [flowId, closePlan])
 
   // 노드 복사/붙여넣기(Ctrl/Cmd+C·V) — localStorage 클립보드라 다른 워크플로에 가서 붙여넣어도 된다.
   const [copyNote, setCopyNote] = useState<string | null>(null)
@@ -397,18 +413,15 @@ export function Editor() {
       else toast(`저장 실패: ${isAxiosError(e) ? ((e.response?.data as { message?: string })?.message ?? e.message) : e instanceof Error ? e.message : e}`, 'error')
     },
   })
-  const {navigateSaved}=useUnsavedNavigation({ dirty, saving: save.isPending, label: '워크플로' })
-  const newPage = showingPage && !page.attached
+  useUnsavedNavigation({ dirty, saving: save.isPending, label: '워크플로' })
+  const generated = useEditorStore(s => {
+    const { reachable } = getReachInfoCached(s.nodes, s.edges)
+    return s.nodes.some(n => reachable.has(n.id) && isInputStep(n.data as unknown as GraphNode))
+  })
+  const newPage = showingPage && !page.attached && !generated && (hasTask || page.dirty)
   const manualSave = () => {
     if (!canEdit || save.isPending || planOpen || (showingPage && running) || (!dirty && !newPage)) return
-    if (page.apply() && useEditorStore.getState().dirty) save.mutate()
-  }
-  const openPage = async () => {
-    if (!canEdit || save.isPending || running || planOpen || !page.apply()) return
-    try {
-      if (useEditorStore.getState().dirty) await save.mutateAsync()
-      if (isCurrentEditor() && !useEditorStore.getState().dirty) navigateSaved(at('/task/'+flowId, scope.current))
-    } catch { /* 저장 오류는 공용 저장 처리기가 표시한다. */ }
+    if (page.apply('save', generated || !hasTask) && useEditorStore.getState().dirty) save.mutate()
   }
   // Ctrl+S 가 최신 상태(dirty/isPending)를 보고 저장하게 매 렌더 갱신 — 저장 버튼과 동일 조건
   useEffect(() => {
@@ -421,34 +434,41 @@ export function Editor() {
     return () => clearTimeout(t)
   }, [autosave, canEdit, graphDirty, page.dirty, save])
 
-  const startPlan = (input?: RunRequest['input']) => {
-    if (planOpen || running || !hasTask || !canEdit || !page.apply('run')) return
-    setPageInput(input)
-    setPlanOpen(true)
-  }
-  const onRun = () => {
-    if (!hasTask || planOpen || running || !canEdit) return
-    const infer = !page.attached && !page.dirty
-    if (needsPageInput || (infer && keysFor(reachableNodes(getGraph()), 'input').some(missingValue))) {
-      changeView(true)
-      requestAnimationFrame(() => {
-        const form = pageForm.current
-        if (!form || form.closest('[inert]') || !isCurrentEditor()) return
-        // 이미 저장된 입력은 다시 묻지 않는다. 페이지에서 직접 바꾼 값은 덮어쓰지 않는다.
-        for (const field of form.querySelectorAll<HTMLInputElement | HTMLSelectElement>('input, select')) {
-          if (field.required && !field.value && field.name && !missingValue(field.name)) field.value = savedInputs[field.name]
-        }
-        if (form.checkValidity()) form.requestSubmit()
-        else form.querySelector<HTMLElement>(':invalid:is(input, select)')?.focus()
-      })
+  const startPlan = (input?: RunRequest['input'], answer?: FirstAnswer) => {
+    if (planOpen || running || !hasTask || !canEdit) return
+    const issue = inputIssue(reachableNodes(getGraph()))
+    if (issue) {
+      toast(issue.message, 'error')
+      if (showingPage) page.select(true, { id: 'node:' + issue.nodeId, run: execution?.id })
+      else {
+        focusNode(issue.nodeId)
+        setPropCollapsed(false)
+      }
       return
     }
-    startPlan()
+    if (!page.apply('run')) return
+    setPageInput(input)
+    setFirstAnswer(answer)
+    setPlanOpen(true)
   }
-  const executeRun = async (existingExecutionId?: string, agentDependencies?: RunRequest['agentDependencies'], agentEnvironments?: RunRequest['agentEnvironments'], submitted?: RunRequest['input']) => {
+  const runFromCanvas = (forceInput: boolean) => {
+    if (!hasTask || planOpen || running || !canEdit || askFields) return
+    const screen = page.runScreen()
+    if (!screen) return
+    if (!screen.fields.length) {
+      if (forceInput) setRunInputOpen(true)
+      else startPlan()
+      return
+    }
+    const { needsInput, values } = runDefaults(screen.fields, activeInputVars())
+    if (needsInput || forceInput) setAskFields({ flowId, screen, initial: values })
+    else startPlan(values)
+  }
+  const onRun = () => runFromCanvas(false)
+  const executeRun = async (existingExecutionId?: string, agentDependencies?: RunRequest['agentDependencies'], agentEnvironments?: RunRequest['agentEnvironments'], submitted?: RunRequest['input'], first?: FirstAnswer) => {
     if (!canEdit || !isCurrentEditor() || stopRef.current) return
     // 페이지에서 보낸 값과 결과는 폼에 남긴다. 상세 실행 로그는 하단에서 펼친다.
-    setShowLog(submitted === undefined)
+    setShowLog(!showingPage || submitted === undefined)
     setRunning(true)
     setRunError(null)
     setExecution(null)
@@ -493,24 +513,31 @@ export function Editor() {
       }
       if (Object.keys(inputVars).length) body.input = inputVars
       if (envName) body.envName = envName // 시크릿 환경 스코프 선택(공통 위에 오버레이)
+      // 사용자가 실행 도중 노드를 편집해도 이미 시작한 실행의 결과 매핑은 그대로 둔다.
+      const graph = getGraph()
       errorPhase = 'tracking'
       let detail = existingExecutionId ? await runsApi.get(existingExecutionId) : await runsApi.run(flowId, Object.keys(body).length ? body : undefined)
       if (!canContinue()) return
       if (detail.flowId !== flowId) throw new Error('이 실행은 다른 워크플로에 속합니다.')
+      setResultGraph(graph)
       setExecution(detail)
+      // 첫 화면에서 입력한 값도 기존 실행의 해당 입력 노드에서만 한 번 재개한다.
+      let ready = existingExecutionId ? undefined : first
+      // 응답 직후 짧게 같은 대기 스냅샷이 보여도 이미 제출한 단계는 다시 요청하지 않는다.
+      const answered = new Set<string>()
       let guard = 0
       let waitBannerNode: string | null = null
       let pollFailures = 0 // 연속 폴링 실패(백엔드 재시작 등 일시 장애) — 임계까지는 추적 유지(P2 내구성)
-      // ⏹/플로우 전환 abort 를 Promise 로도 대기 — input 모달처럼 사용자 상호작용에 갇힌 지점도 즉시 깨우기
+      // 중단하거나 다른 워크플로로 이동하면 입력 대기도 즉시 해제한다.
       const aborted = new Promise<'__abort__'>((resolve) => {
         if (stop.signal.aborted) resolve('__abort__')
         else stop.signal.addEventListener('abort', () => resolve('__abort__'), { once: true })
       })
-      const until = Date.now() + 15 * 60_000
+      let until = Date.now() + 15 * 60_000
       while (guard++ < 1800) {
         if (Date.now() >= until || guard >= 1800) throw new Error("상태 조회를 멈췄습니다. 실행 기록을 확인하세요.")
         if (!canContinue()) break
-        if (detail.status !== 'RUNNING' && detail.status !== 'WAITING') break // 종료(SUCCEEDED/FAILED/CANCELLED)
+        if (detail.status !== 'RUNNING' && detail.status !== 'WAITING' && detail.status !== 'PENDING') break // 종료(SUCCEEDED/FAILED/CANCELLED)
 
         // ⏹ 중단 — pending 지점이면 그 노드를 중단 사유로 재개해 CANCELLED 로 마감.
         // (노드 실행 도중이면 취소 API 가 없어 백엔드는 이어 진행 — 화면만 멈춘다)
@@ -532,7 +559,7 @@ export function Editor() {
                 detail = await runsApi.get(detail.id)
                 if (!canContinue()) return
                 setExecution(detail)
-                if (detail.status !== 'RUNNING' && detail.status !== 'WAITING') break
+                if (detail.status !== 'RUNNING' && detail.status !== 'WAITING' && detail.status !== 'PENDING') break
               }
             }
           }
@@ -542,28 +569,47 @@ export function Editor() {
         if (detail.pendingAgent) {
           // Native Dispatcher owns agent tasks, including retries and durable result acknowledgement.
           setWaitingNode(detail.pendingAgent.nodeId)
-        } else if (detail.pendingInput) {
-          // 사용자 입력 대기: 모달에 값 입력 → confirm 값이 노드 출력. 취소는 실행 중단.
-          // ⏹/플로우 전환 abort 도 함께 대기 — 모달에 갇혀 중단 버튼이 먹통되지 않게(먼저 오는 것 채택)
+        } else if (detail.pendingInput && !answered.has(detail.pendingInput.nodeId)) {
           const pi = detail.pendingInput
-          const remaining = detail.waitDeadline ? Date.parse(detail.waitDeadline) - Date.now() : 300000
+          const deadline = Date.parse(detail.waitDeadline ?? '')
+          // 사용자가 답하는 동안에는 폴링하지 않는다. 입력 제한은 서버 시간을 따른다.
+          const remaining = Number.isFinite(deadline) ? deadline - Date.now() : 300000
           let timer: number | undefined
-          const values = await Promise.race([askInput(pi), aborted, new Promise<'__expired__'>(resolve => {
-            timer = window.setTimeout(() => resolve('__expired__'), Math.max(0, remaining + 150))
-          })]).finally(() => window.clearTimeout(timer))
+          const answer = ready
+          ready = undefined
+          setWaitingNode(pi.nodeId)
+          const values = remaining <= 0 ? '__expired__' : answer && answerMatches(answer, pi) ? answer.values :
+            await Promise.race([askInput(pi), aborted, new Promise<'__expired__'>(resolve => {
+              timer = window.setTimeout(() => resolve('__expired__'), remaining)
+            })]).finally(() => window.clearTimeout(timer))
+          if (!canContinue()) return
+          setWaitingNode(null)
           if (values === '__expired__') {
             resolveInput(null)
-            detail = await runsApi.get(detail.id)
-            if (!canContinue()) return
-            setExecution(detail)
-            if (detail.pendingInput?.nodeId === pi.nodeId) throw new Error('입력 대기 시간이 지났습니다. 실행 기록을 확인하세요.')
+            until = Date.now() + 15 * 60_000
+            // 서버의 마감 작업이 기록에 반영되는 짧은 시간만 기다린다. 만료된 값을 보내지 않는다.
+            for (let i = 0; i < 5; i++) {
+              await sleep(300, stop.signal)
+              if (!canContinue() || stop.signal.aborted) break
+              detail = await runsApi.get(detail.id)
+              if (!canContinue()) return
+              setExecution(detail)
+              if (detail.pendingInput?.nodeId !== pi.nodeId) break
+            }
+            if (!stop.signal.aborted && detail.pendingInput?.nodeId === pi.nodeId) throw new Error('입력 대기 시간이 지났습니다. 실행 기록을 확인하세요.')
             continue
           }
-          if (!canContinue()) return
           if (values === '__abort__') { resolveInput(null); continue } // 루프 상단 중단 처리로
-          await runsApi.resume(detail.id, values === null
+          const next = await runsApi.resume(detail.id, values === null
             ? { nodeId: pi.nodeId, error: '사용자가 입력을 취소했습니다.', aborted: true }
             : { nodeId: pi.nodeId, formValues: values })
+          if (!canContinue()) return
+          if (next.id !== detail.id || next.flowId !== flowId) throw new Error('입력 결과의 실행 정보가 일치하지 않습니다.')
+          answered.add(pi.nodeId)
+          until = Date.now() + 15 * 60_000
+          detail = next
+          setExecution(next)
+          continue
         } else if (detail.pendingForm) {
           const pf = detail.pendingForm
           // 노드의 표시 모드에 따라 팝업 창 또는 페이지 내 iframe 모달로 결제창을 연다.
@@ -651,7 +697,6 @@ export function Editor() {
       <header className="fl-editor-header">
         <div className="fl-editor-heading">
         <Link to={returnToList.to} state={returnToList.state} className="fl-editor-brand" aria-label="FlowLink 워크플로 목록"><AppIcon name="flow" size={26} /><b>FlowLink</b></Link>
-        <Link className="wk-btn fl-studio-home" to={'/overview?space='+encodeURIComponent(scope.current.origin+':'+scope.current.id)}>업무 홈</Link>
         {/* 출발 목록으로 복귀하며, 직접 진입한 경우 소속 폴더를 사용한다. */}
         <Link
           to={returnToList.to}
@@ -698,6 +743,10 @@ export function Editor() {
           const next = !paletteVisible; setFloatingPaletteOpen(narrowEditor && next); setPaletteCollapsed(!next); persistUI('fl:editor:palColl', next ? '0' : '1')
           if (next) requestAnimationFrame(() => document.querySelector<HTMLInputElement>('#editor-palette input')?.focus())
         }} style={ghostBtn}><AppIcon name="plus" size={16} /> 노드 추가</button>}
+        {showingPage && !running && (canUndo || canRedo) && <div className="ip-history" role="group" aria-label="노드 편집 기록">
+          <button type="button" aria-label="노드 편집 되돌리기" title="노드 편집 되돌리기" disabled={!canUndo || save.isPending || planOpen} onClick={undo}><AppIcon name="undo" size={16}/></button>
+          <button type="button" aria-label="노드 편집 다시 적용" title="노드 편집 다시 적용" disabled={!canRedo || save.isPending || planOpen} onClick={redo}><AppIcon name="redo" size={16}/></button>
+        </div>}
         <EnvSwitcher disabled={running || planOpen} compact />
         {!showingPage && <div className="fl-editor-tools" style={{ display: 'flex', gap: 6, position: 'relative', alignItems: 'center', flex: 1 }}>
           <button onClick={undo} disabled={!canUndo} aria-label="되돌리기" title="되돌리기 (Ctrl+Z)" style={{ ...ghostBtn, padding: '8px 11px', opacity: canUndo ? 1 : 0.4 }}><AppIcon name="undo" size={16} /></button>
@@ -717,7 +766,7 @@ export function Editor() {
                 <button style={toolItem} onClick={() => { setAllCollapsed(false); setToolsOpen(false) }}>모두 펴기</button>
                 <div role="separator" style={toolSep} />
                 <button style={{ ...toolItem, opacity: canEdit && !running ? 1 : 0.4 }} disabled={!canEdit || running} onClick={() => { onRun(); setToolsOpen(false) }}>다시 실행</button>
-                <button style={{ ...toolItem, opacity: canEdit && !running ? 1 : 0.4 }} disabled={!canEdit || running} onClick={() => { setRunInputOpen(true); setToolsOpen(false) }}>입력값과 함께 실행</button>
+                <button style={{ ...toolItem, opacity: canEdit && !running ? 1 : 0.4 }} disabled={!canEdit || running} onClick={() => { runFromCanvas(true); setToolsOpen(false) }}>입력값과 함께 실행</button>
                 <button style={toolItem} onClick={() => { toggleZen(); setToolsOpen(false) }}>{zen ? '집중 모드 끄기' : '집중 모드'}</button>
                 <button style={toolItem} onClick={() => { setSearchOpen(true); setToolsOpen(false) }}>노드 검색 (Ctrl+F)</button>
                 <div role="separator" style={toolSep} />
@@ -737,11 +786,10 @@ export function Editor() {
         </div>}
         </div>
         <div className="fl-editor-primary-actions">
-          {running && <button onClick={onStop} style={stopBtn} title="실행 중단 — 대기 중이면 즉시 해제됩니다"><AppIcon name="stop" size={14} /> 중단</button>}
-          <button onClick={manualSave} disabled={save.isPending || planOpen || (showingPage && running) || (!dirty && !newPage) || !canEdit} title={canEdit ? '현재 변경 저장 (Ctrl+S)' : 'viewer 역할은 저장할 수 없습니다'} style={saveBtn}>{save.isPending ? '저장 중…' : save.isError && dirty ? '다시 저장' : newPage ? '페이지 만들기' : '저장'}</button>
-          {showingPage ? <button onClick={() => void openPage()} disabled={running || planOpen || save.isPending} style={runBtn}>
-            {dirty || newPage ? '저장 후 열기' : '페이지 열기'} <AppIcon name="arrowRight" size={16}/>
-          </button> : <button onClick={() => onRun()} disabled={running || planOpen || !canEdit || !hasTask} title={!hasTask ? '시작 노드에 실행할 노드를 연결하세요.' : !canEdit ? '읽기 전용입니다' : needsPageInput ? '페이지에서 필요한 값을 입력합니다' : '선택한 환경에서 실행합니다'} style={runBtn}><AppIcon name={running ? 'pause' : 'play'} size={16} />{running ? execution ? '실행 중…' : '준비 중…' : needsPageInput ? '입력 후 실행' : dirty ? '저장 후 실행' : '실행'}</button>}
+          {running && (!showingPage || (!pendingInput && !generated)) && <button onClick={onStop} style={stopBtn} title="실행 중단 — 대기 중이면 즉시 해제됩니다"><AppIcon name="stop" size={14} /> 중단</button>}
+          <button onClick={manualSave} disabled={save.isPending || planOpen || (showingPage && running) || (!dirty && !newPage) || !canEdit} title={canEdit ? '현재 변경 저장 (Ctrl+S)' : 'viewer 역할은 저장할 수 없습니다'} style={saveBtn}>{save.isPending ? '저장 중…' : save.isError && dirty ? '다시 저장' : newPage ? '페이지 저장' : '저장'}</button>
+          {!showingPage && pendingInput && <button type="button" style={runBtn} onClick={() => changeView(true)}>입력 계속</button>}
+          {!showingPage && !pendingInput && <button onClick={() => onRun()} disabled={running || planOpen || !canEdit || !hasTask} title={!hasTask ? '시작 노드에 실행할 노드를 연결하세요.' : !canEdit ? '읽기 전용입니다' : needsPageInput ? '필요한 값을 입력합니다' : '선택한 환경에서 실행합니다'} style={runBtn}><AppIcon name={running ? 'pause' : 'play'} size={16} />{running ? execution ? '실행 중…' : '준비 중…' : needsPageInput ? '입력 후 실행' : dirty ? '저장 후 실행' : '실행'}</button>}
         </div>
       </header>
       {!hasTask && canEdit && !showingPage && <div role="note" className="fl-editor-start-hint">시작 → API 호출 → 끝 순서로 연결하세요.</div>}
@@ -759,7 +807,9 @@ export function Editor() {
               <button onClick={() => { setPaletteCollapsed(false); setFloatingPaletteOpen(narrowEditor); persistUI('fl:editor:palColl', '0'); requestAnimationFrame(() => document.querySelector<HTMLInputElement>('#editor-palette input')?.focus()) }} title="노드 팔레트 펼치기" aria-label="노드 팔레트 펼치기" style={expandStrip}>»</button>
             )}
             <div style={{ flex: 1, minWidth: 0 }}>
-              <FlowCanvas inactive={showingPage} onExpandProps={() => { setPropCollapsed(false); setPropModal(true) }} />
+              <InputPageContext.Provider value={canEdit ? { open: id => changeView(true, id), running, pending: pendingInput?.nodeId } : null}>
+                <FlowCanvas inactive={showingPage} onExpandProps={() => { setPropCollapsed(false); setPropModal(true) }} />
+              </InputPageContext.Provider>
             </div>
             {selectedId && (propCollapsed ? (
               <button onClick={() => { setPropCollapsed(false); persistUI('fl:editor:propColl', '0') }} title="속성 패널 펼치기" aria-label="속성 패널 펼치기" style={expandStrip}>«</button>
@@ -772,16 +822,25 @@ export function Editor() {
               </div>
             ))}
           </div>
-          {canEdit && page.visited && <ScreenBuilder key={flowId} formRef={pageForm} designer={page} width={bodySize.width}
+          {canEdit && page.visited && <ScreenBuilder key={flowId} designer={page} width={bodySize.width}
             preferredWidth={pageWidth} onWidth={setPageWidth} onWidthEnd={n => saveSize('pageW', n)}
             disabled={save.isPending || running || planOpen} execution={execution?.flowId === flowId ? execution : null}
-            savingFirst={dirty} onRun={startPlan}/>}
+            runGraph={resultGraph} savingFirst={dirty} onRun={startPlan} running={running} pending={pendingInput} onAnswer={resolveInput} onStop={onStop} onLog={() => setShowLog(true)}
+            onNode={nodeId => {
+              changeView(false)
+              focusNode(nodeId)
+              setPropCollapsed(false)
+              persistUI('fl:editor:propColl', '0')
+            }}/>}
           </div>
           {!showLog && (!showingPage || running || execution || runError) && <button className="fl-editor-run-summary" onClick={() => setShowLog(true)}><strong>{showingPage ? '실행 로그' : '실행 결과'}</strong><span>{running ? execution ? '실행 중…' : '실행 준비 중…' : runError ? runError.phase === 'preparing' ? '실행 준비 실패 · 상세 확인' : '실행 상태 확인 필요' : execution ? execution.status === 'SUCCEEDED' ? '성공' : execution.status === 'FAILED' ? '실패' : '실행 상태 확인' : '실행하면 결과가 여기에 표시됩니다.'}</span><span>펼치기 ↑</span></button>}
           {showLog && (
             <>
               <ResizeHandle axis="y" sign={-1} size={runH} min={120} max={maxRunH} defaultSize={260} onResize={setRunH} onResizeEnd={(n) => saveSize('runH', n)} ariaLabel="실행 로그 높이 조절" />
-              <RunPanel execution={execution} running={running} waitStatus={waitStatus} requestError={runError?.message} errorPhase={runError?.phase} onStop={onStop} height={runH} onRetry={!showingPage && canEdit && !running && (runError?.phase === 'preparing' || !!execution && ['SUCCEEDED', 'FAILED', 'CANCELLED'].includes(execution.status)) ? onRun : undefined} onNodeSelect={(nodeId) => {
+              <RunPanel execution={execution} running={running} waitStatus={waitStatus} requestError={runError?.message} errorPhase={runError?.phase} onStop={onStop} height={runH}
+                summary={!showingPage && execution?.flowId === flowId && resultGraph && !!results?.length &&
+                  <TaskResults results={results} steps={resultGraph.nodes} execution={execution}/>}
+                onRetry={!showingPage && canEdit && !running && (runError?.phase === 'preparing' || !!execution && ['SUCCEEDED', 'FAILED', 'CANCELLED'].includes(execution.status)) ? onRun : undefined} onNodeSelect={(nodeId) => {
                 if (!useEditorStore.getState().nodes.some((node) => node.id === nodeId)) { toast('현재 워크플로에 이 노드가 없습니다. 실행 당시 버전의 결과입니다.', 'info'); return }
                 changeView(false); focusNode(nodeId); setPropCollapsed(false); persistUI('fl:editor:propColl', '0')
               }} onClose={() => setShowLog(false)} />
@@ -810,20 +869,18 @@ export function Editor() {
             onClose={() => setVersionsOpen(false)}
           />
         )}
+        {askFields?.flowId === flowId && canEdit && <RunFieldsDialog screen={askFields.screen} initial={askFields.initial}
+          onClose={() => setAskFields(undefined)} onRun={values => {
+            setAskFields(undefined)
+            startPlan(values)
+          }}/>}
         {runInputOpen && <RunInputDialog onClose={() => setRunInputOpen(false)} onRun={() => onRun()} />}
-        {planOpen && <EditorRunPlan onClose={closePlan} onRun={(dependencies, environments) => void executeRun(undefined, dependencies, environments, pageInput)} />}
+        {planOpen && <EditorRunPlan onClose={closePlan} onRun={(dependencies, environments) => void executeRun(undefined, dependencies, environments, pageInput, firstAnswer)} />}
         {triggersOpen && <TriggersDialog flowId={flowId} onClose={() => setTriggersOpen(false)} />}
         {secretsOpen && <SecretsDialog onClose={() => setSecretsOpen(false)} />}
         {searchOpen && <NodeSearch onClose={() => setSearchOpen(false)} />}
       </ReactFlowProvider>
 
-      {pendingInput && (
-        <InputPromptDialog
-          input={pendingInput}
-          onConfirm={(values) => resolveInput(values)}
-          onCancel={() => resolveInput(null)}
-        />
-      )}
       {saveConflict && (
         <ConflictDialog
           onRetry={() => save.mutate()}

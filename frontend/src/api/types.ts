@@ -38,12 +38,20 @@ export interface NodeVar {
   bound?: Binding | null
 }
 
-export interface WaitField {
+export interface NumberRules {
+  min?: number | null
+  max?: number | null
+  integer?: boolean | null
+}
+
+export interface WaitField extends NumberRules {
   id: string
   key: string
   label?: string
-  // 값 해석 타입(string 기본 · number · boolean · json) — confirm 시점에 브라우저가 파싱해 보낸다
+  // 기존 입력은 브라우저가 파싱하고 선택형 입력은 서버에서 허용 값도 확인한다.
   type?: string
+  options?: FieldOption[]
+  required?: boolean
 }
 
 export interface NodeOutput {
@@ -51,7 +59,16 @@ export interface NodeOutput {
   type?: string
 }
 
-export type WorkField = { key: string; label: string; kind: 'text' | 'number' | 'select' | 'date'; options?: string[]; required?: boolean }
+export type FieldOption = { label: string; value: string; selected?: boolean }
+export type ChoiceKind = 'select' | 'radio' | 'multiselect'
+// 기존 페이지의 문자열 선택지는 이름과 값이 같다.
+export type WorkField = {
+  key: string
+  label: string
+  kind: 'text' | 'textarea' | 'number' | 'date' | ChoiceKind
+  options?: (string | FieldOption)[]
+  required?: boolean
+}
 export type WorkScreen = { title: string; submit?: string; description?: string; fields: WorkField[]; results?: { node: string; key: string; label: string }[] }
 
 export interface GraphNode {
@@ -99,8 +116,8 @@ export interface GraphNode {
   waitTimeoutSec?: number      // 콜백 대기 타임아웃(초, 기본 120)
   callbackRespType?: string    // 콜백에 줄 응답 형식: text | html | json
   callbackRespBody?: string    // 콜백에 줄 응답 본문(백엔드가 콜백 수신 시 돌려줌)
-  // input (사용자 입력 대기 — 모달 input box)
-  waitMsg?: string           // 모달 안내 메시지
+  // input (사용자 입력 대기 — 단계별 페이지)
+  waitMsg?: string           // 입력 페이지 안내 메시지
   waitFields?: WaitField[]   // 입력 필드 정의(key/label/type)
   // transform
   transformId?: string
@@ -331,13 +348,13 @@ export interface PendingWaitRequest {
   receiveUrl?: string | null
 }
 
-// input(사용자 입력) 노드에서 중단될 때 넘어오는 모달 입력 명세.
+// input(사용자 입력) 노드에서 중단될 때 넘어오는 입력 페이지 명세.
 // confirm 값은 ResumeRequest.formValues 로 돌아가 노드 출력이 된다.
 export interface PendingInputRequest {
   nodeId: string
   nodeName?: string
   message?: string
-  fields: Array<{ key: string; label?: string | null; type?: string | null }>
+  fields: Array<NumberRules & { key: string; label?: string | null; type?: string | null; options?: FieldOption[] | null; required?: boolean | null }>
 }
 
 // 백엔드가 수신한 콜백 전문 — wait 재개 페이로드(백엔드가 직접 채워 재개).

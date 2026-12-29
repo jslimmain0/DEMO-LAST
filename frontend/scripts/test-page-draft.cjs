@@ -12,8 +12,9 @@ function load(file, imports = {}) {
   new Function('exports', 'require', outputText)(result, name => imports[name])
   return result
 }
-const model = load('../src/work/model.ts', { '../lib/catalog': load('../src/lib/catalog.ts') })
-const { initialPage, preparePage, isSecretResult } = load('../src/work/pageDraft.ts', { './model': model, '../lib/reachable': load('../src/lib/reachable.ts') })
+const choices = load('../src/lib/choiceFields.ts')
+const model = load('../src/work/model.ts', { '../lib/choiceFields': choices, '../lib/catalog': load('../src/lib/catalog.ts') })
+const { initialPage, preparePage, isSecretResult } = load('../src/work/pageDraft.ts', { '../lib/choiceFields': choices, './model': model, '../lib/reachable': load('../src/lib/reachable.ts') })
 
 const request = {
   id: 'pay', type: 'http', path: '/{{id@input}}/{{id@input}}/{{base@env}}',
@@ -96,4 +97,27 @@ test('시작점에 연결되지 않은 노드와 메모 뒤의 값은 실행 전
   assert.deepEqual(initialPage(data, '새 주문').fields.map(f => f.key), ['id', '지역'])
   data.edges.push({ from: 'pay', to: 'later' })
   assert.deepEqual(initialPage(data, '새 주문').fields.map(f => f.key), ['id', '지역', 'later'])
+})
+
+test('선택지의 표시 이름, 기본값과 전송 코드를 저장한 뒤 다시 연다', () => {
+  const options = [{ label:' 신용카드 ', value:' 01 ', selected:true },{ label:'계좌이체',value:'BANK' }]
+  const draft = { ...page, fields:[{...field,kind:'select',options}] }
+  const prepared = preparePage(graph(),draft)
+  assert.deepEqual(prepared.fields[0].options[0],{label:'신용카드',value:'01',selected:true})
+  assert.deepEqual(initialPage(graph(JSON.parse(JSON.stringify(prepared))), '결제').fields,prepared.fields)
+  assert.equal(options[0].value,' 01 ')
+  assert.equal(preparePage(graph(),{...page,fields:[{...field,options}]}).fields[0].options,undefined)
+})
+
+test('서로 다른 이름에 같은 코드나 단일 선택에 여러 기본값을 지정할 수 없다', () => {
+  const card = { label:'신용카드',value:'CARD',selected:true }
+  const check = (kind, item) => preparePage(graph(),{...page,fields:[{...field,kind,options:[card,item]}]})
+  for (const kind of ['select','radio','multiselect']) {
+    assert.throws(()=>check(kind,{ label:'법인카드',value:' CARD ' }),/중복/)
+    assert.throws(()=>check(kind,{ label:'',value:'BAD' }),/표시 이름/)
+    assert.throws(()=>check(kind,{ label:'비정상',value:0 }),/값/)
+  }
+  const point = {label:'포인트',value:'P',selected:true}
+  for (const kind of ['select','radio']) assert.throws(()=>check(kind,point),/기본값/)
+  assert.doesNotThrow(()=>check('multiselect',point))
 })

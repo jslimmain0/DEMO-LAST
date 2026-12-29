@@ -1,0 +1,86 @@
+{
+  "name": "단계별 카드 결제",
+  "layoutDirection": "TB",
+  "resourceWorkspaceId": "public",
+  "nodes": [
+    {
+      "id": "start", "type": "start", "name": "시작", "x": 432, "y": 28,
+      "workScreen": {
+        "title": "모의 결제",
+        "submit": "결제 테스트",
+        "fields": [],
+        "results": [
+          { "node": "approved", "key": "order", "label": "주문 번호" },
+          { "node": "approved", "key": "amount", "label": "결제 금액" },
+          { "node": "approved", "key": "approvalNo", "label": "승인 번호" }
+        ]
+      }
+    },
+    {
+      "id": "order", "type": "input", "name": "결제 정보", "x": 310, "y": 148,
+      "waitMsg": "5만 원을 넘으면 추가 인증이 필요합니다.",
+      "waitFields": [
+        { "id": "amount", "key": "amount", "label": "결제 금액 (원)", "type": "number", "min": 1, "integer": true },
+        {
+          "id": "method", "key": "method", "label": "결제 수단", "type": "select",
+          "options": [
+            { "label": "신용카드", "value": "01", "selected": true },
+            { "label": "체크카드", "value": "02" },
+            { "label": "간편결제", "value": "PAY" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "valid", "type": "assert", "name": "금액 확인", "x": 310, "y": 296,
+      "condition": "{{ amount@order }} > 0 and {{ amount@order }} % 1 == 0"
+    },
+    {
+      "id": "benefits", "type": "input", "name": "혜택과 영수증", "x": 310, "y": 446,
+      "waitMsg": "주문 PAY-1048 · {{ amount@order }}원",
+      "waitFields": [
+        {
+          "id": "applied", "key": "applied", "label": "추가 혜택", "type": "multiselect", "required": false,
+          "options": [{ "label": "포인트 적립", "value": "P" }, { "label": "쿠폰 발급", "value": "C" }]
+        },
+        {
+          "id": "receipt", "key": "receipt", "label": "영수증 발급", "type": "radio",
+          "options": [{ "label": "발급", "value": "Y" }, { "label": "미발급", "value": "N", "selected": true }]
+        }
+      ]
+    },
+    {
+      "id": "limit", "type": "if", "name": "5만 원 초과", "x": 310, "y": 598,
+      "condition": "{{ amount@order }} > 50000"
+    },
+    {
+      "id": "verify", "type": "input", "name": "추가 인증", "x": 68, "y": 748, "waitTimeoutSec": 120,
+      "waitMsg": "모의 인증 방법을 선택하세요.",
+      "waitFields": [
+        {
+          "id": "channel", "key": "channel", "label": "인증 방법", "type": "radio",
+          "options": [{ "label": "앱 인증", "value": "APP" }, { "label": "문자 인증", "value": "SMS" }]
+        }
+      ]
+    },
+    {
+      "id": "approved", "type": "set", "name": "모의 승인", "x": 310, "y": 898,
+      "vars": [
+        { "id": "order", "key": "order", "value": "PAY-1048" },
+        { "id": "amount", "key": "amount", "value": "{{ amount@order }}원" },
+        { "id": "approvalNo", "key": "approvalNo", "value": "DEMO-1048" }
+      ]
+    },
+    { "id": "end", "type": "end", "name": "완료", "x": 432, "y": 1060 }
+  ],
+  "edges": [
+    { "id": "a", "from": "start", "to": "order" },
+    { "id": "b", "from": "order", "to": "valid" },
+    { "id": "c", "from": "valid", "to": "benefits" },
+    { "id": "d", "from": "benefits", "to": "limit" },
+    { "id": "e", "from": "limit", "fromPort": "true", "to": "verify" },
+    { "id": "f", "from": "limit", "fromPort": "false", "to": "approved" },
+    { "id": "g", "from": "verify", "to": "approved" },
+    { "id": "h", "from": "approved", "to": "end" }
+  ]
+}

@@ -1,5 +1,7 @@
 import { useId, useRef, useState, type ReactNode } from 'react'
 import type { GraphNode, WorkField, WorkScreen } from '../api/types'
+import { ChoiceEditor } from '../components/ChoiceEditor'
+import { choiceKinds, isChoice, optionPatch } from '../lib/choiceFields'
 import { AppIcon } from '../components/AppIcon'
 import { toast } from '../components/toast'
 import { bindingToToken, isTokenizable, tokenRegex } from '../lib/tokenGrammar'
@@ -8,7 +10,7 @@ import { isSecretResult } from './pageDraft'
 import './page-fields.css'
 
 type Result = NonNullable<WorkScreen['results']>[number]
-const kinds = { text: '텍스트', number: '숫자', select: '선택 목록', date: '날짜' } satisfies Record<WorkField['kind'], string>
+const kinds = { text: '텍스트', textarea: '여러 줄', number: '숫자', date: '날짜', ...choiceKinds } satisfies Record<WorkField['kind'], string>
 
 function publicKeys(node?: GraphNode) {
   return node ? resultKeys(node).filter(key => !isSecretResult(node, key)) : []
@@ -97,7 +99,8 @@ function ItemList<T extends WorkField | Result>({ title, noun, items, change, bl
   </section>
 }
 
-export function PageFields({ screen, steps, inputKeys, onChange }: {
+export function PageFields({ screen, steps, inputKeys, onChange, section }: {
+  section?: 'start' | 'results'
   screen: WorkScreen
   steps: GraphNode[]
   inputKeys: string[]
@@ -126,7 +129,7 @@ export function PageFields({ screen, steps, inputKeys, onChange }: {
   const source = (node: string) => nodes.get(node)?.name || (nodes.has(node) ? node : '노드 없음')
 
   return <div className="page-fields">
-    <ItemList<WorkField> title="입력 항목" noun="항목" items={screen.fields} change={fields => onChange({ ...screen, fields })}
+    {section !== 'results' && <ItemList<WorkField> title="입력 항목" noun="항목" items={screen.fields} change={fields => onChange({ ...screen, fields })}
       blank={screen.fields.length < 80 ? { key: '', label: '', kind: 'text' } : undefined}
       choices={add => screen.fields.length >= 80 ? <small>입력 항목은 최대 80개입니다.</small> :
         missing.length > 0 && <div className="pf-chips" role="group" aria-label="워크플로 입력 추가">
@@ -134,20 +137,21 @@ export function PageFields({ screen, steps, inputKeys, onChange }: {
             <AppIcon name="plus" size={14}/><span>{key}</span>
           </button>)}
         </div>}
-      summary={f => kinds[f.kind] + (f.required === false ? ' · 선택 입력' : ' · 필수')}
+      summary={f => kinds[f.kind] + (isChoice(f.kind) ? ' ' + (f.options?.length ?? 0) + '개' : '') + (f.required === false ? ' · 선택 입력' : ' · 필수')}
       edit={(f, patch, focusName) => <>
         <label>표시 이름<input autoFocus={focusName} value={f.label} placeholder="주문 번호" onChange={e => patch({ label: e.target.value })}/></label>
         <label>입력 키<input ref={keyInput} value={f.key} placeholder="orderId" maxLength={100} onChange={e => patch({ key: e.target.value })}/></label>
-        <label>입력 방식<select value={f.kind} onChange={e => patch({ kind: e.target.value as WorkField['kind'] })}>
+        <label>입력 방식<select value={f.kind} onChange={e => {
+          const kind = e.target.value as WorkField['kind']
+          patch({ kind, ...optionPatch(kind, f.options) })
+        }}>
           {Object.entries(kinds).map(([value, text]) => <option key={value} value={value}>{text}</option>)}
         </select></label>
         <label className="pf-required"><input type="checkbox" checked={f.required !== false} onChange={e => patch({ required: e.target.checked })}/>필수</label>
         {inputHint(f.key.trim(), patch)}
-        {f.kind === 'select' && <label className="pf-wide">선택지 (한 줄에 하나씩)
-          <textarea rows={3} value={f.options?.join('\n') ?? ''} onChange={e => patch({ options: e.target.value.split('\n') })}/>
-        </label>}
-      </>}/>
-    <ItemList<Result> title="실행 결과" noun="결과" items={results} change={results => onChange({ ...screen, results })}
+        {isChoice(f.kind) && <ChoiceEditor kind={f.kind} options={f.options} onChange={options => patch({ options })}/>}
+      </>}/>}
+    {section !== 'start' && <ItemList<Result> title="실행 결과" noun="결과" items={results} change={results => onChange({ ...screen, results })}
       blank={steps.length ? { node: steps[0].id, key: '', label: '' } : undefined}
       choices={add => !steps.length ? <small>결과를 가져올 노드가 없습니다.</small> :
         outputs.length > 0 && <select aria-label="출력 필드에서 결과 추가" value="" onChange={e => e.target.value && add(outputs[Number(e.target.value)])}>
@@ -163,6 +167,6 @@ export function PageFields({ screen, steps, inputKeys, onChange }: {
         </select></label>
         <label className="pf-path">출력 경로<input list={id} value={r.key} placeholder="data.approvalId" onChange={e => patch({ key: e.target.value })}/></label>
         <datalist id={id}>{publicKeys(nodes.get(r.node)).map(key => <option key={key} value={key}/>)}</datalist>
-      </>}/>
+      </>}/>}
   </div>
 }

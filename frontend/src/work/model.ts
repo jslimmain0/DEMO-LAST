@@ -1,4 +1,5 @@
 import type { FlowGraph, FlowSummary, FolderSummary, WorkScreen, ExecutionStatus, GraphNode, NodeField, Binding } from '../api/types'
+import { choiceList, isChoice } from '../lib/choiceFields'
 import { byName, compareNames } from '../lib/catalog'
 import type { WorkspaceRef } from '../app/WorkspaceContext'
 
@@ -45,9 +46,10 @@ export function screenOf(graph:FlowGraph): WorkScreen | undefined {
   if (!text(screen.title) || screen.title.length > 120 || !Array.isArray(screen.fields) || screen.fields.length > 80 ||
     (screen.submit != null && typeof screen.submit !== 'string') || (screen.description != null && typeof screen.description !== 'string') ||
     screen.fields.some(f => {
-      if (!f || !text(f.label) || !keyOK(f.key) || keys.has(f.key) || !['text','select','number','date'].includes(f.kind)) return true
+      if (!f || !text(f.label) || !keyOK(f.key) || keys.has(f.key) || (!isChoice(f.kind) && !['text','textarea','number','date'].includes(f.kind)) ||
+          (f.required != null && typeof f.required !== 'boolean')) return true
       keys.add(f.key)
-      return f.kind === 'select' && (!Array.isArray(f.options) || !f.options.length || !f.options.every(text))
+      return isChoice(f.kind) && !!choiceList(f.kind, f.options).problem
     }) || (screen.results != null && (!Array.isArray(screen.results) ||
        screen.results.some(x => !x || !text(x.label) || !text(x.node) || !resultKeyOK(x.key))))) {
     throw new Error('실행 화면의 제목과 입력 이름, 중복 키 또는 선택 목록을 확인하세요.')

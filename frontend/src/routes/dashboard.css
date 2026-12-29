@@ -77,3 +77,11 @@
 
 /* 카드 전체가 클릭 영역 */
 .fl-flow-workspace .fl-flow-card { cursor: pointer; }
+
+.fl-flow-card-actions .fl-flow-run {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px; cursor: pointer;
+  font-size: 13px; font-weight: 620; color: var(--fl-primary); min-height: 32px;
+  padding: 4px 8px; border-radius: var(--fl-radius-sm);
+}
+.fl-flow-card-actions .fl-flow-run:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 3px; }
+.fl-flow-card-actions .fl-flow-run:disabled { opacity: .55; cursor: default; }

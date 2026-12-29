@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { ExecutionDetail, TcpTransferStep } from '../api/types'
 import { StatusBadge } from '../components/StatusBadge'
 import { MethodTag } from '../components/MethodTag'
@@ -27,6 +27,7 @@ export interface WaitStatus {
 
 export function RunPanel({
   execution,
+  summary,
   running,
   waitStatus = null,
   onStop,
@@ -38,6 +39,7 @@ export function RunPanel({
   height = 260,
 }: {
   execution: ExecutionDetail | null
+  summary?: ReactNode
   running: boolean
   waitStatus?: WaitStatus | null
   onStop?: () => void
@@ -119,6 +121,8 @@ export function RunPanel({
       </header>
 
       <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
+        {summary && execution?.status === 'SUCCEEDED' && !running && !requestError && filter === 'all' &&
+          <div className="fl-run-values" aria-live="polite">{summary}</div>}
         {requestError && <div role="alert" className="fl-run-panel-error"><strong>{errorPhase === 'preparing' ? '실행을 준비하지 못했습니다.' : '실행 상태를 확인해야 합니다.'}</strong><span>{requestError}</span>{errorPhase === 'tracking' && <span>요청이 처리됐을 수 있습니다. 실행 이력에서 상태를 확인하세요.</span>}</div>}
         {execution?.error && <div role="alert" className="fl-run-panel-error"><strong>실행 실패</strong><span>{execution.error}</span><span>실패한 노드의 요청·응답을 확인하고 노드 설정에서 수정하세요.</span></div>}
         {(running || execution?.pendingAgent) && (
@@ -131,7 +135,7 @@ export function RunPanel({
                   ? `결과 확인 필요 — ${execution.pendingAgent.nodeName || execution.pendingAgent.nodeId}. 요청이 처리됐을 수 있어 자동으로 재실행하지 않습니다. ${execution.pendingAgent.error ?? ''}`
                   : `${execution.pendingAgent.agent === 'local' ? '내 PC' : '서버'} 에이전트 ${execution.pendingAgent.status === 'PENDING' ? '연결·작업 대기' : '작업 처리 중'} — ${execution.pendingAgent.nodeName || execution.pendingAgent.nodeId}`
                 : execution?.pendingInput
-                ? `사용자 입력 대기 중… — ${execution.pendingInput.nodeName || execution.pendingInput.nodeId} (입력 창에 값을 넣고 확인하면 진행됩니다)`
+                ? `입력 대기 중 · ${execution.pendingInput.nodeName || execution.pendingInput.nodeId}`
                 : execution?.pendingForm
                 ? '팝업을 열고 폼을 제출하는 중…'
                 : execution?.pendingClient

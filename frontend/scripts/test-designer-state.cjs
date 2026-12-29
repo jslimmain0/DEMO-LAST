@@ -13,8 +13,9 @@ function load(file, imports = {}) {
   return result
 }
 
-const model = load('../src/work/model.ts', { '../lib/catalog': load('../src/lib/catalog.ts') })
-const pageDraft = load('../src/work/pageDraft.ts', { './model': model, '../lib/reachable': load('../src/lib/reachable.ts') })
+const choices = load('../src/lib/choiceFields.ts')
+const model = load('../src/work/model.ts', { '../lib/choiceFields': choices, '../lib/catalog': load('../src/lib/catalog.ts') })
+const pageDraft = load('../src/work/pageDraft.ts', { '../lib/choiceFields': choices, './model': model, '../lib/reachable': load('../src/lib/reachable.ts') })
 const screen = title => ({ title, fields: [] })
 const start = workScreen => ({ id: 's', type: 'start', workScreen })
 

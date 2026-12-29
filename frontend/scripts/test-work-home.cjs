@@ -9,7 +9,10 @@ const {outputText} = ts.transpileModule(source, {compilerOptions:{module:ts.Modu
 const catalog = {}
 const catalogSource = fs.readFileSync(require.resolve('../src/lib/catalog.ts'), 'utf8')
 vm.runInNewContext(ts.transpileModule(catalogSource, {compilerOptions: {module: ts.ModuleKind.CommonJS}}).outputText, {exports:catalog})
-vm.runInNewContext(outputText, {exports:model, require: name => { assert.equal(name, '../lib/catalog'); return catalog }})
+const choices = {}
+const choiceSource = fs.readFileSync(require.resolve('../src/lib/choiceFields.ts'), 'utf8')
+vm.runInNewContext(ts.transpileModule(choiceSource, {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText, {exports:choices})
+vm.runInNewContext(outputText, {exports:model, require: name => name === '../lib/choiceFields' ? choices : catalog})
 const graph = () => ({name:'주문',nodes:[{id:'s',type:'start'},{id:'e',type:'end'}],edges:[{id:'se',from:'s',to:'e'}]})
 test('업무 검색은 띄어쓰기, 초성, 정규화된 한글 및 영문 대소문자를 구분하지 않는다', () => {
   for(const [term,query] of [['일일 정산','ㅇㅇㅈㅅ'], ['일일 정산','일일정산'], ['API 상태','api'],['팀'.normalize('NFD'),'팀']]) {
@@ -128,4 +131,14 @@ test('카드 승인 조회는 별도 입력 없이 로컬 예제의 주문 번�
   assert.equal(model.resultValue(fixture, 'orderId'), 'PAY-1048')
   assert.equal(model.resultValue(fixture, 'approval.approvalNo'), 'DEMO-1048')
   assert.equal(model.resultValue(fixture, 'amount'), 32000)
+})
+
+test('모의 결제 선택지 예제에 시작 입력과 실행 중 선택지가 함께 들어 있다', () => {
+  const graph=model.parseWorkflow(fs.readFileSync(require.resolve('../../demo-payment-app/FlowLink-Payment-Choices.json'),'utf8'))
+  const fields=model.screenOf(graph).fields
+  assert.deepEqual(Array.from(fields,f=>f.kind),['select','radio','multiselect'])
+  assert.equal(fields[0].options[0].label,'신용카드')
+  assert.equal(fields[0].options[0].value,'01')
+  assert.equal(fields[2].required,false)
+  assert.equal(graph.nodes.find(n=>n.type==='input').waitFields[0].options[0].value,'APP')
 })

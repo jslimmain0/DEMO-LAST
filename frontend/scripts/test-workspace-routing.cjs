@@ -17,19 +17,19 @@ assert.equal(initialWorkspace('?space=server%3Ateam-id&runtime=local', true, sav
 assert.equal(initialWorkspace('', true, savedTeam).id, 'team-id')
 assert.equal(initialWorkspace('', true, { origin: 'local', id: 123 }).id, 'local')
 for (const [pathname, search] of [
-  ['/', ''], ['/', '?runtime=server'], ['/', '?space=local%3Apc-id'], ['/', '?space=server%3Ateam-id'],
+  ['/', ''], ['/overview', '?space=server%3Apublic'], ['/', '?runtime=server'], ['/', '?space=local%3Apc-id'], ['/', '?space=server%3Ateam-id'],
   ['/unknown', '?space=local%3Apc-id'], ['/flows/id/unknown', '?space=server%3Apublic'],
 ]) {
   const target = workspaceLocation(pathname, search, '#details')
-  assert.equal(target.pathname, '/overview')
+  assert.equal(target.pathname, '/flows')
   assert.equal(target.search, search)
   assert.equal(target.hash, '#details')
-  // Either effect may finish last; both the route redirect and query normalizer converge on /overview.
+  // Either effect may finish last; both the route redirect and query normalizer converge on /flows.
   const canonicalSearch = new URLSearchParams(search)
   if (!canonicalSearch.has('space')) canonicalSearch.set('space', 'local:pc-id')
   const parentTarget = workspaceLocation(pathname, canonicalSearch.toString())
   assert.equal(parentTarget.pathname, target.pathname)
-  assert.equal(workspaceLocation(parentTarget.pathname, parentTarget.search).pathname, '/overview')
+  assert.equal(workspaceLocation(parentTarget.pathname, parentTarget.search).pathname, '/flows')
 }
 for (const pattern of Object.values(routePaths)) {
   const pathname = pattern.replace(':id', 'resource-id')

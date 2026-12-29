@@ -7,6 +7,8 @@ import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
 import { usePermissions } from '../auth/AuthContext'
 import { toast } from '../components/toast'
 import { TransformPicker } from '../components/TransformPicker'
+import { ChoiceEditor } from '../components/ChoiceEditor'
+import { choiceKinds, isChoice, optionPatch, rangeIssue } from '../lib/choiceFields'
 import type { Binding, BodyType, ExecutionDetail, GraphNode, HttpMethod, NodeField, NodeOutput, NodeVar, ProtocolPreview, RespType, SingleNodeRunResult, WaitField as WaitFieldT } from '../api/types'
 import { BigTextEditor, ExpandCorner } from '../components/BigTextEditor'
 import { JsonTree } from '../components/JsonTree'
@@ -1571,23 +1573,19 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
               <input type="number" min={1} max={86400} style={field} readOnly={!canEdit} value={node.waitTimeoutSec ?? 300}
                 onChange={e=>update(id,{waitTimeoutSec: Math.max(1,Math.min(86400,Math.round(Number(e.target.value))||300))})}/>
             </label>
-            <label style={label}>안내 메시지 — 입력 창에 표시 ({'{ }'} 토큰 가능)</label>
+            <label style={label}>페이지 안내 문구 ({'{ }'} 토큰 가능)</label>
             <textarea
               style={{ ...field, minHeight: 60, resize: 'vertical' }}
-              readOnly={!canEdit} aria-label="입력 창 안내 메시지"
+              readOnly={!canEdit} aria-label="입력 페이지 안내 문구"
               value={node.waitMsg ?? ''}
               onChange={(e) => update(id, { waitMsg: e.target.value })}
               placeholder="휴대폰으로 받은 OTP를 입력하세요"
             />
             <button onClick={() => setPick('waitMsg')} style={{ ...braceBtn, width: 'auto', padding: '0 10px', marginTop: 4 }} title="데이터 삽입"><DataInsertIcon /></button>
-            <label style={label}>입력 필드 (키 · 라벨 · 타입)</label>
+            <label style={label}>입력 항목</label>
             <WaitFieldsEditor fields={node.waitFields ?? []} readOnly={!canEdit} onChange={(waitFields) => update(id, { waitFields })} />
             {(node.waitFields ?? []).filter((f) => f.key?.trim()).length === 0 && <p style={{ ...hintP, color: 'var(--fl-put)', marginTop: 6 }}>⚠ 입력 필드가 없습니다 — 최소 1개(키)를 추가하세요.</p>}
-            <p style={hintP}>
-              실행이 이 노드에 도달하면 <b>입력 창</b>이 뜨고, 값을 입력해 확인하면 각 키가 이 노드의 출력이 되어
-              다음 노드에서 <code>{'{{ 키@' + id + ' }}'}</code> 로 바인딩됩니다. 타입이 <code>json</code> 이면
-              객체/배열도 그대로 전달됩니다(예: <code>{'{"a":1}'}</code>). 취소(Esc)는 실행 중단.
-            </p>
+            <p style={hintP}>입력한 값은 다음 노드에서 출력 키로 연결할 수 있습니다.</p>
           </>
         )}
 
@@ -1691,41 +1689,122 @@ export function PropertyPanel({ width = 360, modal = false, onExpand, onCloseMod
 
 
 /** input(사용자 입력) 노드의 입력 필드 정의 편집기 — 키가 그대로 출력 키가 된다. */
-function WaitFieldsEditor({ fields, onChange, readOnly = false }: { fields: WaitFieldT[]; onChange: (f: WaitFieldT[]) => void; readOnly?: boolean }) {
+export function WaitFieldsEditor({ fields, onChange, readOnly = false, compact }: {
+  fields: WaitFieldT[]
+  onChange: (f: WaitFieldT[]) => void
+  readOnly?: boolean
+  compact?: {
+    selected?: { id: string; focus: boolean }
+    uses: { id?: string; name: string }[]
+    follow: (id?: string) => void
+    open: (id?: string) => void
+  }
+}) {
+  const kinds: Record<string, string> = { string: '문자', textarea: '여러 줄', number: '숫자', boolean: '예/아니요', date: '날짜', ...choiceKinds, json: 'JSON' }
+  const selected = compact?.selected
+  const isCompact = !!compact
   const box = useRef<HTMLDivElement>(null)
   const newField = useRef<string | null>(null)
   const duplicate = duplicateKeys(fields.map(item => item.key))
-  const upd = (fid: string, patch: Partial<WaitFieldT>) => { if (!readOnly) onChange(fields.map((f) => (f.id === fid ? { ...f, ...patch } : f))) }
+  const upd = (index: number, patch: Partial<WaitFieldT>) => { if (!readOnly) onChange(fields.map((f, i) => (i === index ? { ...f, ...patch } : f))) }
   const add = () => {
     if (readOnly) return
-    const id = newId(); newField.current = id
-    onChange([...fields, { id, key: '', label: '', type: 'string' }])
+    const id = newId()
+    newField.current = id
+    compact?.open(id)
+    // 페이지에서는 표시 이름을 먼저 쓸 수 있도록 노드 안에서 고유한 출력 키를 만든다.
+    const used = new Set(fields.map(f => f.key?.trim()))
+    let key = 'value'
+    for (let index = 2; used.has(key); index++) key = 'value' + index
+    onChange([...fields, { id, key: compact ? key : '', label: '', type: 'string', ...(compact && { required: true }) }])
   }
   useEffect(() => {
-    const target = Array.from(box.current?.querySelectorAll<HTMLInputElement>('[data-input-key]') ?? []).find(input => input.dataset.inputKey === newField.current)
-    if (target) { target.focus(); target.scrollIntoView({ block: 'nearest' }); newField.current = null }
-  }, [fields.length])
+    const targetId = selected?.id ?? newField.current
+    if (targetId == null) return
+    const target = isCompact ?
+      Array.from(box.current?.querySelectorAll<HTMLInputElement>('[data-input-label]') ?? []).find(input => input.dataset.inputLabel === targetId) :
+      Array.from(box.current?.querySelectorAll<HTMLInputElement>('[data-input-key]') ?? []).find(input => input.dataset.inputKey === targetId)
+    if (target) {
+      if (newField.current === targetId || selected?.focus) target.focus({ preventScroll: true })
+      if (selected?.focus) target.select()
+      const region = isCompact ? target.closest<HTMLElement>('.fl-node-input-field') : null
+      const pane = region?.closest<HTMLElement>('.fl-page-properties')
+      if (region && pane) {
+        const height = Math.min(window.innerHeight, pane.clientHeight)
+        region.scrollIntoView({ block: region.offsetHeight >= height ? 'start' : 'nearest' })
+      } else target.scrollIntoView({ block: 'nearest' })
+      newField.current = null
+    }
+  }, [fields.length, selected, isCompact])
   return (
     <div ref={box} className="fl-node-input-fields">
       {duplicate.size > 0 && <p role="alert" style={{ ...hintP, color: 'var(--fl-put)', marginTop: 0 }}>중복된 출력 키가 있습니다: {[...duplicate].join(', ')}. 필드마다 다른 키를 사용하세요.</p>}
-      {fields.map((f, i) => (
-        <div key={f.id} className="fl-node-input-field"><div className="fl-node-input-identity">
-          <label><span>출력 키</span><input aria-label={`입력 키 ${i + 1}`} readOnly={readOnly} data-input-key={f.id} style={mono} value={f.key} placeholder="예: otp" onChange={(e) => upd(f.id, { key: e.target.value })}
-            onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); Array.from(box.current?.querySelectorAll<HTMLInputElement>('[data-input-label]') ?? []).find(input => input.dataset.inputLabel === f.id)?.focus() } }} /></label>
-          <label><span>입력 형식</span><select aria-label={`입력 타입 ${i + 1}`} disabled={readOnly} style={field} value={f.type ?? 'string'} onChange={(e) => upd(f.id, { type: e.target.value })}>
-            {([['string', '문자'], ['number', '숫자'], ['boolean', '예/아니요'], ['json', 'JSON']] as const).map(([type, name]) => <option key={type} value={type}>{name}</option>)}
+      {fields.map((f, i) => {
+        const id = f.id || String(i)
+        const open = !compact || id === selected?.id
+        const kind = f.type ?? 'string'
+        const problem = kind === 'number' && rangeIssue(f)
+        const title = f.label?.trim() || f.key?.trim() || `${i + 1}번 입력`
+        const size = isChoice(kind) ? ' · ' + (f.options?.length ?? 0) + '개' : ''
+        const used = open && !!compact?.uses.length
+        const output = <label><span>출력 키</span><input aria-label={`입력 키 ${i + 1}`} readOnly={readOnly} data-input-key={id} style={mono} value={f.key} placeholder="예: amount" onChange={(e) => upd(i, { key: e.target.value })}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); Array.from(box.current?.querySelectorAll<HTMLInputElement>('[data-input-label]') ?? []).find(input => input.dataset.inputLabel === id)?.focus() } }} /></label>
+        const caption = <label><span>표시 이름</span><input aria-label={`입력 표시 이름 ${i + 1}`} readOnly={readOnly} data-input-label={id} style={field} value={f.label ?? ''} placeholder="예: 결제 금액" onChange={(e) => upd(i, { label: e.target.value })}
+            onKeyDown={e => { if (!readOnly && e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && i === fields.length - 1) { e.preventDefault(); add() } }} /></label>
+        const remove = <button type="button" disabled={readOnly} onClick={() => { if (!readOnly) onChange(fields.filter((_, j) => i !== j)) }} aria-label={`입력 필드 ${i + 1} 삭제`} style={iconBtn}>×</button>
+        return <div key={id} className="fl-node-input-field" data-compact={isCompact} data-expanded={open}>
+          {compact && <button type="button" className="fl-input-summary" aria-expanded={open}
+            aria-label={title + ' 설정'} onClick={() => compact.open(open ? undefined : id)}>
+            <strong>{title}</strong><span>{kinds[kind] || '문자'}{size}</span>
+            <AppIcon name={open ? 'chevronDown' : 'chevronRight'} size={14}/>
+          </button>}
+          {open && <>
+          <div className="fl-node-input-identity">
+          {compact ? caption : output}
+          <label><span>입력 형식</span><select aria-label={`입력 타입 ${i + 1}`} disabled={readOnly} style={field} value={f.type ?? 'string'} onChange={e => {
+            const type = e.target.value
+            upd(i, { type, ...optionPatch(type, f.options) })
+          }}>
+            {Object.entries(kinds).map(([type, name]) => <option key={type} value={type}>{name}</option>)}
           </select></label>
           </div>
-          <label><span>입력 창 표시 이름</span><input aria-label={`입력 표시 이름 ${i + 1}`} readOnly={readOnly} data-input-label={f.id} style={field} value={f.label ?? ''} placeholder="예: 인증번호" onChange={(e) => upd(f.id, { label: e.target.value })}
-            onKeyDown={e => { if (!readOnly && e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && i === fields.length - 1) { e.preventDefault(); add() } }} /></label>
+          {compact ? <details className="ip-output" onToggle={event => {
+            if (event.currentTarget.open) event.currentTarget.scrollIntoView({ block: 'nearest' })
+          }}>
+            <summary><span>출력 키</span><code>{f.key || '키 입력'}</code>
+              {used && <b>{compact.uses.length}곳에 연결</b>}
+              <AppIcon name="chevronDown" size={14}/>
+            </summary>
+            {used && <div className="ip-connected">
+              {compact.uses.map(item => <button type="button" key={item.id ? 'node:' + item.id : 'result'}
+                onClick={() => compact.follow(item.id)}>{item.name}<AppIcon name="chevronRight" size={13}/></button>)}
+              <small>키를 바꾸거나 항목을 삭제하면 위 연결을 다시 설정해야 합니다.</small>
+            </div>}
+            <div className="ip-output-key">{output}{used && remove}</div>
+          </details> : caption}
           <div className="fl-node-input-actions">
+          {!isChoice(kind) && kind !== 'boolean' && <label className="fl-input-flag">
+            <input type="checkbox" disabled={readOnly} checked={f.required ?? kind === 'number'}
+              aria-label={title + ' 필수'} onChange={e => upd(i, { required: e.target.checked })}/>필수
+          </label>}
           {!readOnly && <RowMove i={i} len={fields.length} onMove={(d) => onChange(moveInList(fields, i, d))} />}
-          <button disabled={readOnly} onClick={() => { if (!readOnly) onChange(fields.filter((x) => x.id !== f.id)) }} aria-label={`입력 필드 ${i + 1} 삭제`} style={iconBtn}>×</button>
+          {!used && remove}
           </div>
+          {kind === 'number' && <div className="fl-input-range">
+            {(['min', 'max'] as const).map(key => <label key={key}>{key === 'min' ? '최솟값' : '최댓값'}
+              <input type="number" step="any" style={field} placeholder="제한 없음" readOnly={readOnly}
+                value={f[key] ?? ''} onChange={e => upd(i, { [key]: e.target.value === '' ? undefined : e.target.valueAsNumber })}/>
+            </label>)}
+            <label className="fl-input-flag"><input type="checkbox" disabled={readOnly} checked={!!f.integer}
+              onChange={e => upd(i, { integer: e.target.checked })}/>정수만</label>
+            {problem && <small role="alert">{problem}</small>}
+          </div>}
+          {isChoice(f.type) && <ChoiceEditor kind={f.type} options={f.options} readOnly={readOnly}
+            required={f.required} onRequired={required => upd(i, { required })} onChange={options => upd(i, { options })}/>}
+          </>}
         </div>
-      ))}
-      <button disabled={readOnly} onClick={add} style={addDashed}>+ 입력 필드</button>
-      {!readOnly && fields.length > 0 && <p style={{ ...hintP, marginTop: 0 }}>출력 키에서 Enter로 표시 이름을 입력하고, 마지막 표시 이름에서 Enter를 누르면 다음 필드가 추가됩니다.</p>}
+      })}
+      <button type="button" disabled={readOnly} onClick={add} style={addDashed}>+ 입력 필드</button>
     </div>
   )
 }

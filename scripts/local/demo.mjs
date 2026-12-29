@@ -5,7 +5,7 @@ import { root } from './build.mjs'
 
 export const server = 'http://127.0.0.1:18085'
 export const desktop = 'http://127.0.0.1:18185'
-const samples = ['FlowLink-Payment.json', 'FlowLink-Payment-Response.json', 'FlowLink-Payment-Page.json']
+const samples = ['FlowLink-Payment.json', 'FlowLink-Payment-Response.json', 'FlowLink-Payment-Page.json', 'FlowLink-Payment-Steps.json']
 
 // Only the local desktop may receive its secret. Never follow redirects or read proxy settings.
 export function localRequest(token) {
@@ -82,5 +82,5 @@ export async function seed(data, api) {
     await api(environments + '/QA?workspaceId=public', { vars: { baseUrl: server } }, 'PUT')
   }
   writeFileSync(done, '1', { flag: 'wx', mode: 0o600 })
-  console.log('결제 예제 3개와 모의 서버의 QA 환경을 준비했습니다.')
+  console.log(`결제 예제 ${samples.length}개와 모의 서버의 QA 환경을 준비했습니다.`)
 }

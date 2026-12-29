@@ -196,12 +196,16 @@ export function FlowCanvas({ onExpandProps, inactive = false }: { onExpandProps?
   // fitView 는 측정 완료된 노드만 bounds 에 넣어 초기 로드 시 일부만 맞춘다. 그래서 노드 위치로
   // bounds 를 직접 계산해 fitBounds 로 맞춘다(측정에 비의존 — 로드 즉시 전체 그래프가 정확히 잡힌다).
   const didFit = useRef<string | null>(null)
+  const fitCount = useRef(nodes.length)
   const reducedMotion = useRef(false)
   useEffect(() => {
     reducedMotion.current = window.matchMedia('(prefers-reduced-motion: reduce)').matches
   }, [])
   useEffect(() => {
-    if (nodes.length === 0 || didFit.current === flowId) return
+    // 페이지에서 단계를 추가했을 때만 다시 맞춘다. 일반 탭 전환은 마지막 확대와 위치를 유지한다.
+    const addedOnPage = inactive && fitCount.current !== nodes.length
+    fitCount.current = nodes.length
+    if (nodes.length === 0 || (didFit.current === flowId && !addedOnPage)) return
     didFit.current = flowId // 플로우 전환 시(이전 노드 잔여 → 새 노드)마다 정확히 1회
     const NODE_H = 96 // 높이만 근사 — 폭은 공유 NODE_W(고정)
     // 영역 박스는 groupW/groupH 만큼 차지 — bounds 에 실제 크기를 반영한다
@@ -216,7 +220,7 @@ export function FlowCanvas({ onExpandProps, inactive = false }: { onExpandProps?
     const rect = { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
     const canvas = canvasRef.current
     if (canvas) void setViewport(getViewportForBounds(rect, canvas.clientWidth, canvas.clientHeight, 0.1, 1, 0.22), { duration: reducedMotion.current ? 0 : 220 })
-  }, [nodes, flowId, setViewport])
+  }, [nodes, flowId, setViewport, inactive])
   // 선택(없으면 전체) 영역을 화면에 꽉 채움 — 큰 서브그래프를 한눈에
   const fitToSelection = useCallback(() => {
     const all = useEditorStore.getState().nodes

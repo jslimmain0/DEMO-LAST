@@ -1,3 +1,5 @@
+import { useContext } from 'react'
+import { InputPageContext } from './inputPageContext'
 import { NodeAgentBadge, useNodeResources } from '../components/AgentSettings'
 import { useQuery } from '@tanstack/react-query'
 import { Handle, Position } from '@xyflow/react'
@@ -77,8 +79,9 @@ export function NodeCard({ data, selected }: NodeProps) {
     {!isEnd && vertical && <Handle type="source" id="out" position={Position.Bottom} className="fl-handle" />}
   </div>
 
+  const fieldNames = n.type === 'input' ? n.waitFields?.map(f => f.label?.trim() || f.key).filter(Boolean).join(' · ') : undefined
   const subtitle = waiting ? `${waitingLabel}…` : running ? '실행 중…' : runState === 'skipped' ? '건너뜀' : showUnreachable ? '⚠ 미연결'
-    : isHttp ? requestAddress : isTcp ? `${pname ?? '(프로토콜 없음)'} · ${n.tcpMessage || '(미선택)'}` : typeLabel(n.type)
+    : isHttp ? requestAddress : isTcp ? `${pname ?? '(프로토콜 없음)'} · ${n.tcpMessage || '(미선택)'}` : fieldNames || typeLabel(n.type)
 
   return (
     <div
@@ -112,6 +115,7 @@ export function NodeCard({ data, selected }: NodeProps) {
       </div>
       {!collapsed && <div className="fl-task-footer">
         <NodeAgentBadge node={n} />
+        {n.type === 'input' && !unreachable && <OpenInputPage id={n.id} name={n.name}/>}
         {isHttp && <>
           <span className="fl-editor-method" style={{ color: METHOD_COLOR[(n.method ?? 'GET') as HttpMethod] }}><MethodTag method={(n.method ?? 'GET') as HttpMethod} /></span>
           {n.method && n.method !== 'GET' && n.method !== 'HEAD' && (
@@ -142,4 +146,15 @@ export function RunBadge({ state, waitingLabel = '대기 중' }: { state?: strin
   if (state === 'failed') return <span role="img" className="fl-run-badge" style={{ color: 'var(--fl-fail)' }} title="실패" aria-label="실패">✕</span>
   if (state === 'skipped') return <span role="img" className="fl-run-badge" style={{ color: 'var(--fl-text-muted)' }} title="건너뜀" aria-label="건너뜀">⊘</span>
   return null
+}
+
+
+function OpenInputPage({ id, name }: { id: string; name?: string }) {
+  const page = useContext(InputPageContext)
+  if (!page || (page.running && page.pending !== id)) return null
+  const text = page.running ? '입력 계속' : '페이지 편집'
+  return <button type="button" className="nodrag nopan fl-open-input-page" aria-label={(name || '사용자 입력') + ' ' + text}
+    onClick={e => { e.stopPropagation(); page.open(id) }}>
+    <AppIcon name="file" size={13}/>{text}<AppIcon name="chevronRight" size={12}/>
+  </button>
 }

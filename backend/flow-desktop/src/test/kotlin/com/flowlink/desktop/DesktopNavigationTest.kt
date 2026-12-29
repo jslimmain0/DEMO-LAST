@@ -38,7 +38,7 @@ class DesktopNavigationTest {
                     val response = MockHttpServletResponse()
                     controller.open(ticket, runtime, response)
                     assertThat(response.status).isEqualTo(302)
-                    assertThat(response.getHeader("Location")).isEqualTo("http://127.0.0.1:18180/overview?space=$space")
+                    assertThat(response.getHeader("Location")).isEqualTo("http://127.0.0.1:18180/flows?space=$space")
                     assertThat(response.getHeader("Set-Cookie")).contains("fl-local-18180", "HttpOnly")
                     val reused = MockHttpServletResponse()
                     controller.open(ticket, runtime, reused)
@@ -46,7 +46,7 @@ class DesktopNavigationTest {
                 }
                 val default = MockHttpServletResponse()
                 controller.open(session.browserUrl().substringAfter("ticket="), null, default)
-                assertThat(default.getHeader("Location")).isEqualTo("http://127.0.0.1:18180/overview")
+                assertThat(default.getHeader("Location")).isEqualTo("http://127.0.0.1:18180/flows")
             }
         }
     }

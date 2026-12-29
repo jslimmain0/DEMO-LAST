@@ -59,7 +59,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     let saved: unknown = null
     try { saved = JSON.parse(localStorage.getItem(storageKey) ?? 'null') } catch { /* private mode */ }
     // 연결이 끊긴 채 홈을 열 때만 이전 서버 선택을 무시한다. 명시한 공간과 작업 링크는 유지한다.
-    const offlineHome = desktop && !connected && ['/', '/overview'].includes(location.pathname)
+    const offlineHome = desktop && !connected && ['/', '/overview', '/flows'].includes(location.pathname)
     return initialWorkspace(location.search, desktop, offlineHome ? null : saved)
   })
   const fallback: WorkspaceRef = { id: desktop ? 'local' : 'public', name: desktop ? '개인 공간' : '공용', kind: desktop ? 'PERSONAL' : 'PUBLIC', myRole: 'OWNER', canManage: true, origin: desktop ? 'local' : 'server' }

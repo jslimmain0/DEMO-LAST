@@ -25,3 +25,9 @@ html[data-theme=dark] .fl-type-tile { background:color-mix(in srgb,var(--fl-tile
 .fl-canvas .fl-horizontal-controls { display:flex; flex-direction:row; border:1px solid var(--fl-border); border-radius:6px; box-shadow:var(--fl-shadow); }
 .fl-canvas .fl-horizontal-controls .react-flow__controls-button { width:30px; height:30px; border-bottom:0; border-right:1px solid var(--fl-border); }
 .fl-canvas .fl-horizontal-controls .react-flow__controls-button:last-child { border-right:0; }
+.fl-open-input-page {
+  display: inline-flex; align-items: center; gap: 4px; margin-left: auto; padding: 4px 6px;
+  border: none; border-radius: 6px; cursor: pointer; white-space: nowrap; background: transparent;
+  color: var(--fl-primary); font-family: inherit; font-size: 12px; font-weight: 600;
+}
+.fl-open-input-page:is(:hover, :focus-visible) { background: var(--fl-surface-hover); }

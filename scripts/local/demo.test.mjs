@@ -70,11 +70,14 @@ function lab() {
   return { api, calls, flows, environments, connection, login }
 }
 
-test('first launch prepares three examples and QA, then respects deletions', async t => {
+test('first launch prepares four examples and QA, then respects deletions', async t => {
   const dir = folder(t)
   const { api, flows, environments } = lab()
   await seed(dir, api)
-  assert.equal(new Set(flows.map(f => f.name)).size, 3)
+  assert.equal(new Set(flows.map(f => f.name)).size, 4)
+  const steps = flows.find(flow => flow.name === '단계별 카드 결제')
+  assert.deepEqual(steps.nodes.filter(n => n.type === 'input').map(n => n.id), ['order','benefits','verify'])
+  assert.deepEqual(steps.nodes.find(n => n.type === 'start').workScreen.fields, [])
   assert.deepEqual(environments, [{ name: 'QA', vars: { baseUrl: server } }])
   flows.pop()
   environments.pop()
@@ -88,7 +91,7 @@ test('retrying a failed import preserves edits and never overwrites QA', async t
   flows[0].note = 'keep'
   environments.push({ name: 'QA', vars: { custom: 'keep' } })
   await seed(dir, api)
-  assert.equal(flows.length, 3)
+  assert.equal(flows.length, 4)
   assert.equal(flows[0].note, 'keep')
   assert.deepEqual(environments, [{ name: 'QA', vars: { custom: 'keep' } }])
 })

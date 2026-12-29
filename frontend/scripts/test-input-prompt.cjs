@@ -1,15 +1,17 @@
 const assert = require('node:assert/strict')
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), ts = require('typescript')
+const choices = {}
+vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/lib/choiceFields.ts'), 'utf8'), {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText, {exports:choices})
 const values = [], submitted = [], focused = [], exported = {}
 let index = 0, cancelled = 0
 const jsx = (type, props) => ({ type, props })
-vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/components/InputPromptDialog.tsx'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText, {
+vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/components/NodeInputForm.tsx'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText, {
   exports: exported, document: { getElementById: id => ({ focus: () => focused.push(id) }) },
-  require: name => ({ react: { useState(initial) { const slot = index++; if (!(slot in values)) values[slot] = typeof initial === 'function' ? initial() : initial; return [values[slot], update => { values[slot] = typeof update === 'function' ? update(values[slot]) : update }] } }, 'react/jsx-runtime': { jsx, jsxs: jsx }, './Modal': { Modal: 'modal' }, '../design/ui': { ui: {} } })[name] ?? {},
+  require: name => ({ '../lib/choiceFields': choices, react: { useRef: value => ({ current: value }), useState(initial) { const slot = index++; if (!(slot in values)) values[slot] = typeof initial === 'function' ? initial() : initial; return [values[slot], update => { values[slot] = typeof update === 'function' ? update(values[slot]) : update }] } }, 'react/jsx-runtime': { jsx, jsxs: jsx }, './Modal': { Modal: 'modal' }, '../design/ui': { ui: {} } })[name] ?? {},
 })
 function walk(node, predicate, out = []) { if (Array.isArray(node)) node.forEach(child => walk(child, predicate, out)); else if (node && typeof node === 'object') { if (predicate(node)) out.push(node); walk(node.props?.children, predicate, out) } return out }
 const input = { nodeId: 'input', nodeName: '주문 입력', fields: [{ key: 'name', label: '이름', type: 'string' }, { key: 'amount', label: '금액', type: 'number' }, { key: 'extra', label: '상세', type: 'json' }] }
-const render = () => { index = 0; return exported.InputPromptDialog({ input, onConfirm: value => submitted.push(value), onCancel: () => cancelled++ }) }
+const render = () => { index = 0; return exported.NodeInputForm({ input, onConfirm: value => submitted.push(value), onCancel: () => cancelled++ }) }
 let tree = render()
 function edit(id, value) { walk(tree, node => node.props?.id === `fl-input-${id}`)[0].props.onChange({ target: { value } }); tree = render() }
 edit('name', '한글 입력'); edit('amount', '123'); edit('extra', '{"ok":true}')
@@ -30,6 +32,6 @@ assert.equal(walk(tree, node => node.props?.role === 'alert').length, 1)
 edit('amount', '456'); edit('extra', '{')
 tree.props.onKeyDown(key('TEXTAREA', { ctrlKey: true })); tree = render()
 assert.equal(focused.at(-1), 'fl-input-extra'); assert.equal(submitted.length, 2)
-walk(tree, node => node.type === 'button' && node.props.children === '취소')[0].props.onClick()
+walk(tree, node => node.type === 'button' && node.props.children === '중단')[0].props.onClick()
 assert.equal(cancelled, 1)
 console.log('PASS: input prompt preserves IME and native controls, submits typed values, supports JSON Ctrl+Enter, focuses invalid fields and permits cancellation')

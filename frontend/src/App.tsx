@@ -36,7 +36,7 @@ const router = createBrowserRouter([{ element: <WorkspaceLayout />, children: [
   { path: '/', element: <WorkspaceRedirect /> },
   { path: routePaths.workspaces, element: <Workspaces /> },
   { path: routePaths.resources, element: <Resources /> },
-  ...[routePaths.overview,routePaths.work,routePaths.activity,routePaths.result].map(path=>({path,element:<Work/>})),
+  ...[routePaths.work,routePaths.activity,routePaths.result].map(path=>({path,element:<Work/>})),
   { path: routePaths.dashboard, element: <Dashboard /> },
   { path: routePaths.flow, element: <Editor /> },
   { path: routePaths.executions, element: <Executions /> },

@@ -1,8 +1,9 @@
+import { inputIssue } from '../lib/choiceFields'
 import { reachableNodes } from '../lib/reachable'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router-dom'
-import type { FlowDetail, FlowSummary, RunRequest } from '../api/types'
+import type { FlowDetail, FlowSummary, RunRequest, WorkScreen } from '../api/types'
 import { useWorkspace } from '../app/WorkspaceContext'
 import { ExecutionPlanDialog } from '../components/ExecutionPlanDialog'
 import { RunEnvironmentPrompt } from '../components/RunEnvironmentPrompt'
@@ -11,15 +12,20 @@ import { useEnvironment } from '../lib/environments'
 import { needsEnvironment } from '../lib/runEnvironment'
 import { useAgentEnvironmentBindings } from '../lib/useAgentEnvironmentBindings'
 import { apiErrorMessage } from '../lib/apiError'
-import { at, keysFor, screenOf } from './model'
+import { at, screenOf } from './model'
+import { initialPage } from './pageDraft'
+import { submitFirst, type FirstAnswer } from './inputSteps'
+import { RunFieldsDialog } from './RunFieldsDialog'
+import { runDefaults } from './taskValues'
 
-type Selection = { identity: string; source: ReturnType<typeof useEnvironment>; name: string | null }
+type Selection = { first?: FirstAnswer; identity: string; source: ReturnType<typeof useEnvironment>; name: string | null }
 type Launch = Selection & (
   | { stage: 'loading'; id: string }
+  | { stage: 'fields'; flow: FlowDetail; screen: WorkScreen; input: Record<string, unknown> }
   | { stage: 'prepare' | 'choose' | 'plan' | 'running'; flow: FlowDetail; input: Record<string, unknown> }
 )
 
-export function useLaunch() {
+export function useLaunch(onStarted?: (flowId: string, executionId: string) => void) {
   const { current, scopeKey, remoteKey, api, resourceIdentity, connected } = useWorkspace()
   const env = useEnvironment()
   const bindings = useAgentEnvironmentBindings()
@@ -93,8 +99,7 @@ export function useLaunch() {
     return () => { cancelled = true }
   }, [check, waiting, choose])
 
-  const open = (id:string) => navigate(at('/task/' + id, current))
-  const start = async (task: Pick<FlowSummary, 'id' | 'currentVersion'>, provided?:FlowDetail, input:Record<string,unknown> = {}) => {
+  const start = async (task: Pick<FlowSummary, 'id' | 'currentVersion'>, provided?:FlowDetail, input:Record<string,unknown> = {}, first?: FirstAnswer) => {
     if (live.current != null) return
     opener.current = globalThis.document?.activeElement as HTMLElement | null
     const loading = { stage: 'loading' as const, id: task.id, identity, source: env, name: env.activeEnvName() }
@@ -105,11 +110,30 @@ export function useLaunch() {
       const flow = provided ?? await api.flowsApi.get(task.id)
       if (!stillLoading()) return
       if ((flow.workspaceId ?? 'public') !== current.id || flow.myRole === 'VIEWER') throw new Error('현재 공간에서 실행할 수 없습니다.')
-      const screen = screenOf(flow.graph)
-      if (!provided && ((screen ? screen.fields.length : keysFor(reachableNodes(flow.graph), 'input').length) || flow.currentVersion !== task.currentVersion)) {
-        transition(); open(task.id); return
-      }
-      transition({ ...loading, stage: 'prepare', flow, input })
+      const nodes = reachableNodes(flow.graph)
+      const issue = inputIssue(nodes)
+      if (issue) throw new Error(issue.message)
+      if (!provided) {
+        if (flow.currentVersion !== task.currentVersion) {
+          void qc.invalidateQueries({queryKey:['flows',current.id]})
+          throw new Error('워크플로가 변경됐습니다. 최신 버전을 확인하고 다시 실행하세요.')
+        }
+        if (!nodes.some(n => !['start','end','note','group'].includes(n.type))) {
+          throw new Error('시작 노드에 실행할 노드를 연결하세요.')
+        }
+        const screen = initialPage(flow.graph, flow.name)
+        if (screen.fields.length) {
+          const saved = await api.runInputApi.get(flow.id)
+          if (!stillLoading()) return
+          const defaults = runDefaults(screen.fields, saved.vars ?? {})
+          if (defaults.needsInput) {
+            transition({ ...loading, stage: 'fields', flow, screen, input: defaults.values })
+            return
+          }
+          input = defaults.values
+        }
+      } else screenOf(flow.graph)
+      transition({ ...loading, stage: 'prepare', flow, input, first })
     } catch (error) {
       if (!stillLoading()) return
       transition()
@@ -129,24 +153,33 @@ export function useLaunch() {
     transition(running)
     const origin=env.activeEnvSource() ?? current.origin
     try {
-      const result = await api.runsApi.run(flow.id,{
+      const started = await api.runsApi.run(flow.id,{
         input, versionNo:flow.currentVersion, agentDependencies, agentEnvironments,
         resourceWorkspaceId:'public', resourceIdentity, envName:plan.name, envSource:origin,
         ...(origin === 'local' ? {env:env.activeEnvVars()} : {}),
       })
       if (live.current !== running) return
+      const result = plan.first && started.flowId === flow.id
+        ? await submitFirst(started, plan.first, () => live.current === running && plan.name === plan.source.activeEnvName(), api.runsApi)
+        : started
+      if (live.current !== running) return
       qc.setQueryData(['work-record',current.id,result.id], result)
       qc.setQueryData(['work-flow',flow.id],flow)
       qc.setQueryData(['work-origin',result.id], {origin:current.origin, name:plan.name, source:origin})
       void qc.invalidateQueries({queryKey:['executions']})
-      navigate(at('/result/'+result.id,current), {state:{from:'home'}})
+      if (onStarted) onStarted(flow.id, result.id)
+      else navigate(at('/result/'+result.id,current), {state:{from:'task'}})
     } catch (error) {
       if (live.current === running) setProblem({text:apiErrorMessage(error),unknown:true})
     } finally { if (live.current === running) transition() }
   }
   const choice = request?.stage === 'choose' ? request : undefined
   const cancel = () => { if (live.current === choice) transition() }
+  const fields = request?.stage === 'fields' && valid ? request : undefined
   const views = <>
+    {fields && <RunFieldsDialog screen={fields.screen} initial={fields.input}
+      onClose={() => { if (live.current === fields) transition() }}
+      onRun={input => { if (live.current === fields) transition({ ...fields, stage: 'prepare', input }) }}/>}
     {choice && <RunEnvironmentPrompt onClose={cancel} onChoose={(source, name) => {
       if (live.current !== choice || !name) return
       transition({ ...choice, stage: 'prepare', identity, source, name })
@@ -161,5 +194,5 @@ export function useLaunch() {
         {problem.unknown && <button className="wk-btn primary" onClick={()=>navigate(at('/activity',current))}>실행 기록</button>}</div>
     </Modal>}
   </>
-  return {start, views, pending, open}
+  return {start, views, pending}
 }

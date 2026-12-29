@@ -18,15 +18,16 @@ function expression(node, context) {
 const declaration = name => find(editor, n => ts.isVariableDeclaration(n) && n.name.getText(editor) === name)
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no }); return { promise, resolve, reject } }
 const settle = () => new Promise(resolve => setImmediate(resolve))
-function journeyFixture() {
+function journeyFixture(overrides = {}) {
   const store = { flowId: 'flow', dirty: true, nodes: [], setWaitingNode() {} }
-  let graph = { name: 'A', nodes: [], edges: [] }, execution, running, runError
+  let graph = { name: 'A', nodes: [], edges: [] }, execution, running, runError, resultGraph
   const writes = [], starts = [], errors = [], pendingSaveRef = { current: null }, savedVersionRef = { current: { flowId: 'flow', version: 1 } }, stopRef = { current: null }
   let nodeTest = { key: 'before full run' }
   const runContext = { current: { environment: {}, remoteKey: 'test:alice' } }
   const context = {
-    runContext,
+    runContext, showingPage: false,
     setNodeTest: value => { nodeTest = value },
+    setResultGraph: value => { resultGraph = value },
     structuredClone, AbortController, flowId: 'flow', canEdit: true, isCurrentEditor: () => store.flowId === 'flow',
     scope: { current: { origin: 'local' }, resourceIdentity: { serverUrl: 'https://company.test', login: 'alice' } },
     getGraph: () => graph, useEditorStore: { getState: () => store }, pendingSaveRef, savedVersionRef, stopRef,
@@ -37,6 +38,8 @@ function journeyFixture() {
     prepareForRun: async () => {}, activeEnvVars: () => ({}), activeInputVars: () => ({}), activeEnvName: () => '', activeEnvSource: () => 'local', FRONTEND_MOCK: true,
     runsApi: { run: async (id, body) => { starts.push({ id, body }); return { id: 'execution', flowId: id, status: 'SUCCEEDED', nodes: [] } } },
     inputResolverRef: { current: null }, setPendingInput() {},
+    window: { setTimeout, clearTimeout }, sleep: async () => {}, resolveInput() {},
+    ...overrides,
   }
   const save = expression(declaration('save').initializer, context)
   context.save = { mutateAsync: async () => { try { const saved = await save.mutationFn(); save.onSuccess(saved); return saved } catch (error) { save.onError(error); throw error } } }
@@ -44,16 +47,86 @@ function journeyFixture() {
   return {
     run, runContext, save: context.save, writes, starts, errors, store, pendingSaveRef, stopRef, savedVersionRef,
     edit(name) { graph = { ...graph, name }; store.dirty = true },
+    get resultGraph() { return resultGraph },
     get nodeTest() { return nodeTest }, get execution() { return execution }, get running() { return running }, get runError() { return runError },
   }
 }
+async function inlineSteps() {
+  const first = { request: { nodeId: 'order' }, values: { code: '01' } }
+  const waiting = { flowId: 'flow', id: 'run', status: 'WAITING', nodes: [], pendingInput: first.request }
+  const next = { ...waiting, pendingInput: { nodeId: 'verify' } }
+  const done = { ...waiting, pendingInput: null, status: 'SUCCEEDED' }
+  for (const mode of ['valid', 'mismatch', 'expired', 'cancel', 'resume']) {
+    const shown = [], submitted = []
+    let polls = 0
+    const stale = mode === 'expired' ? { ...waiting, waitDeadline: '2000-01-01T00:00:00Z' } : waiting
+    const fixture = journeyFixture({
+      showingPage: true,
+      answerMatches: (answer, field) => mode !== 'mismatch' && answer.request.nodeId === field.nodeId,
+      askInput: async field => {
+        shown.push(field.nodeId)
+        return mode === 'cancel' ? null : { code: field.nodeId === 'order' ? '02' : 'APP' }
+      },
+      runsApi: {
+        run: async () => stale,
+        get: async () => {
+          polls++
+          if (mode === 'expired') return { ...done, status:'FAILED' }
+          if (polls === 1) return waiting
+          if (polls === 2) throw Error('temporary read failure')
+          return next
+        },
+        resume: async (_, body) => {
+          submitted.push(JSON.parse(JSON.stringify(body)))
+          if (body.aborted) return { ...done, status: 'CANCELLED' }
+          return body.nodeId === 'order' ? waiting : done
+        },
+      },
+    })
+    fixture.store.dirty = false
+    await fixture.run(mode === 'resume' ? 'run' : undefined, undefined, {}, {}, first)
+    assert.equal(fixture.runError, null)
+    assert.equal(fixture.running, false)
+    if (mode === 'expired') {
+      assert.equal(fixture.execution.status, 'FAILED')
+      assert.deepEqual([shown, submitted], [[], []])
+    } else if (mode === 'cancel') {
+      assert.equal(fixture.execution.status, 'CANCELLED')
+      assert.deepEqual(shown, ['verify'])
+      assert.equal(submitted.at(-1).aborted, true)
+    } else {
+      assert.equal(fixture.execution.status, 'SUCCEEDED')
+      assert.deepEqual(shown, mode === 'valid' ? ['verify'] : ['order', 'verify'])
+      assert.deepEqual(submitted, [
+        { nodeId: 'order', formValues: { code: mode === 'valid' ? '01' : '02' } },
+        { nodeId: 'verify', formValues: { code: 'APP' } },
+      ], 'stale snapshots and failed reads cannot resubmit the previous step')
+    }
+  }
+}
 async function saveAndRun() {
+  const switchView = (showingPage, state = {}) => {
+    const effects = []
+    const changeView = expression(declaration('changeView').initializer, {
+      showingPage, selectedId: null, execution: { status: 'SUCCEEDED' }, running: false, runError: null,
+      setToolsOpen() {}, setFloatingPaletteOpen() {}, setShowLog: open => effects.push(open),
+      page: { select() {} }, ...state,
+    })
+    changeView(!showingPage)
+    return effects
+  }
+  assert.deepEqual(switchView(false), [false], 'entering page mode collapses the previous log')
+  assert.deepEqual(switchView(true), [true], 'returning to the flow exposes the existing results')
+  assert.deepEqual(switchView(false, { running: true }), [], 'keep the stop controls during a run')
+  assert.deepEqual(switchView(false, { runError: { message: '오류' } }), [], 'keep preparation errors visible')
   const page = journeyFixture()
   page.store.dirty = false
   const input = { orderId: 'PAY-1048', amount: 32000 }
   await page.run(undefined, undefined, {}, input)
   assert.deepEqual(page.starts[0].body.input, input, 'running from the page uses exactly the submitted typed form')
   assert.equal(page.writes.length, 0, 'switching to a saved page and running should not create a version')
+  page.edit('edited later')
+  assert.equal(page.resultGraph.name, 'A', 'use the graph at launch for the result strip')
 
   const moved = journeyFixture()
   const moving = moved.run()
@@ -166,11 +239,12 @@ const { RunPanel } = load('panels/RunPanel.tsx')
 async function resultsAndRecovery() {
   let props = {
     execution: { id: 'failed', status: 'FAILED', error: '응답 오류', nodes: [{ id: 'failed-node', nodeId: 'http', nodeName: 'API 호출', seq: 1, status: 'FAILED', nodeType: 'http', outputJson: '{"reason":"failed"}' }] },
-    running: false, onClose() {}, onNodeSelect: id => { selected = id }, onRetry: () => { retried++ },
+    running: false, summary: 'PAY-1048', onClose() {}, onNodeSelect: id => { selected = id }, onRetry: () => { retried++ },
   }
   let selected, retried = 0
   const render = renderer(() => RunPanel(props))
   render(); let tree = render()
+  assert.doesNotMatch(text(tree), /PAY-1048/, 'failed runs hide the summary')
   assert.equal(walk(tree, node => node.type === logs.LogBlock && node.props.title === '출력')[0].props.text, '{"reason":"failed"}', 'outputJson-only node output is visible')
   button(tree, '노드 설정').props.onClick(); assert.equal(selected, 'http')
   button(tree, '다시 실행').props.onClick(); assert.equal(retried, 1)
@@ -180,6 +254,7 @@ async function resultsAndRecovery() {
   props = { ...props, execution: { id: 'succeeded', status: 'SUCCEEDED', nodes: [{ id: 'success-node', nodeId: 'http', nodeName: 'API 호출', seq: 1, status: 'SUCCEEDED', output: { result: 'ok' } }] } }
   render(); tree = render()
   assert.equal(button(tree, '전체').props['aria-pressed'], true, 'a fresh run resets the previous failed filter')
+  assert.match(text(tree), /PAY-1048/, 'show configured results before per-node logs')
   assert.match(text(tree), /API 호출/)
   props = { ...props, execution: null, requestError: '저장 연결 실패', errorPhase: 'preparing' }; tree = render()
   assert.match(text(tree), /실행을 준비하지 못했습니다/)
@@ -278,4 +353,4 @@ function environmentFreeze() {
   const switcher = find(editor, node => ts.isJsxSelfClosingElement(node) && node.tagName.getText(editor) === 'EnvSwitcher')
   assert.ok(switcher.attributes.properties.some(node => node.name?.getText(editor) === 'disabled' && node.initializer.expression.getText(editor) === 'running || planOpen'), 'Editor freezes environment selection throughout preparation and execution')
 }
-Promise.resolve().then(saveAndRun).then(failureAndRetry).then(resultsAndRecovery).then(historyOutputs).then(environmentFreeze).then(() => console.log('PASS: workflow save/run sequencing, deferred-edit protection, failure recovery, result-panel/history output and environment freeze')).catch(error => { console.error(error); process.exitCode = 1 })
+Promise.resolve().then(inlineSteps).then(saveAndRun).then(failureAndRetry).then(resultsAndRecovery).then(historyOutputs).then(environmentFreeze).then(() => console.log('PASS: workflow save/run sequencing, deferred-edit protection, failure recovery, result-panel/history output and environment freeze')).catch(error => { console.error(error); process.exitCode = 1 })

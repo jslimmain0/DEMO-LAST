@@ -13,7 +13,7 @@ const flow = { id: 'order', currentVersion: 3, workspaceId: 'pc', graph: {
 } }
 const input = { orderId: '주문-42', amount: 0 }
 
-function fixture() {
+function fixture(onStarted) {
   const slots = [], effects = [], runs = [], prepared = [], paths = []
   let index, dirty, launch
   function useState(value) {
@@ -57,10 +57,14 @@ function fixture() {
     '../components/Modal': { Modal: 'problem' },
     '../lib/environments': { useEnvironment: () => state.env },
     '../lib/useAgentEnvironmentBindings': { useAgentEnvironmentBindings: () => bindings },
+    '../lib/choiceFields': { inputIssue: () => undefined },
     '../lib/reachable': { reachableNodes: graph => graph.nodes },
     '../lib/runEnvironment': { needsEnvironment: graph => graph === flow.graph },
     '../lib/apiError': { apiErrorMessage: error => error.message },
     './model': { screenOf: () => null, at: path => path },
+    './pageDraft': { initialPage: graph => graph.screen ?? { fields: [] } },
+    './taskValues': { runDefaults: (fields, saved) => ({ values: saved, needsInput: fields.some(f => !saved[f.key]) }) },
+    './RunFieldsDialog': { RunFieldsDialog: 'fields' },
   }
   const exports = {}
   vm.runInNewContext(outputText, { exports, require: name => modules[name], window: { setTimeout() {} }, clearTimeout() {} })
@@ -68,7 +72,7 @@ function fixture() {
     for (let i = 0; i < 12; i++) {
       index = 0
       dirty = false
-      launch = exports.useLaunch()
+      launch = exports.useLaunch(onStarted)
       effects.splice(0).forEach(effect => effect())
       await new Promise(resolve => setImmediate(resolve))
       if (!dirty) return launch
@@ -210,4 +214,50 @@ test('실행 버튼을 더블클릭해도 두 번째 클릭이 막 열린 창을
   assert.deepEqual(click(1), [false, false])
   assert.deepEqual(click(2), [false, false])
   assert.deepEqual(click(0), [false, false])
+})
+
+
+test('제작실 빠른 실행은 입력 취소 시 요청하지 않고 같은 제출을 한 번만 처리한다', async () => {
+  const started = []
+  const f = fixture((flowId, runId) => started.push([flowId, runId]))
+  const screen = {title:'주문',fields:[{key:'method',kind:'select'}]}
+  f.scope.api.flowsApi = {get: async () => ({...flow, graph: {...flow.graph,screen}})}
+  f.scope.api.runInputApi = {get: async () => ({vars:{}})}
+  const open = async () => {
+    await (await f.render()).start(flow)
+    await f.render()
+    return f.props('fields')
+  }
+  const first = await open()
+  first.onClose()
+  const next = await open()
+  first.onRun({method:'STALE'})
+  await f.render()
+  assert.equal(f.runs.length,0)
+  assert.equal(f.props('fields').screen,screen)
+  next.onRun({method:'01'})
+  next.onRun({method:'BANK'})
+  await f.render()
+  const plan = f.props('plan')
+  plan.onClose()
+  plan.onRun({}, {})
+  await f.render()
+  assert.equal(f.runs.length,1)
+  assert.equal(f.runs[0].body.input.method,'01')
+  assert.deepEqual(started,[['order','receipt']])
+  assert.deepEqual(f.paths,[])
+})
+
+test('제작실 목록의 버전이 바뀌면 실행하지 않고, 입력이 없으면 입력 창을 건너뛴다', async () => {
+  const f = fixture()
+  f.scope.api.flowsApi = {get: async () => ({...flow, graph:{...flow.graph}})}
+  await (await f.render()).start({...flow,currentVersion:2})
+  await f.render()
+  assert.ok(f.props('problem'))
+  assert.equal(f.runs.length,0)
+  f.props('problem').onClose()
+  await (await f.render()).start(flow)
+  await f.render()
+  assert.ok(f.props('plan'))
+  assert.equal(f.props('fields'),undefined)
 })

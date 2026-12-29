@@ -1107,7 +1107,7 @@ class ExecutionService(
         )
         val pi = if (input == null) null else PendingInputRequest(
             input.nodeId, input.nodeName, input.message,
-            (input.fields ?: emptyList()).map { PendingInputRequest.InputField(it.key, it.label, it.type) }
+            input.fields.map { PendingInputRequest.InputField(it.key, it.label, it.type, it.options, it.required, it.min, it.max, it.integer) }
         )
         return ExecutionDetail(
             e.id, e.flowId, e.flowVersionId, e.status,

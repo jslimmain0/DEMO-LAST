@@ -2,7 +2,7 @@ import './workbench.css'
 import { AppIcon, type AppIconName } from '../components/AppIcon'
 import { useWorkspace } from './WorkspaceContext'
 import { FRONTEND_MOCK } from '../lib/frontendMock'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
@@ -31,7 +31,6 @@ export function AppShellTier1({ children, sidebarExtra }: { children: ReactNode;
   const scope = useWorkspace()
   const { enabled: authEnabled, me, logout, isGuest, requestLogin, runtime, desktop } = useAuth()
   const location = useLocation()
-  const qc = useQueryClient()
   const [theme, setTheme] = useState<Theme>(getTheme())
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsTab, setSettingsTab] = useState<'connection' | 'runtime' | 'update' | undefined>()
@@ -70,10 +69,7 @@ export function AppShellTier1({ children, sidebarExtra }: { children: ReactNode;
   return <div className="fl-app-frame" style={{ display: 'flex', minHeight: '100dvh' }}>
     <a className="fl-workbench-skip" href="#main" style={skipLink}>본문 바로가기</a>
     <aside role="navigation" aria-label="주요" className={`fl-app-sidebar${compact ? ' fl-app-sidebar--compact' : ''}`} style={{ ...sidebar, width: sideW }}>
-      <Link to={navHref('/overview')} className="fl-shell-brand" aria-label="FlowLink 업무 홈"><span className="fl-brand-mark"><AppIcon name="flow" size={26} /></span><span>FlowLink</span></Link>
-      <Link to={navHref('/overview')} onClick={()=>{
-        if(location.pathname==='/flows') qc.setQueryData(['last-studio'],{to:location.pathname+location.search,state:{catalog:location.state?.catalog}})
-      }} className="fl-shell-nav-link fl-studio-home" aria-label="업무 홈"><AppIcon name="arrowLeft" size={17}/><span>업무 홈</span></Link>
+      <Link to={navHref('/flows')} className="fl-shell-brand" aria-label="FlowLink 제작실"><span className="fl-brand-mark"><AppIcon name="flow" size={26} /></span><span>FlowLink</span></Link>
       <div className="fl-sidebar-access" aria-label="작업 위치 바로가기">
         {desktop && <Link to={`/flows?space=${encodeURIComponent(`local:${localId}`)}`} title="내 PC 워크플로" aria-label="내 PC 워크플로"><AppIcon name="monitor" size={16} /><span>내 PC</span><small>개인 작업</small></Link>}
         <Link to={navHref('/workspaces', !FRONTEND_MOCK)} title="서버 공간 탐색" aria-label="서버 공간 탐색"><AppIcon name="workspace" size={16} /><span>서버 공간</span><AppIcon name="chevronRight" size={14} /></Link>

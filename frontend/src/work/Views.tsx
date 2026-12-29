@@ -6,7 +6,9 @@ import { usePermissions } from '../auth/AuthContext'
 import type { ExecutionSummary, ResumeRequest, WorkScreen } from '../api/types'
 import { useWorkspace } from '../app/WorkspaceContext'
 import { AppIcon } from '../components/AppIcon'
-import { InputPromptDialog } from '../components/InputPromptDialog'
+import { InputStage, StepHeading } from './InputStage'
+import { NodeInputForm } from '../components/NodeInputForm'
+import { inputSteps, pageFailure } from './inputSteps'
 import { openFormPopup } from '../lib/popup'
 import { apiErrorMessage } from '../lib/apiError'
 import { at, byTaskTitle, keysFor, matches, openStatus, screenOf, statusNames, titleOf, validId } from './model'
@@ -18,7 +20,7 @@ import { callClientRequest } from '../routes/Editor'
 
 function Back({history=false}:{history?:boolean}) {
   const {current}=useWorkspace()
-  return <Link className="wk-back" to={at(history?'/activity':'/overview',current)}><AppIcon name="arrowLeft" size={16}/>{history?'실행 기록':'업무 홈'}</Link>
+  return <Link className="wk-back" to={at(history?'/activity':'/flows',current)}><AppIcon name="arrowLeft" size={16}/>{history?'실행 기록':'제작실'}</Link>
 }
 const stamp=(iso:string|null)=>iso ? new Date(iso).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}):'—'
 export function Task() {
@@ -33,7 +35,24 @@ export function Task() {
   let screen:WorkScreen | undefined
   try {screen=screenOf(f.graph)}catch{return <><Back/><p role="alert">실행 화면에 오류가 있습니다. 제작실에서 확인하세요.</p></>}
   const fields=screen?.fields ?? keysFor(reachableNodes(f.graph),'input').map(key=>({key,label:key,kind:'text' as const,required:true,options:[] as string[]}))
-  return <section className="wk-narrow"><Back/>
+  const pages = inputSteps(f.graph)
+  const first = fields.length === 0 && pages.direct
+  if (first) return <section className="wk-narrow">
+    <div className="ip-context"><strong>{screen?.title || f.name}</strong>
+      {can && <Link className="wk-link" to={at('/flows/' + f.id + '?view=page', current)}><AppIcon name="pencil" size={14}/>페이지 편집</Link>}
+    </div>
+    <article className="wk-card ip-stage">
+      <StepHeading number={1} total={pages.branching ? undefined : pages.steps.length}
+        title={first.node.name || '사용자 입력'} message={first.node.waitMsg || screen?.description}/>
+      <NodeInputForm key={f.id + '/' + f.currentVersion} input={first.request}
+        disabled={!!launch.pending || !can || detail.isFetching}
+        submit={launch.pending ? '준비 중…' : screen?.submit || '실행'}
+        onConfirm={can ? values => void launch.start(f, f, {}, { request: first.request, values }) : undefined}/>
+      {!can && <small>읽기 전용</small>}
+    </article>
+    {launch.views}
+  </section>
+  return <section className="wk-narrow">
     <div className="wk-card">
       <div className="wk-card-top"><span className="wk-glyph form"><AppIcon name="file" size={21}/></span>
         {can && <Link to={at('/flows/'+f.id+(screen ? '?view=page' : ''),current)} className="wk-link"><AppIcon name="pencil" size={14}/>{screen ? '페이지 편집' : '제작실에서 편집'}</Link>}</div>
@@ -108,7 +127,6 @@ export function Result() {
   const qc=useQueryClient()
   const can=usePermissions().canEdit && current.myRole!=='VIEWER'
   const [cutoff,setCutoff]=useState(()=>Date.now()+900000)
-  const [dialog,setDialog]=useState(false)
   const [problem,setProblem]=useState('')
   const [busy,setBusy]=useState(false)
   const locked=useRef(false)
@@ -120,6 +138,7 @@ export function Result() {
     refetchInterval:q=>{
       const x=q.state.data
       if(!x || !openStatus(x.status) || q.state.status==='error' || Date.now()>=cutoff || paused)return false
+      if (x.pendingInput && can) return false
       if(x.waitDeadline && Date.parse(x.waitDeadline)+4000<Date.now())return false
       return x.pendingInput || x.pendingWait || x.pendingForm || x.pendingClient?2000:x.pendingAgent?1250:700
     }})
@@ -127,14 +146,27 @@ export function Result() {
   const flow=useQuery({queryKey:['work-flow',x?.flowId],queryFn:()=>api.flowsApi.get(x!.flowId),enabled:!!x && check.data?.[0]?.flowId===x.flowId,retry:false})
   const run=qc.getQueryData<{origin:string;name:string|null;source:string}>(['work-origin',id])
   const working=openStatus(x?.status)
+  const awaiting = can && x?.pendingInput?.nodeId
+  const refetch = record.refetch
   useEffect(()=>{
     if(!x?.id)return
     if (!working) {void qc.invalidateQueries({queryKey:['executions']});return}
-    const until=x.waitDeadline ? Math.min(cutoff,Date.parse(x.waitDeadline)+4000):cutoff
+    if (paused) return
+    const deadline = Date.parse(x.waitDeadline ?? '')
+    if (awaiting) {
+      // 내 입력을 기다리는 동안에는 주기적으로 요청하지 않는다. 서버의 마감 처리만 확인한다.
+      const remaining = Number.isFinite(deadline) ? deadline - Date.now() : 300_000
+      const timers = [300, 1800].map(ms => window.setTimeout(() => {
+        if (!locked.current) void refetch()
+      }, Math.max(0, remaining) + ms))
+      const pause = window.setTimeout(() => setPaused(true), Math.max(0, remaining) + 4000)
+      return () => { timers.forEach(timer => window.clearTimeout(timer)); window.clearTimeout(pause) }
+    }
+    const until = Number.isFinite(deadline) ? Math.min(cutoff, deadline + 4000) : cutoff
     const timer=setTimeout(()=>setPaused(true),Math.max(0,until-Date.now()))
     return ()=>clearTimeout(timer)
-  },[working,x?.id,x?.waitDeadline,cutoff,qc])
-  const goBack=<Back history={state?.from==='history'}/>
+  },[working,x?.id,x?.waitDeadline,cutoff,qc,awaiting,paused,refetch])
+  const goBack=state?.from === 'history' ? <Back history/> : null
   if(!validId(id) || check.isError || (check.isSuccess && check.data?.[0]?.id!==id) || (!x && record.isError))return <>{goBack}<p role="alert">이 공간에서 기록을 확인할 수 없습니다.</p>
     {validId(id) && <button className="wk-btn" onClick={()=>void (check.data?.length?record:check).refetch()}>다시 시도</button>}</>
   if(!x || check.isPending)return <p role="status">실행 결과 확인 중…</p>
@@ -142,53 +174,63 @@ export function Result() {
   if(flow.data)try {screen=screenOf(flow.data.graph)}catch{/* keep the status accessible */}
   const resume=async (request:ResumeRequest | (()=>Promise<ResumeRequest>))=>{
     if(!can || locked.current)return
-    locked.current=true;setBusy(true);setProblem('');setDialog(false)
+    locked.current=true;setBusy(true);setProblem('')
     try {
       const body=typeof request==='function'?await request():request
       await qc.cancelQueries({queryKey:key})
       const next=await api.runsApi.resume(x.id,body)
       await qc.cancelQueries({queryKey:key})
+      if (next.id !== x.id || next.flowId !== x.flowId) throw new Error('입력 결과의 실행 정보가 다릅니다.')
+      setCutoff(Date.now() + 900_000)
       qc.setQueryData(key,next)
     }catch(e){ setProblem(apiErrorMessage(e)+' 실행 기록을 먼저 확인하세요.') }
     finally{setBusy(false);locked.current=false}
   }
   const node=x.pendingInput || x.pendingWait || x.pendingClient || x.pendingForm || x.pendingAgent
-  const manual=!!(x.pendingInput || x.pendingClient || x.pendingForm)
+  const manual=!!(x.pendingClient || x.pendingForm)
   const confirm=()=>{
-    if(x.pendingInput)setDialog(true)
-    else if(x.pendingClient) void resume(()=>callClientRequest(x.pendingClient!))
+    if(x.pendingClient) void resume(()=>callClientRequest(x.pendingClient!))
     else if(x.pendingForm){
       const error=openFormPopup(x.pendingForm)
       void resume({nodeId:x.pendingForm.nodeId,popupOpened:!error,error:error||undefined})
     }
   }
   const passed=x.status==='SUCCEEDED'
+  if (x.pendingInput && working && can && !paused && !problem && !record.isError) {
+    const input = x.pendingInput
+    const graph = flow.data?.graph ?? {nodes: [], edges: []}
+    return <section className="wk-narrow">{goBack}
+      <div className="ip-context"><strong>{screen?.title || flow.data?.name || check.data?.[0]?.flowName}</strong></div>
+      <InputStage key={x.id + '/' + input.nodeId} input={input} execution={x} busy={busy}
+        pages={inputSteps(graph)} startFields={!!(screen ? screen.fields.length : keysFor(reachableNodes(graph), 'input').length)}
+        onConfirm={formValues => void resume({ nodeId: input.nodeId, formValues })}
+        onCancel={() => void resume({ nodeId: input.nodeId, aborted: true, error: '사용자 중단' })}/>
+    </section>
+  }
   return <section className="wk-narrow">{goBack}
     <article className="wk-card fa-result" data-state={passed?'success':working?'running':'ended'}>
       <div className="wk-card-top"><span className={'wk-status '+x.status}>{statusNames[x.status]}</span><small>{stamp(x.startedAt)}</small></div>
       <h1>{screen?.title || flow.data?.name || check.data?.[0]?.flowName || '실행 결과'}</h1>
       {working && <p role="status">{node?.nodeName || '실행 중'} {x.waitDeadline && ' · '+stamp(x.waitDeadline)+'까지'}</p>}
-      {x.error && <p role="alert">{x.error}</p>}
+      {pageFailure(x) && <p role="alert">{pageFailure(x)}</p>}
       {passed && screen && <TaskResults results={screen.results} steps={flow.data?.graph.nodes ?? []} execution={x}/>}
       {!screen && <div className="wk-data">{x.nodes.filter(n=>!['start','end'].includes(n.nodeType||'')).map(n=><div key={n.id}>
         <b>{n.nodeName || n.nodeId}</b><span>{n.httpStatus ? 'HTTP '+n.httpStatus+' · ':''}{n.status==='SUCCEEDED'?'성공':n.status==='FAILED'?'실패':n.status==='SKIPPED'?'건너뜀':'대기 중'}</span></div>)}</div>}
       {(paused || record.isError || problem) && working && <p role="alert">{problem || '자동 조회가 중단됐습니다.'} <button className="wk-link" onClick={()=>{setProblem('');setPaused(false);setCutoff(Date.now()+900000); void record.refetch()}}>다시 조회</button></p>}
       {working && !paused && can && node && <div className="wk-actions">
         <button className="wk-btn" disabled={busy} onClick={()=>void resume({nodeId:node.nodeId,aborted:true,error:'사용자 중단'})}>중단</button>
-        {manual && <button disabled={busy} className="wk-btn primary" onClick={confirm}>{x.pendingInput?'입력하기':x.pendingForm?'폼 열기':'브라우저 요청 보내기'}</button>}</div>}
+        {manual && <button disabled={busy} className="wk-btn primary" onClick={confirm}>{x.pendingForm?'폼 열기':'브라우저 요청 보내기'}</button>}</div>}
       {run && <p className="wk-muted">{run.origin === 'local' ? '내 PC' : '서버'} 워크플로 · {run.name
         ? `${run.source === 'server' ? '서버' : '내 PC'} 환경 ${run.name}`
         : '환경 없음'}</p>}
       <div className="wk-actions">
         <Link className="wk-link" to={at('/activity?flow='+x.flowId,current)}>실행 기록 보기</Link>
-        <Link className="wk-btn" to={at('/overview',current)}>업무 홈<AppIcon name="arrowRight" size={15}/></Link>
+        <Link className="wk-btn" to={at('/flows',current)}>제작실<AppIcon name="arrowRight" size={15}/></Link>
       </div>
       <details className="wk-meta"><summary>상세 정보</summary><p>실행 ID　{id}</p>
         <p>실행자　{x.triggeredBy||'—'}</p>
         {can && <Link className="wk-link" to={at('/executions?executionId='+id,current)}>제작실에서 보기</Link>}
       </details>
     </article>
-    {dialog && x.pendingInput && working && !paused && <InputPromptDialog input={x.pendingInput}
-      onConfirm={formValues=>void resume({nodeId:x.pendingInput!.nodeId,formValues})} onCancel={()=>setDialog(false)}/>}
   </section>
 }

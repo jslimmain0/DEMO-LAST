@@ -45,6 +45,7 @@ const useEditorStore = selector => selector(store); useEditorStore.getState = ()
 const api = { runsApi: { runNode: async (_flow, _node, body) => { order.push('run'); apiRuns.push(body); return { ok: true, output: { name: '최신 결과' } } }, listForFlow: async () => [] }, flowsApi: { saveVersion: async (_flow, body) => { order.push('save'); if (failSave) throw Error('저장 실패'); assert.equal(body.graph.nodes[0].rawBody, node.rawBody); return { versionNo: 7 } } }, environmentsApi: { list: async () => [] }, secretsApi: { list: async () => [] } }
 const scope = { current: { origin: 'local', id: 'pc' }, scopeKey: 'local:pc', connected: true, resourceIdentity: { serverUrl: 'https://company.test', login: 'alice' } }
 Object.assign(modules, {
+  '../lib/choiceFields': load('lib/choiceFields.ts'), '../components/ChoiceEditor': { ChoiceEditor: 'choice-editor' },
   '../app/WorkspaceContext': { useApi: () => api, useWorkspace: () => scope },
   '../lib/responseMapping': load('lib/responseMapping.ts', { './bulkPaste': bulk }), './ResponseMapping': { ResponseMapping: 'mapping' },
   '../lib/frontendMock': { FRONTEND_MOCK: true }, '../auth/AuthContext': { usePermissions: () => ({ canEdit }) },
@@ -59,7 +60,7 @@ Object.assign(modules, {
   '../lib/useAgentEnvironmentBindings': { useAgentEnvironmentBindings: () => ({ save: async () => ({}), bindings: {} }) }, '../lib/agentEnvironments': load('lib/agentEnvironments.ts'),
   '../lib/presence': { presence: { sendSaved() {} } }, '../lib/appBase': { appUrl: value => value },
 })
-const property = load('panels/PropertyPanel.tsx', modules, '\nexport { WaitFieldsEditor, OutputsEditor, VarsEditor, ConditionEditor };')
+const property = load('panels/PropertyPanel.tsx', modules, '\nexport { OutputsEditor, VarsEditor, ConditionEditor };')
 const fieldEditor = load('panels/KeyValueEditor.tsx', modules)
 async function run() {
   let nodeTest = null
@@ -158,10 +159,54 @@ async function run() {
   byLabel(tree, '입력 표시 이름 1').props.onKeyDown(enter()); tree = renderFields()
   assert.equal(fields.length, 2); assert.equal(focused, fields[1].id, 'new field focuses its key')
   byLabel(tree, '입력 키 2').props.onChange({ target: { value: 'otp' } }); tree = renderFields(); assert.match(text(tree), /중복된 출력 키/)
+  fields = [{ key: 'method', type: 'string' }, { key: 'company', type: 'string' }]
+  tree = renderFields()
+  byLabel(tree, '입력 타입 1').props.onChange({ target: { value: 'select' } })
+  tree = renderFields()
+  assert.equal(fields[0].options.length, 1)
+  const editOptions = find(tree, element => element.type === 'choice-editor')
+  editOptions.props.onRequired(false)
+  assert.equal(fields[0].required, false)
+  tree = renderFields()
+  find(tree, element => element.type === 'choice-editor').props.onChange([{ label: '카드', value: '01' }, { label: '계좌', value: 'BANK' }])
+  assert.equal(fields[0].required, false)
+  assert.equal(fields[0].options[0].value, '01')
+  assert.equal(fields[1].type, 'string', 'editing a legacy field without an id must not change its siblings')
+  byLabel(renderFields(), '입력 필드 1 삭제').props.onClick()
+  assert.equal(fields.length, 1)
+  assert.equal(fields[0].key, 'company')
   fieldReadOnly = true; tree = renderFields(); const previousFields = fields
   byLabel(tree, '입력 키 1').props.onChange({ target: { value: '수정 불가' } }); button(tree, '+ 입력 필드').props.onClick()
   assert.equal(fields, previousFields); assert.equal(byLabel(tree, '입력 타입 1').props.disabled, true)
   renderFields.unmount()
+  // 페이지에서 고른 항목은 표시 이름을 바로 수정하고 기존 워크플로의 출력 키는 유지한다.
+  fields = [{ id: 'old', key: 'value' }, { id: 'pay', key: 'value2', label: '결제 수단', type: 'select' }]
+  let selected
+  const renderCompact = renderer(() => property.WaitFieldsEditor({
+    fields, onChange: value => { fields = value },
+    compact: { selected, uses: [], follow() {}, open: id => { selected = id ? { id, focus: false } : undefined } },
+  }))
+  let selectedLabel
+  const focusable = id => ({
+    dataset: { inputLabel: id }, closest: () => null, focus: () => { focused = id }, select: () => { selectedLabel = id }, scrollIntoView() {},
+  })
+  tree = renderCompact()
+  assert.equal(byLabel(tree, '입력 키 2'), undefined)
+  inputLabels = [focusable('pay')]
+  selected = { id: 'pay', focus: true }
+  tree = renderCompact()
+  assert.equal(selectedLabel, 'pay')
+  assert.equal(focused, 'pay')
+  byLabel(tree, '입력 표시 이름 2').props.onChange({ target: { value: '카드 종류' } })
+  assert.equal(fields[1].key, 'value2')
+  button(tree, '+ 입력 필드').props.onClick()
+  inputLabels = [focusable(fields[2].id)]
+  tree = renderCompact()
+  assert.equal(fields[2].key, 'value3')
+  assert.equal(focused, fields[2].id)
+  assert.equal(byLabel(tree, '입력 표시 이름 2'), undefined)
+  assert.ok(byLabel(tree, '입력 표시 이름 3'))
+  renderCompact.unmount()
   let rowUpdates = 0
   const renderReadOnlyRows = renderer(() => fieldEditor.KeyValueEditor({ rows: [{ id: 'key', key: 'name', value: '값' }], sources: [], readOnly: true, onChange: () => { rowUpdates++ } }))
   tree = renderReadOnlyRows(); button(tree, '+ 필드').props.onClick(); byLabel(tree, '1번째 필드 키').props.onChange({ target: { value: '수정 불가' } })

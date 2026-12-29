@@ -125,6 +125,84 @@ class RunStateSnapshotTest {
         assertTrue(waitOut.containsKey("url"))
     }
 
+    @Test fun choiceInputsKeepCodesAndRejectInvalidResumeValues() {
+        val graph = mapper.readValue("""
+            {"nodes":[{"id":"s","type":"start"},{"id":"i","type":"input","waitFields":[
+              {"key":"method","type":"select","options":[{"label":"카드","value":"01","selected":true},{"label":"계좌","value":"02"}]},
+              {"key":"stage","type":"radio","options":[{"label":"승인"}]},
+              {"key":"extra","type":"multiselect","options":[{"label":"포인트","value":"P"},{"label":"쿠폰","value":"C"}]},
+              {"key":"otp","type":"string"},
+              {"key":"receipt","type":"select","options":[{"label":"발급","value":"Y"}],"required":false}
+            ]},{"id":"e","type":"end"}],"edges":[{"from":"s","to":"i"},{"from":"i","to":"e"}]}
+        """, FlowGraph::class.java)
+        val correct = mapOf("method" to "01", "stage" to "승인", "extra" to listOf("P", "C"), "otp" to "007")
+        val withReceipt = correct + ("receipt" to "Y")
+        for (answer in listOf(correct, withReceipt, correct + ("receipt" to "INVALID"), correct - "stage",
+            correct + ("method" to "카드"), correct + ("stage" to ""),
+            correct + ("extra" to "C"), correct + ("extra" to emptyList<String>()),
+            correct + ("extra" to listOf("C", "C")), correct + ("extra" to listOf("C", "OTHER")))) {
+            val st = executor.newRun(graph, ExecutionContext())
+            val waiting = executor.execute(st, noopRecorder())
+            val restored = mapper.readValue(mapper.writeValueAsString(waiting.pendingInput), FlowExecutor.PendingInput::class.java)
+            val fields = restored.fields
+            assertEquals("01", fields[0].options!!.first().value)
+            assertTrue(fields[0].options!!.first().selected)
+            assertEquals("승인", fields[1].options!!.single().value)
+            assertNull(fields[3].options)
+            assertEquals(false, fields[4].required)
+            val resume = executor.resume(st, FlowExecutor.ResumeInput(null, null, null, null, null, answer), 0, noopRecorder())
+            if (answer == correct || answer == withReceipt) {
+                assertEquals(ExecutionStatus.SUCCEEDED, resume.status)
+                assertEquals(answer, st.context().raw("i"))
+            } else assertEquals(ExecutionStatus.FAILED, resume.status)
+        }
+    }
+
+    @Test fun stepValidationSurvivesSnapshotsAndAppliesOnResume() {
+        val graph = mapper.readValue("""
+            {"nodes":[{"id":"s","type":"start"},{"id":"amount","type":"input","waitFields":[
+              {"key":"won","type":"number","min":1,"max":50000,"integer":true},
+              {"key":"memo","type":"string","required":true},
+              {"key":"point","type":"number","required":false,"min":0},
+              {"key":"legacy","type":"string"}
+            ]},{"id":"e","type":"end"}],"edges":[{"from":"s","to":"amount"},{"from":"amount","to":"e"}]}
+        """, FlowGraph::class.java)
+        val low = mapOf("won" to 1, "memo" to "결제")
+        val high = low + mapOf("won" to 50000, "point" to 0)
+        for (answer in listOf(low, high, low - "won", low + ("won" to "1"), low + ("won" to 0),
+            low + ("won" to 1.5), high + ("won" to 50001), high + ("point" to -1), low - "memo", low + ("memo" to "  "))) {
+            val st = executor.newRun(graph, ExecutionContext())
+            val waiting = executor.execute(st, noopRecorder())
+            val restored = mapper.readValue(mapper.writeValueAsString(waiting.pendingInput), FlowExecutor.PendingInput::class.java)
+            assertEquals(1.toBigDecimal(), restored.fields.first().min)
+            assertEquals(50000.toBigDecimal(), restored.fields.first().max)
+            assertEquals(true, restored.fields.first().integer)
+            val outcome = executor.resume(st, FlowExecutor.ResumeInput(null, null, null, null, null, answer), 0, noopRecorder())
+            assertEquals(if (answer == low || answer == high) ExecutionStatus.SUCCEEDED else ExecutionStatus.FAILED, outcome.status)
+        }
+    }
+
+    @Test fun impossibleAmountRangeFailsBeforeAnInputIsRequested() {
+        val graph = mapper.readValue("""{"nodes":[{"id":"s","type":"start"},{"id":"i","type":"input",
+            "waitFields":[{"key":"amount","type":"number","min":0.1,"max":0.9,"integer":true}]}],
+            "edges":[{"from":"s","to":"i"}]}""", FlowGraph::class.java)
+        val outcome = executor.execute(executor.newRun(graph, ExecutionContext()), noopRecorder())
+        assertEquals(ExecutionStatus.FAILED, outcome.status)
+        assertNull(outcome.pendingInput)
+    }
+
+    @Test fun invalidChoicesNeverLeaveTheUserWaiting() {
+        for (options in listOf("[]", """[{"label":"카드","value":"A"},{"label":"계좌","value":" A "}]""",
+            """[{"label":"A","selected":true},{"label":"B","selected":true}]""")) {
+            val graph = mapper.readValue("""{"nodes":[{"id":"s","type":"start"},{"id":"i","type":"input",
+                "waitFields":[{"key":"method","type":"select","options":$options}]}],
+                "edges":[{"from":"s","to":"i"}]}""", FlowGraph::class.java)
+            val outcome = executor.execute(executor.newRun(graph, ExecutionContext()), noopRecorder())
+            assertEquals(ExecutionStatus.FAILED, outcome.status)
+            assertNull(outcome.pendingInput)
+        }
+    }
+
     @Test fun ownerCollaborationReferencesFailBeforePopupOrPrompt() {
         for (definition in listOf(
             """{"id":"n","type":"form","formAction":"http://example.test/{{MISSING@env}}"}""",

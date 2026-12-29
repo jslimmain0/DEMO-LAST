@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { at } from '../work/model'
 import { DeliveryButton } from '../work/Delivery'
+import { useLaunch } from '../work/Launch'
 import { ImportButton } from '../work/ImportButton'
 import { EnvSwitcher } from '../components/EnvSwitcher'
 import { useEnvironment } from '../lib/environments'
@@ -49,6 +50,10 @@ export function Dashboard() {
   const qc = useQueryClient()
   const navigate = useNavigate()
   const catalog = useCatalogNavigation('flows')
+  const launch = useLaunch((flowId, executionId) => {
+    const link = catalog.detail(flowId)
+    navigate(link.to + '&execution=' + encodeURIComponent(executionId), { state: link.state })
+  })
   const { canEdit: canEditGlobal } = usePermissions()
   const { desktop } = useAuth()
   const scope = useWorkspace()
@@ -576,7 +581,7 @@ export function Dashboard() {
                 <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--fl-text-muted)', letterSpacing: '.05em', textTransform: 'uppercase', marginBottom: 10 }}>★ 즐겨찾기</div>
                 <Grid layout={layout}>
                   {favFlows.map((f) => (
-                    <FlowCard key={'fav-' + f.id} flow={f} detailLink={catalog.detail(f.id)} lastRun={lastRunByFlow.get(f.id)} runState={runs.isError ? 'error' : runs.isPending ? 'loading' : 'ready'} folderOptions={flatFolders} folderLabel={flowFolderLabel(f)}
+                    <FlowCard launch={launch} key={'fav-' + f.id} flow={f} detailLink={catalog.detail(f.id)} lastRun={lastRunByFlow.get(f.id)} runState={runs.isError ? 'error' : runs.isPending ? 'loading' : 'ready'} folderOptions={flatFolders} folderLabel={flowFolderLabel(f)}
                       selectMode={false} selected={false} onToggleSelect={() => {}}
                       pinned onTogglePin={() => toggleFav(f.id)}
                       onRename={() => askRenameFlow(f)} onDuplicate={() => duplicateFlow.mutate(f)}
@@ -596,6 +601,7 @@ export function Dashboard() {
             <Grid layout={layout}>
               {visible.slice(page.start, page.end).map((f) => (
                 <FlowCard
+                  launch={launch}
                   key={f.id}
                   flow={f}
                   detailLink={catalog.detail(f.id)}
@@ -622,6 +628,7 @@ export function Dashboard() {
             </div>
           )}
         </div>
+      {launch.views}
       {ask && <AskDialog spec={ask} onClose={() => setAsk(null)} />}
       {approval && <AskDialog spec={{ title: '내 PC 환경을 서버에 보낼까요?', message: approval.message,
         confirmLabel: '이번만 허용하고 실행', onConfirm: () => approval.resolve(true) }} onClose={() => setApproval(null)} />}
@@ -639,7 +646,8 @@ export function Dashboard() {
 
 // ---------- 카드 ----------
 
-function FlowCard({ flow, detailLink, lastRun, runState, folderOptions, folderLabel, selectMode, selected, pinned, onTogglePin, onToggleSelect, onRename, onDuplicate, onDelete, onMove, onDragStartSelf, onDragEndSelf, readOnly }: {
+function FlowCard({ launch, flow, detailLink, lastRun, runState, folderOptions, folderLabel, selectMode, selected, pinned, onTogglePin, onToggleSelect, onRename, onDuplicate, onDelete, onMove, onDragStartSelf, onDragEndSelf, readOnly }: {
+  launch: Pick<ReturnType<typeof useLaunch>, 'start' | 'pending'>
   flow: FlowSummary
   detailLink: CatalogLink
   lastRun?: LastExecution
@@ -731,6 +739,9 @@ function FlowCard({ flow, detailLink, lastRun, runState, folderOptions, folderLa
         </div>
         <div className="fl-flow-version" title={`v${flow.currentVersion} · 마지막 저장 ${new Date(flow.updatedAt).toLocaleString('ko-KR')}`}><time dateTime={flow.updatedAt}>{relTime(flow.updatedAt)} 저장</time></div>
         <div className="fl-flow-card-actions">
+          {!selectMode && !readOnly && <button type="button" className="fl-flow-run"
+            aria-label={flow.name + ' 실행'} disabled={!!launch.pending} aria-busy={launch.pending === flow.id}
+            onClick={() => void launch.start(flow)}><AppIcon name="play" size={14}/>{launch.pending === flow.id ? '준비 중' : '실행'}</button>}
           <button onClick={onTogglePin} aria-label={flow.name + ' 즐겨찾기 ' + (pinned ? '해제' : '추가')} aria-pressed={!!pinned} title={pinned ? '즐겨찾기 해제' : '즐겨찾기 추가'} className="fl-flow-favorite" style={iconBtn}><AppIcon name="star" size={15} style={{ fill: pinned ? 'currentColor' : 'none' }} /></button>
           {!selectMode && !readOnly && <button ref={triggerRef} onClick={() => setMenu(value => !value)} aria-label={flow.name + ' 작업 메뉴'} aria-haspopup="dialog" aria-expanded={menu} title="작업" style={iconBtn}><AppIcon name="moreVertical" size={17} /></button>}
         </div>

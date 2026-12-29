@@ -42,8 +42,8 @@ export function makeNode(type: NodeType, x: number, y: number): GraphNode {
     case 'input':
       return {
         id, name: '사용자 입력', type: 'input', cat: 'input', x, y,
-        waitMsg: '휴대폰으로 받은 OTP를 입력하세요',
-        waitFields: [{ id: newId(), key: 'otp', label: 'OTP', type: 'string' }],
+        waitMsg: '',
+        waitFields: [{ id: newId(), key: 'value', label: '입력값', type: 'string', required: true }],
       }
     case 'tcp':
       return {

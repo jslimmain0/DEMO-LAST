@@ -3,21 +3,24 @@ import type { WorkScreen } from '../api/types'
 import { useEditorStore } from '../store/editorStore'
 import { initialPage, preparePage } from './pageDraft'
 
+type PageSelection = { id: string; run?: string }
 type Draft = { flowId: string; startId: string; base: string; screen: WorkScreen }
 
 /** 페이지 탭을 보는 것만으로 그래프가 바뀌지 않는다. 편집 중인 초안은 탭을 바꿔도 유지한다. */
 export function usePageDesigner(flowId: string, startOnPage: boolean) {
-  const [mode, setMode] = useState({ flowId, open: startOnPage, visited: startOnPage })
+  const [mode, setMode] = useState({ flowId, open: startOnPage, visited: startOnPage, selection: undefined as PageSelection | undefined })
   const [pending, setPending] = useState<Draft>()
   const [error, setError] = useState('')
   const start = useEditorStore(s => s.flowId === flowId ? s.nodes.find(n => n.data.type === 'start') : undefined)
   if (mode.flowId !== flowId) {
-    setMode({ flowId, open: startOnPage, visited: startOnPage })
+    setMode({ flowId, open: startOnPage, visited: startOnPage, selection: undefined })
     setPending(undefined)
     setError('')
   }
   const draft = pending?.flowId === flowId ? pending : undefined
-  const select = (open: boolean) => setMode(prev => ({ flowId, open, visited: prev.visited || open }))
+  const select = (open: boolean, selection?: PageSelection) => setMode(prev => ({
+    flowId, open, visited: prev.visited || open, selection: selection ?? prev.selection,
+  }))
   const change = (screen: WorkScreen) => {
     if (!start) return
     setError('')
@@ -26,7 +29,7 @@ export function usePageDesigner(flowId: string, startOnPage: boolean) {
   const discard = () => { setPending(undefined); setError('') }
 
   // 저장·명시적 실행 때만 워크플로의 시작 노드에 넣어 기존 버전 관리와 실행 경로를 공유한다.
-  const apply = (purpose: 'save' | 'run' = 'save') => {
+  const apply = (purpose: 'save' | 'run' = 'save', generated = false) => {
     const state = useEditorStore.getState()
     if (state.flowId !== flowId || state.readOnly) return false
     if (!draft && !mode.open) return true
@@ -35,7 +38,7 @@ export function usePageDesigner(flowId: string, startOnPage: boolean) {
       const current = graph.nodes.find(n => n.type === 'start')
       if (!current) throw new Error('워크플로에 시작 노드가 필요합니다.')
       // 자동으로 제안한 입력만 채워 실행해도 아직 만들지 않은 페이지까지 저장되면 안 된다.
-      if (purpose === 'run' && !draft && current.workScreen == null) return true
+      if ((purpose === 'run' || generated) && !draft && current.workScreen == null) return true
       const base = JSON.stringify(current.workScreen ?? null)
       if (draft && (current.id !== draft.startId || base !== draft.base)) {
         throw new Error('편집 중 원본 페이지가 바뀌었습니다. 변경 내용을 확인한 뒤 초안을 취소하고 다시 편집하세요.')
@@ -51,7 +54,17 @@ export function usePageDesigner(flowId: string, startOnPage: boolean) {
     }
   }
   const screen = draft?.screen ?? start?.data.workScreen as WorkScreen | undefined
-  const required = Array.isArray(screen?.fields) ? screen.fields.filter(f => f?.required !== false && f?.key).map(f => f.key) : []
-  return { required, open: mode.open, visited: mode.visited, attached: !!start?.data.workScreen, draft: draft?.screen,
+  const runScreen = () => {
+    const state = useEditorStore.getState()
+    if (state.flowId !== flowId || state.readOnly) return
+    try {
+      const graph = state.getGraph()
+      return draft ? preparePage(graph, draft.screen) : initialPage(graph, state.flowName)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '입력 설정을 확인하세요.')
+      select(true)
+    }
+  }
+  return { runScreen, selection: mode.selection, fields: Array.isArray(screen?.fields) ? screen.fields.filter(Boolean) : [], open: mode.open, visited: mode.visited, attached: !!start?.data.workScreen, draft: draft?.screen,
     dirty: !!draft, error, select, change, discard, apply }
 }

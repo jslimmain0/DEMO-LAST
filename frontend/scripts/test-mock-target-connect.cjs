@@ -222,7 +222,40 @@ test('꺼진 단일 경로는 이미 같은 요청을 사용해도 켜고 연결
   assert.equal(v.updates[0].path, undefined)
 })
 
-test('캔버스는 추가 요청 없이 Mock 이름과 경로를 구분하고 다른 공간의 이름과 쿼리를 노출하지 않는다', () => {
+test('새로 연 캔버스는 필요한 실행 위치마다 Mock 목록을 한 번만 구독하고 폴링하지 않는다', () => {
+  let pc = true
+  const calls = []
+  const { useMockNames } = load('canvas/useMockNames.ts', {
+    './graphAdapter': { asGraphNode: item => item },
+    '../lib/agentEnvironments': load('lib/agentEnvironments.ts'),
+    '../auth/AuthContext': { useAuth: () => ({ desktop: pc }) },
+    '@tanstack/react-query': { useQuery: opts => {
+      assert.equal(opts.refetchInterval, false)
+      assert.equal(opts.retry, false)
+      if (opts.enabled) { assert.ok(opts.staleTime > 0); opts.queryFn() }
+    } },
+  })
+  const scope = { remoteKey: 'alice', connected: true, current: { origin: 'local' },
+    workspaces: [{ id: 'pc', origin: 'local' }],
+    agentApi: (origin, id) => ({ mocksApi: { fleet: () => calls.push(origin + '/' + id) } }),
+  }
+  const http = { data: { agentMock: 'pay', type: 'http' } }
+  const tcp = { data: { agentMock: 'wire', type: 'tcp', executionAgent: 'server' } }
+  useMockNames([http, tcp], scope, false)
+  useMockNames([{ data: {type:'input'} }, { data: { ...http.data, reqMode: 'client' } },
+    { ...http, hidden: true }, { data: { ...tcp.data, collapsed: true } }], scope, true)
+  assert.deepEqual(calls, [])
+  useMockNames([http, http, http, tcp, tcp], scope, true)
+  assert.deepEqual(calls.splice(0), ['local/pc', 'server/public'])
+  scope.connected = false
+  useMockNames([http, tcp], scope, true)
+  assert.deepEqual(calls.splice(0), ['local/pc'])
+  pc = false
+  useMockNames([http, tcp], scope, true)
+  assert.deepEqual(calls, [])
+})
+
+test('각 카드는 추가 요청 없이 Mock 이름과 경로를 구분하고 다른 공간의 이름과 쿼리를 노출하지 않는다', () => {
   const node = { id: 'http', type: 'http', agentMock: 'payments', path: '/payments?token=private' }
   const target = { readable: true, kind: 'HTTP', workspaceId: 'qa', slug: 'payments', name: '결제 응답 샘플' }
   const servers = [{ ...target, workspaceId: 'other', name: '다른 공간' }, { ...target, readable: false, name: '비공개' }, target]

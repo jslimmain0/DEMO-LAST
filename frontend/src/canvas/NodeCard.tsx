@@ -152,7 +152,7 @@ export function NodeCard({ data, selected }: NodeProps) {
   )
 }
 
-// 연결 창·속성 패널이 이미 받은 목록만 구독한다. 캔버스에서는 노드별로 요청하지 않는다.
+// 캔버스·연결 창·속성 패널의 공통 목록만 구독한다. 카드마다 요청하지 않는다.
 function MockCaption({ node, resources, path }: {
   node: GraphNode; resources: ReturnType<typeof useNodeResources>; path?: string
 }) {
@@ -162,7 +162,8 @@ function MockCaption({ node, resources, path }: {
     queryKey: ['mock-fleet', agent, agent === 'server' ? remoteKey : workspaceId],
     queryFn: api.mocksApi.fleet, enabled: false,
   })
-  const label = mockTargetLabel(available && !fleet.isError ? fleet.data : undefined, workspaceId, node)
+  const label = available && fleet.isLoading ? 'Mock 이름 확인 중…' :
+    mockTargetLabel(available && !fleet.isError ? fleet.data : undefined, workspaceId, node)
   if (!path) return <span className="fl-task-mock-tcp" title={label}>{label}</span>
   return <div className="fl-task-subtitle fl-task-mock">
     <span>{label}</span> → <code>{path}</code>

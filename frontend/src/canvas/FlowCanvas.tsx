@@ -21,6 +21,7 @@ import { atButton, edgeOption, firstStepSource, isTask, wireTitle } from './step
 import { sameWire } from './wireEdit'
 import { WireShortcut } from './WireShortcut'
 import { useNodeTextPeek } from './useNodeTextPeek'
+import { useMockNames } from './useMockNames'
 import { hasStepOverlap, stepBounds, stepSize } from './arrangeSteps'
 import { NodeCard } from './NodeCard'
 import { NoteNode } from './NoteNode'
@@ -82,6 +83,7 @@ export function FlowCanvas({ onArrange, onExpandProps, inactive = false, layoutT
   const scope = useWorkspace()
 
   const nodes = useEditorStore((s) => s.nodes)
+  useMockNames(nodes, scope, !inactive)
   const layoutDirection = useEditorStore(s => s.layoutDirection)
   const updateNodeInternals = useUpdateNodeInternals()
   useEffect(() => { updateNodeInternals(useEditorStore.getState().nodes.map(n => n.id)) }, [layoutDirection, updateNodeInternals])

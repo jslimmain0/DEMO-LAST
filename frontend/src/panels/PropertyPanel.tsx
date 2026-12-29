@@ -158,7 +158,7 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
   const mockFleet = useQuery({
     queryKey: ['mock-fleet', resources.agent, resources.agent === 'server' ? scope.remoteKey : resources.workspaceId],
     queryFn: () => resources.api.mocksApi.fleet(),
-    enabled: !!node?.agentMock && node.type === 'http' && !isBrowserRequest(node) && resources.available,
+    enabled: !!node?.agentMock && (node.type === 'http' || node.type === 'tcp') && !isBrowserRequest(node) && resources.available,
     staleTime: 30_000, retry: false,
   })
   const edges = useEditorStore((s) => s.edges)

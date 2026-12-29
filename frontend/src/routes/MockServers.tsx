@@ -417,7 +417,7 @@ export function MockServers() {
         {f && !!folder.value && !servers.length && !creating && <div className="mf-empty" style={emptyBox}>
           {folder.group?.query.isLoading ? '폴더를 확인하고 있습니다.' : folder.value !== 'none' && !folder.current ?
             '폴더를 찾을 수 없습니다. 다른 폴더를 선택하세요.' : '이 폴더에는 Mock이 없습니다.'}
-          {collect && <button type="button" style={primaryBtn} onClick={collect}>기존 Mock 가져오기</button>}
+          {collect && <button type="button" style={primaryBtn} onClick={collect}>Mock 옮겨오기</button>}
           {canCreate && <button type="button" style={ghostBtn} onClick={() => showCreate('HTTP')}>HTTP Mock 만들기</button>}
         </div>}
         {f && !folder.value && servers.length === 0 && !creating && (

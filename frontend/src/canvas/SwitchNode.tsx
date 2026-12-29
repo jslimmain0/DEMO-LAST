@@ -62,7 +62,7 @@ export function SwitchNode({ data, selected }: NodeProps) {
       <div className="fl-task-header">
         <NodeTypeIcon type="switch" size={36} />
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div className="fl-task-title" title={n.name ?? '스위치'}>{n.name ?? '스위치'}</div>
+          <div className="fl-task-title">{n.name ?? '스위치'}</div>
           <div className="fl-task-subtitle">실행 경로 · {ports.find(p=>p.id===active)?.label || active}</div>
         </div>
         <RunBadge state={runState} />

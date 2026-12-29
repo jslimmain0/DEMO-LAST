@@ -24,9 +24,13 @@ internal fun GraphNode.httpRequestFields(): List<NodeField> = buildList {
 }
 
 /** 표시 이름, 출력 선언, 비활성 입력에서 실행 환경·상위 노드 값을 수집하지 않는다. */
-internal fun GraphNode.forEachExecutionReference(accept: (String, String?, Boolean) -> Unit) {
+internal fun GraphNode.forEachExecutionReference(
+    unscopedBindingsOnly: Boolean = false,
+    accept: (String, String?, Boolean) -> Unit,
+) {
     fun read(text: String?, bound: Binding? = null, active: Boolean = true) {
         if (bound != null) {
+            if (unscopedBindingsOnly && !bound.scope.isNullOrEmpty()) return
             if (bound.key != null && bound.sourceId != null) accept(bound.key, bound.sourceId, bound.isRequestScope())
             return
         }
@@ -69,5 +73,15 @@ internal fun GraphNode.forEachExecutionReference(accept: (String, String?, Boole
         }
         NodeType.INPUT -> read(waitMsg)
         else -> Unit
+    }
+}
+
+private val inputKey = Regex("""[\p{L}\p{N}_.-]{1,100}""")
+private val reservedInputKeys = setOf("__proto__", "constructor", "prototype")
+
+/** 시작 화면이 없는 이전 흐름에서 페이지 입력으로 쓸 수 있는 참조만 고른다. */
+fun GraphNode.startInputKeys(): Set<String> = buildSet {
+    forEachExecutionReference(unscopedBindingsOnly = true) { key, source, request ->
+        if (source == "input" && !request && key !in reservedInputKeys && inputKey.matches(key)) add(key)
     }
 }

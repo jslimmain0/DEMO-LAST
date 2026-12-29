@@ -1155,6 +1155,7 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
           ) : (<div key={id} data-http-address={id} ref={firstFieldRoot}>
             <TokenInput trimPaste readOnly={!canEdit}
               ariaLabel="요청 URL"
+              isUrlVariable={key => /^https?:\/\//i.test(agentEnvVars[key]?.trim()) || /(?:^|[_.-])base[_.-]?url$/i.test(key)}
               environmentLabel={`${source === 'local' ? '내 PC' : '서버'} · ${agentEnvName || '공통 환경'}`}
               value={baseUrlValue}
               onChange={(v) => update(id, { baseUrl: v, baseUrlBound: null, agentMock: undefined })}
@@ -1863,7 +1864,7 @@ export function WaitFieldsEditor({ fields, onChange, readOnly = false, compact }
     const used = new Set(fields.map(f => f.key?.trim()))
     let key = 'value'
     for (let index = 2; used.has(key); index++) key = 'value' + index
-    onChange([...fields, { id, key, label: '', type: 'string', ...(compact && { required: true }) }])
+    onChange([...fields, { id, key, label: '', type: 'string', required: true }])
   }
   useEffect(() => {
     const targetId = selected?.id ?? newField.current
@@ -1892,11 +1893,14 @@ export function WaitFieldsEditor({ fields, onChange, readOnly = false, compact }
         const id = f.id || String(i)
         const open = !compact || id === selected?.id
         const kind = f.type ?? 'string'
+        // 예전 입력은 타입마다 기본 필수 여부가 다르다. 직접 형식을 바꿀 때 화면에서 본 상태를 유지한다.
+        const required = f.required ?? (kind === 'number' || isChoice(kind))
         const problem = kind === 'number' && rangeIssue(f)
         const title = f.label?.trim() || f.key?.trim() || `${i + 1}번 입력`
         const size = isChoice(kind) ? ' · ' + (f.options?.length ?? 0) + '개' : ''
         const used = open && !!compact?.uses.length
-        const output = <label><span>출력 키</span><input aria-label={`입력 키 ${i + 1}`} readOnly={readOnly} data-input-key={id} style={mono} value={f.key} placeholder="예: amount" onChange={(e) => upd(i, { key: e.target.value })}
+        const output = <label><span>출력 키{!compact && !readOnly && /^value\d*$/.test(f.key) && !duplicate.has(f.key) &&
+          <small className="fl-key-hint">필요할 때만 변경</small>}</span><input aria-label={`입력 키 ${i + 1}`} readOnly={readOnly} data-input-key={id} style={mono} value={f.key} placeholder="예: amount" onChange={(e) => upd(i, { key: e.target.value })}
             onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); Array.from(box.current?.querySelectorAll<HTMLInputElement>('[data-input-label]') ?? []).find(input => input.dataset.inputLabel === id)?.focus() } }} /></label>
         const caption = <label><span>표시 이름</span><input aria-label={`입력 표시 이름 ${i + 1}`} readOnly={readOnly} data-input-label={id} style={field} value={f.label ?? ''} placeholder="예: 결제 금액" onChange={(e) => upd(i, { label: e.target.value })}
             onKeyDown={e => { if (!readOnly && e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && i === fields.length - 1) { e.preventDefault(); add() } }} /></label>
@@ -1912,7 +1916,7 @@ export function WaitFieldsEditor({ fields, onChange, readOnly = false, compact }
           {caption}
           <label><span>입력 형식</span><select aria-label={`입력 타입 ${i + 1}`} disabled={readOnly} style={field} value={f.type ?? 'string'} onChange={e => {
             const type = e.target.value
-            upd(i, { type, ...optionPatch(type, f.options) })
+            upd(i, { type, ...(kind !== 'boolean' && { required }), ...optionPatch(type, f.options) })
           }}>
             {Object.entries(kinds).map(([type, name]) => <option key={type} value={type}>{name}</option>)}
           </select></label>
@@ -1932,8 +1936,8 @@ export function WaitFieldsEditor({ fields, onChange, readOnly = false, compact }
             <div className="ip-output-key">{output}{used && remove}</div>
           </details> : output}
           <div className="fl-node-input-actions">
-          {!isChoice(kind) && kind !== 'boolean' && <label className="fl-input-flag">
-            <input type="checkbox" disabled={readOnly} checked={f.required ?? kind === 'number'}
+          {kind !== 'boolean' && <label className="fl-input-flag">
+            <input type="checkbox" disabled={readOnly} checked={required}
               aria-label={title + ' 필수'} onChange={e => upd(i, { required: e.target.checked })}/>필수
           </label>}
           {!readOnly && <RowMove i={i} len={fields.length} onMove={(d) => onChange(moveInList(fields, i, d))} />}
@@ -1949,7 +1953,7 @@ export function WaitFieldsEditor({ fields, onChange, readOnly = false, compact }
             {problem && <small role="alert">{problem}</small>}
           </div>}
           {isChoice(f.type) && <ChoiceEditor kind={f.type} options={f.options} readOnly={readOnly}
-            required={f.required} onRequired={required => upd(i, { required })} onChange={options => upd(i, { options })}/>}
+            onChange={options => upd(i, { options })}/>}
           </>}
         </div>
       })}

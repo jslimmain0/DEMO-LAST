@@ -36,7 +36,7 @@ const byLabel = (tree, label) => find(tree, node => node.props?.['aria-label'] =
 const button = (tree, label) => find(tree, node => node.type === 'button' && text(node).trim() === label)
 const enter = (composing = false) => ({ key: 'Enter', keyCode: composing ? 229 : 13, nativeEvent: { isComposing: composing }, preventDefault() {} })
 const saved = new Map(), notices = []
-let id = 0, canEdit = true, mockFleet
+let id = 0, canEdit = true, mockFleet, environment = {}
 function load(file, modules = {}, extra = '') {
   const exports = {}, code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src', file), 'utf8') + extra, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText
   vm.runInNewContext(code, { exports, require: name => modules[name] ?? {}, localStorage: { getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value) }, navigator: { clipboard: { writeText: async value => clipboard.push(value) } }, setTimeout, clearTimeout, structuredClone,
@@ -70,7 +70,7 @@ Object.assign(modules, {
   '../lib/frontendMock': { FRONTEND_MOCK: true }, '../auth/AuthContext': { usePermissions: () => ({ canEdit }) },
   '@tanstack/react-query': { useQueryClient: () => ({ invalidateQueries() {} }), useQuery: options => ({ data: options.queryKey[0] === 'lastNodeRun' ? null : options.queryKey[0] === 'mock-fleet' ? mockFleet : [], isSuccess: true }) }, axios: { isAxiosError: () => false },
   '../canvas/graphAdapter': { asGraphNode: value => value }, '../canvas/nodeMeta': { typeLabel: type => type, typeIcon: () => '', METHOD_COLOR: {}, catColor: () => 'black' },
-  '../lib/environments': { useEnvironment: () => ({ prepareForRun: async () => { order.push('prepare'); await preparation }, activeEnvVars: () => ({}), activeEnvName: () => '개발', activeEnvSource: () => 'local' }), useEnvStore: () => ({ active: '개발', envs: { 개발: {} } }) },
+  '../lib/environments': { useEnvironment: () => ({ prepareForRun: async () => { order.push('prepare'); await preparation }, activeEnvVars: () => ({}), activeEnvName: () => '개발', activeEnvSource: () => 'local' }), useEnvStore: () => ({ active: '개발', envs: { 개발: environment } }) },
   '../lib/runInput': { useRunInput: () => inputVariables, useRunInputActions: () => ({ activeInputVars: () => ({ ...inputVariables }) }) }, '../store/editorStore': { useEditorStore }, '../lib/reachable': load('lib/reachable.ts'),
   '../binding/upstream': { bindableSources: () => [] }, '../binding/TokenInput': { TokenInput: 'token-input' },
   './KeyValueEditor': { KeyValueEditor: 'key-value' },
@@ -159,6 +159,19 @@ async function testHttpAddress() {
   assert.deepEqual(order, [], 'missing URL does not save or run a blank node')
   assert.match(notices.at(-1), /요청 URL/)
   assert.equal(addressFocus.length, 2)
+  environment = { GATEWAY: 'https://dev.example.test', ORDER_ID: '42' }
+  select({ ...fresh, baseUrl: 'https://example.test', path: '/payments' })
+  tree = panel()
+  const address = token(tree, '요청 URL').props
+  assert.equal(address.isUrlVariable('API_BASE_URL'), true)
+  assert.equal(address.isUrlVariable('GATEWAY'), true)
+  assert.equal(address.isUrlVariable('ORDER_ID'), false)
+  assert.equal(token(tree, '요청 경로').props.isUrlVariable, undefined)
+  address.onChange('{{ API_BASE_URL@env }}')
+  assert.equal(node.baseUrl + node.path, '{{ API_BASE_URL@env }}/payments')
+  environment = {}
+  select(fresh)
+  tree = panel()
   const url = 'https://orders.test/v1/{{ id@entry }}?kind=A%26B&kind=%ED%95%9C+%EA%B8%80'
   token(tree, '요청 URL').props.onChange(url)
   tree = panel()
@@ -497,6 +510,7 @@ async function run() {
   assert.equal(fields[1].key, 'value')
   button(tree, '+ 입력 필드').props.onClick()
   assert.equal(fields[2].key, 'value2')
+  assert.equal(fields[2].required, true, '새 항목의 초기 필수 여부는 노드와 페이지에서 동일하다')
   assert.equal(fields[0].key, 'otp')
   byLabel(tree, '입력 키 2').props.onChange({ target: { value: 'otp' } }); tree = renderFields(); assert.match(text(tree), /중복된 출력 키/)
   fields = [{ key: 'method', type: 'string' }, { key: 'company', type: 'string' }]
@@ -504,8 +518,11 @@ async function run() {
   byLabel(tree, '입력 타입 1').props.onChange({ target: { value: 'select' } })
   tree = renderFields()
   assert.equal(fields[0].options.length, 1)
-  const editOptions = find(tree, element => element.type === 'choice-editor')
-  editOptions.props.onRequired(false)
+  assert.equal(byLabel(tree, 'method 필수').props.checked, false, '기존 선택 입력이 형식 변경만으로 필수로 바뀌지 않는다')
+  byLabel(tree, 'method 필수').props.onChange({ target: { checked: true } })
+  byLabel(renderFields(), '입력 타입 1').props.onChange({ target: { value: 'radio' } })
+  assert.equal(byLabel(renderFields(), 'method 필수').props.checked, true)
+  byLabel(renderFields(), 'method 필수').props.onChange({ target: { checked: false } })
   assert.equal(fields[0].required, false)
   tree = renderFields()
   find(tree, element => element.type === 'choice-editor').props.onChange([{ label: '카드', value: '01' }, { label: '계좌', value: 'BANK' }])
@@ -563,6 +580,28 @@ async function run() {
   const readonlyCondition = renderer(() => property.ConditionEditor({ label: '조건', ariaLabel: '조건', value: 'true', sources: [], readOnly: true, onChange: () => { helperChanges++ } }))()
   const conditionInput = find(readonlyCondition, element => element.type === 'token-input')
   conditionInput.props.onChange('false'); assert.equal(conditionInput.props.readOnly, true); assert.equal(helperChanges, 0)
+  const { ChoiceEditor } = load('components/ChoiceEditor.tsx', { ...modules, '../lib/choiceFields': load('lib/choiceFields.ts') })
+  const choices = { kind: 'radio', options: [{ label: '카드', value: '' }] }
+  const renderOptions = renderer(() => ChoiceEditor({ ...choices, onChange: items => { choices.options = items } }))
+  const onKey = (name, overrides = {}) => byLabel(renderOptions(), name).props.onKeyDown({ ...enter(), ...overrides })
+  const firstLabel = '선택지 1 표시 이름'
+  for (const flags of [enter(true), { keyCode: 229 }, { ctrlKey: true }, { metaKey: true }, { defaultPrevented: true }, { repeat: true }]) onKey(firstLabel, flags)
+  assert.equal(choices.options.length, 1)
+  onKey(firstLabel)
+  assert.equal(choices.options.length, 2)
+  onKey(firstLabel)
+  onKey('선택지 2 표시 이름')
+  assert.equal(choices.options.length, 2, '기존 다음 행이나 빈 행에서 새 선택지를 만들지 않는다')
+  byLabel(renderOptions(), '선택지 2 표시 이름').props.onChange({ target: { value: '간편결제' } })
+  byLabel(renderOptions(), '선택지 2 전송 값').props.onChange({ target: { value: 'EASY' } })
+  assert.equal(load('lib/choiceFields.ts').choiceList('radio', choices.options).choices.map(item => item.value).join(','), '카드,EASY')
+  onKey('선택지 2 전송 값')
+  assert.equal(choices.options.length, 3)
+  choices.readOnly = true
+  choices.options[2].label = '계좌이체'
+  onKey('선택지 3 표시 이름')
+  assert.equal(choices.options.length, 3)
+  renderOptions.unmount()
   testConditionBuilder()
   await testHttpAddress()
   console.log('PASS: actual HTTP body tabs preserve input, save precedes single test, duplicate/failure guards hold, read-only reaches panel/native/token controls')

@@ -2,7 +2,7 @@
 .ip-live-list li, .ip-busy { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .ip-context { margin: 0 3px 13px; justify-content: space-between; min-height: 32px; color: var(--fl-text-muted); }
 .ip-context strong { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ip-context > div { font-size: 12px; white-space: nowrap; letter-spacing: 0; font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.ip-context > div { font-size: 12px; white-space: nowrap; letter-spacing: 0; font-variant-numeric: tabular-nums; flex-shrink: 0; max-width: 100%; flex-wrap: wrap; }
 .ip-context button, .ip-node-title button {
   background: transparent; border: none; color: var(--fl-text-soft); border-radius: 7px;
   padding: 6px; cursor: pointer; font: inherit; display: inline-flex; align-items: center;

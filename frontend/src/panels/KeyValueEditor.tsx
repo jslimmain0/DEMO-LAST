@@ -167,5 +167,5 @@ export function KeyValueEditor({
 
 const delBtn: CSSProperties = { ...ui.icon, flexShrink: 0 }
 const dupWarn: CSSProperties = { borderColor: 'var(--fl-put)', boxShadow: '0 0 0 1px var(--fl-put) inset' }
-const typeSel: CSSProperties = { flexShrink: 0, width: 78, padding: '6px 4px', border: '1px solid var(--fl-border)', borderRadius: 'var(--fl-radius-sm)', background: 'var(--fl-surface)', color: 'var(--fl-text)', fontSize: 12 }
+const typeSel: CSSProperties = { flexShrink: 0, width: 100, padding: '6px 6px', border: '1px solid var(--fl-border)', borderRadius: 'var(--fl-radius-sm)', background: 'var(--fl-surface)', color: 'var(--fl-text)', fontSize: 12 }
 const addBtn: CSSProperties = { ...ui.dashed, marginTop: 2 }

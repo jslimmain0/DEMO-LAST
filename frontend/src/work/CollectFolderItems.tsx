@@ -21,7 +21,7 @@ export function CollectFolderItems({ type, destination, items, busy, error, onMo
   onMove: (ids: string[]) => void
   onClose: () => void
 }) {
-  const title = '기존 ' + type + ' 가져오기'
+  const title = type + ' 옮겨오기'
   const [picked, setPicked] = useState(new Set<string>())
   const [search, setSearch] = useState('')
   const list = items.filter(m => matchesCatalog(search, [m.name, m.detail, m.kind])).sort(byName)
@@ -37,7 +37,7 @@ export function CollectFolderItems({ type, destination, items, busy, error, onMo
   return <Modal ariaLabel={title} onClose={() => { if (!busy) onClose() }} width={510} card={{ padding: 24 }}>
     <div className="mf-dialog mf-collect">
       <h2>{title}</h2>
-      <div className="mf-destination"><AppIcon name="folder" size={16}/><span>{destination}</span></div>
+      <div className="mf-destination"><AppIcon name="folder" size={16}/><span>이동할 곳 · {destination}</span></div>
       <input type="search" autoFocus aria-label={'이동할 ' + type + ' 검색'}
         placeholder={type === 'Mock' ? '이름, 주소, 현재 폴더 검색' : '워크플로 이름, 현재 폴더 검색'}
         disabled={busy} value={search} onChange={e => setSearch(e.target.value)}/>

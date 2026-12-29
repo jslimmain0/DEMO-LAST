@@ -6,26 +6,59 @@ const now = () => new Date().toISOString()
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }) }
 const unsupported = () => fail(501, '프론트 mock 모드에서는 이 기능을 지원하지 않습니다. 실제 실행·외부 연결은 백엔드 모드에서 확인하세요.')
 
+// 제작실에서도 저장된 트랙과 조건부 입력 화면을 서버 목록과 같은 방식으로 보여 준다.
+function inputRange(active, edges, inputs) {
+  const starts = active.filter(node => node.type === 'start')
+  if (!inputs.size || starts.length !== 1) return null
+  const nodes = new Map(active.map(node => [node.id, node]))
+  const memo = new Map()
+  function visit(id, depth) {
+    if (memo.has(id)) return memo.get(id)
+    const node = nodes.get(id)
+    if (!node || depth > 500) return null
+    memo.set(id, null)
+    const next = edges.get(id) ?? []
+    const ports = node.type === 'if' ? ['true', 'false'] : node.type === 'switch' ? [node.switchActive || '1'] : [null]
+    if (node.type === 'if' && next.some(e => !ports.includes(e.fromPort))) return null
+    const bounds = []
+    for (const port of ports) {
+      const targets = [...new Set(next.filter(e => !port || e.fromPort === port).map(e => e.to))]
+      if (targets.length > 1) return null
+      const range = targets.length ? visit(targets[0], depth + 1) : { min: 0, max: 0 }
+      if (!range) return null
+      bounds.push(range)
+    }
+    const count = Number(inputs.has(id))
+    const result = { min: count + Math.min(...bounds.map(b => b.min)), max: count + Math.max(...bounds.map(b => b.max)) }
+    memo.set(id, result)
+    return result
+  }
+  return visit(starts[0].id, 0)
+}
+
 function flowSummary(item, origin) {
   const nodes = item.graph.nodes.filter(n => n.type !== 'group' && n.type !== 'note')
   const byId = new Map(nodes.map(n => [n.id, n]))
   const reached = new Set(nodes.filter(n => n.type === 'start').map(n => n.id))
   const outgoing = new Map()
-  for (const { from, to } of item.graph.edges) {
-    if (!outgoing.has(from)) outgoing.set(from, [])
-    outgoing.get(from).push(to)
+  for (const edge of item.graph.edges) {
+    if (!outgoing.has(edge.from)) outgoing.set(edge.from, [])
+    outgoing.get(edge.from).push(edge)
   }
-  for (const id of reached) for (const to of outgoing.get(id) ?? []) if (byId.has(to)) reached.add(to)
+  for (const id of reached) for (const { to } of outgoing.get(id) ?? []) if (byId.has(to)) reached.add(to)
   const active = nodes.filter(n => reached.has(n.id))
   const agents = active.filter(n => ['http', 'tcp'].includes(n.type))
     .map(n => n.type === 'http' && n.reqMode === 'client' ? 'browser' : n.executionAgent ?? origin)
-  const inputStepCount = active.filter(n => n.type === 'input' || (n.type === 'wait' && !n.formAction?.trim() &&
-    n.waitTimeoutSec == null && n.callbackRespType == null && n.callbackRespBody == null && n.waitFields?.length)).length
+  const inputs = new Set(active.filter(n => n.type === 'input' || (n.type === 'wait' && !n.formAction?.trim() &&
+    n.waitTimeoutSec == null && n.callbackRespType == null && n.callbackRespBody == null && n.waitFields?.length)).map(n => n.id))
+  const screen = active.find(n => n.type === 'start')?.workScreen
   return { ...item, nodeCount: nodes.length, nodeTypes: nodes.slice(0, 12).map(n => n.type),
     nodeCats: nodes.slice(0, 12).map(n => n.cat ?? n.type),
     nodeText: nodes.flatMap(n => [n.name, n.baseUrl, n.path]).filter(Boolean).join(' ').slice(0, 700),
     hasTask: active.some(n => n.type !== 'start' && n.type !== 'end'),
-    inputStepCount, requestAgents: ['local', 'server', 'browser'].filter(a => agents.includes(a)) }
+    inputCount: screen?.fields?.length ?? 0, screenTitle: screen?.title,
+    inputStepCount: inputs.size, inputStepRange: inputRange(active, outgoing, inputs),
+    requestAgents: ['local', 'server', 'browser'].filter(a => agents.includes(a)) }
 }
 
 // shortcut: UI 개발용 메모리 데이터다, 실제 DB·실행 정확도 검증은 백엔드 통합 테스트를 사용한다.
@@ -77,7 +110,7 @@ export function createMockApi({ origin = 'server', scenario = {}, central } = {}
     flows[0].name = '내 PC 결제 샘플'
     for (const execution of executions) execution.flowName = flows[0].name
   } else workspaces.push({ id: 'demo-team', name: '개발 팀 (Mock)', kind: 'TEAM', myRole: 'OWNER', canManage: true })
-  const version = (item, value, body = {}) => ({ id: randomUUID(), versionNo: item.currentVersion, name: item.name, note: body.note ?? '프론트 Mock 샘플', pinned: body.pinned ?? false, createdBy: 'mock-dev', createdAt: now(), value: structuredClone(value) })
+  const version = (item, value, body = {}) => ({ id: item.graph ? item.id + "-v" + item.currentVersion : randomUUID(), versionNo: item.currentVersion, name: item.name, note: body.note ?? '프론트 Mock 샘플', pinned: body.pinned ?? false, createdBy: 'mock-dev', createdAt: now(), value: structuredClone(value) })
   for (const item of [...flows, ...mocks]) versions.set(item.id, [version(item, item.graph ?? item.spec)])
   const mockSummary = item => ({ ...item, routeCount: item.spec.routes?.length ?? 0, routeLabels: (item.spec.routes ?? []).map(r => `${r.method} ${r.path}`), tcpRuleCount: item.spec.tcp?.rules?.length ?? 0, tcpPort: item.spec.tcp?.port ?? null, protocolName: (central?.protocols ?? protocols).find(p => p.id === item.spec.tcp?.protocolId)?.name ?? null, hasCodec: !!item.spec.codec, requestCount: 0, recentRequests: 0, unmatchedRequests: 0 })
   const resources = { protocols, plugins, environments, secrets }
@@ -173,7 +206,10 @@ export function createMockApi({ origin = 'server', scenario = {}, central } = {}
       }
       const item = list.find(i => i.id === itemId && i.workspaceId === workspaceId)
       if (!item) fail(404, 'Mock 데이터를 찾을 수 없습니다.')
-      if (!subAction && method === 'GET') return resource === 'mock-servers' ? mockSummary(item) : item
+      if (!subAction && method === 'GET') {
+        if (resource === 'flows') return { ...item, currentVersionId: versions.get(item.id)?.[0]?.id }
+        return resource === 'mock-servers' ? mockSummary(item) : item
+      }
       if (!subAction && method === 'DELETE') {
         if (resource === 'folders') {
           for (const m of [...scoped(mocks), ...scoped(flows)]) if (m.folderId === item.id) m.folderId = item.parentId

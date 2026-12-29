@@ -159,6 +159,36 @@ class WorkspaceRbacTest {
     }
 
     @Test
+    fun `시작 화면이 없을 때만 연결된 실행 참조에서 입력 수를 집계한다`() {
+        asUser("alice")
+        approveUser("alice")
+        val team = ws.createTeam("입력 요약").id
+        val flow = flowService.create(CreateFlowRequest("결제 조회", null, null, team))
+        fun summary(screen: String, extra: String = ""): Int {
+            val graph = com.fasterxml.jackson.databind.ObjectMapper().readTree("""{
+              "nodes":[{"id":"s","type":"start","workScreen":$screen},
+                {"id":"h","type":"http","method":"GET","path":"/payments/{{ 주문번호@input }}.json",
+                 "name":"{{ 표시@input }}","rawBody":"{{ 비활성@input }}","rawHeaders":"{{ 미사용@input }}"},
+                {"id":"t","type":"set","vars":[$extra]},
+                {"id":"d","type":"http","path":"{{ 초안@input }}"},
+                {"id":"n","type":"note","name":"{{ 메모@input }}"}],
+              "edges":[{"from":"s","to":"h"},{"from":"h","to":"t"},{"from":"s","to":"n"},{"from":"n","to":"d"}]
+            }""")
+            flowService.saveVersion(flow.id, graph, null)
+            return flowService.list(team).single { it.id == flow.id }.inputCount
+        }
+        assertEquals(1, summary("null"))
+        assertEquals(2, summary("null", """
+            {"key":"a","value":"{{ 주문번호@input }} {{ 토큰@secret }} {{ x@req:input }} {{ x[0]@input }}"},
+            {"key":"b","bound":{"sourceId":"input","key":"상점"},"value":"{{ 대체@input }}"},
+            {"key":"c","bound":{"sourceId":"input","key":"제외","scope":"req"}},
+            {"key":"d","bound":{"sourceId":"input","key":"constructor"}}
+        """))
+        assertEquals(0, summary("""{"title":"결제","fields":[]}"""))
+        assertEquals(2, summary("""{"title":"결제","fields":[{"key":"a"},{"key":"b"}]}"""))
+    }
+
+    @Test
     fun `실행 레이어 게이트 - VIEWER 실행 403, 비멤버 이력 조회 403, 이력 워크스페이스 스코프`() {
         asUser("alice")
         approveUser("alice")
@@ -464,12 +494,14 @@ class WorkspaceRbacTest {
         val m = mockService.create(com.flowlink.mock.MockDtos.CreateMockServerRequest("승인", "same-payment", "HTTP", owner))
         val separate = mockService.create(com.flowlink.mock.MockDtos.CreateMockServerRequest("승인", "same-payment", "HTTP", other))
         val flow = flowService.create(CreateFlowRequest("카드 결제", null, null, owner))
+        assertEquals(flowService.listVersions(flow.id).single().id, flow.currentVersionId)
         fun refs() = mockService.usages(owner)[m.id].orEmpty()
         fun save(fields: String) {
             val doc = """{"name":"카드 결제","nodes":[{"id":"s","type":"start"},
                 {"id":"h","type":"http","method":"GET","path":"/approve",$fields},{"id":"e","type":"end"}],
                 "edges":[{"id":"a","from":"s","to":"h"},{"id":"b","from":"h","to":"e"}]}"""
-            flowService.saveVersion(flow.id, com.fasterxml.jackson.databind.ObjectMapper().readTree(doc), null)
+            val saved = flowService.saveVersion(flow.id, com.fasterxml.jackson.databind.ObjectMapper().readTree(doc), null)
+            assertEquals(saved.id, flowService.get(flow.id).currentVersionId)
         }
         assertTrue(refs().isEmpty())
         save(""""executionAgent":"server","agentMock":"same-payment"""")

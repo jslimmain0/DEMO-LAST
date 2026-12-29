@@ -142,6 +142,7 @@ export function InputPages({ screen, designer, nodes, executedNodes, edges, page
   const [metaOpen, setMetaOpen] = useState(false)
   const [field, setField] = useState<SelectedField>()
   const stage = useRef<HTMLElement>(null)
+  const previous = useRef<HTMLButtonElement>(null)
   const [drafts, setDrafts] = useState(new Map<string, PreviewDraft>())
   useEffect(() => { if (running) setDrafts(new Map()) }, [running])
   const items: Page[] = [
@@ -153,6 +154,7 @@ export function InputPages({ screen, designer, nodes, executedNodes, edges, page
   const picked = choice?.run === execution?.id ? items.find(item => item.id === choice?.id) : undefined
   const active = picked ?? (ended ? items[items.length - 1] : items[0])
   const index = items.indexOf(active)
+  const nextPage = items[index + 1]
   const step = active.step
   const openField = (id?: string, focus = false) => setField(step && id ? { nodeId: step.node.id, id, focus } : undefined)
   const selected = field && field.nodeId === step?.node.id ? field : undefined
@@ -275,11 +277,16 @@ export function InputPages({ screen, designer, nodes, executedNodes, edges, page
         {(!focused || (screen.title !== flowName && active.id !== 'results')) && <div className="ip-context">
           <strong>{screen.title}</strong>
           {!running && !focused && <div role="group" aria-label="단계 미리보기">
-            <button type="button" aria-label="이전 화면" disabled={!index || disabled} onClick={() => select(items[index-1].id)}>
+            <button ref={previous} type="button" aria-label="이전 화면" disabled={!index || disabled} onClick={() => select(items[index-1].id)}>
               <AppIcon name="chevronLeft" size={16}/>이전</button>
-            <span>미리보기　{index+1} / {items.length}</span>
-            <button type="button" aria-label="다음 화면" disabled={index === items.length - 1 || disabled}
-              onClick={() => select(items[index+1].id)}>다음<AppIcon name="chevronRight" size={16}/></button>
+            <span aria-live="polite">{active.id === 'results' ? (ended ? '실행 결과' : '결과 미리보기') :
+              `입력 ${index+1} / ${items.length - 1}`}</span>
+            {nextPage && <button type="button" aria-label={nextPage.id === 'results' ? undefined : '다음 화면'} disabled={disabled}
+              onClick={event => {
+                select(nextPage.id)
+                if (nextPage.id === 'results' && !event.detail) requestAnimationFrame(() => previous.current?.focus({ preventScroll: true }))
+              }}>
+              {nextPage.id === 'results' ? (ended ? '결과 보기' : '결과 미리보기') : '다음'}<AppIcon name="chevronRight" size={16}/></button>}
           </div>}
         </div>}
         {(running || active.id === 'results') && <AppHandoff nodes={executedNodes ?? nodes} execution={execution}/>}

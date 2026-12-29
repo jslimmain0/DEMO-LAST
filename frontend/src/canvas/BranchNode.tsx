@@ -48,7 +48,7 @@ export function BranchNode({ data, selected }: NodeProps) {
       <div className="fl-task-header">
         <NodeTypeIcon type="if" size={36} />
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div className="fl-task-title" title={n.name ?? 'IF 조건'}>{n.name ?? 'IF 조건'}</div>
+          <div className="fl-task-title">{n.name ?? 'IF 조건'}</div>
           {waiting ? <div className="fl-task-subtitle">에이전트 작업 대기…</div>
             : <ConditionCaption expression={n.condition} fallback="조건 없음 · 항상 참"/>}
         </div>

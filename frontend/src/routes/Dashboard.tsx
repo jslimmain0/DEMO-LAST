@@ -32,7 +32,7 @@ import { SuiteRunDialog } from '../components/SuiteRunDialog'
 import { toast } from '../components/toast'
 import { relTime } from '../lib/format'
 import { apiErrorMessage } from '../lib/apiError'
-import { byName, catalogPage, workflowResults } from '../lib/catalog'
+import { byName, catalogPage, inputSummary, workflowResults } from '../lib/catalog'
 import { requestLabel } from '../lib/requestLocations'
 import { CatalogPagination } from '../components/CatalogPagination'
 import { useCatalogNavigation } from '../lib/useCatalogNavigation'
@@ -564,7 +564,7 @@ export function Dashboard() {
                 <button className="wk-deliver" onClick={() => newFolderIn(currentFolder?.id ?? null)}><AppIcon name="plus" size={14}/>{currentFolder ? '새 하위 폴더' : '새 폴더'}</button>}
               {currentFolder && canEdit && scopeReady && !search.trim() && <div className="fl-current-folder-tools">
                 {collect && (visible.length > 0 || scopeFolders.length > 0) &&
-                  <button type="button" className="wk-deliver" onClick={collect} disabled={moveFlow.isPending}><AppIcon name="folder" size={14}/>기존 워크플로 가져오기</button>}
+                  <button type="button" className="wk-deliver" onClick={collect} disabled={moveFlow.isPending}><AppIcon name="folder" size={14}/>워크플로 옮겨오기</button>}
                 <DeliveryButton folder={currentFolder} showExport onRemoved={() => setSel(currentFolder.parentId ?? 'all')}/>
               </div>}
             </div>
@@ -776,6 +776,7 @@ function FlowCard({ launch, flow, detailLink, lastRun, runState, folderOptions, 
   useEffect(() => { if (selectMode || readOnly) setMenu(false) }, [selectMode, readOnly])
 
   const request = requestLabel(flow.requestAgents)
+  const input = inputSummary(flow)
   const saved = 'v' + flow.currentVersion + ' · ' + new Date(flow.updatedAt).toLocaleString('ko-KR') + ' 저장'
   const cardContent = <>
     <span className="fl-flow-identity">
@@ -788,7 +789,7 @@ function FlowCard({ launch, flow, detailLink, lastRun, runState, folderOptions, 
         {request && <span title="시작에 연결된 HTTP·TCP 노드의 요청 위치">
           <AppIcon name={request === '내 PC' ? 'monitor' : request === '서버' ? 'server' : request === '브라우저' ? 'globe' : 'arrows'} size={14}/>요청 위치 <b>{request}</b>
         </span>}
-        {!!flow.inputStepCount && <span title="분기 포함 · 사용자 입력 노드"><AppIcon name="keyboard" size={14}/>입력 {flow.inputStepCount}단계</span>}
+        {input && <span title="시작 입력 화면과 실행 경로에 따른 사용자 입력 단계"><AppIcon name="keyboard" size={14}/>{input}</span>}
         {flow.nodeCount != null && <span><AppIcon name="flow" size={14}/>노드 {flow.nodeCount}</span>}
       </>}
     </span>
@@ -928,7 +929,7 @@ function FolderTile({ folder, flowCount, parentPath, subCount, mockCount, mockHr
         <div className="fl-folder-tools">
           <Link to={mockHref} draggable={false} aria-label={folder.name + ' Mock ' + (mockCount ? mockCount + '개 보기' : '보기')}
             title={subCount ? '하위 폴더까지 Mock 보기' : '이 폴더의 Mock 보기'}>
-            <AppIcon name="server" size={14}/>Mock {mockCount || (folder.mockCount == null ? '보기' : '추가')}
+            <AppIcon name="server" size={14}/>Mock {mockCount || '보기'}
           </Link>
           {!readOnly && <DeliveryButton folder={folder}/>}
         </div>
@@ -964,7 +965,7 @@ function EmptyState({ mode, canEdit, ready, creating, mockHref, onCreate, onColl
       <div>이 폴더에 워크플로가 없습니다.</div>
       {canEdit && <div className="fl-empty-actions">
         <button onClick={onCreate} disabled={creating || !ready} style={primaryBtn}><AppIcon name="plus" size={16}/>{creating ? '만드는 중…' : '이 폴더에 워크플로 만들기'}</button>
-        {onCollect && <button type="button" onClick={onCollect} style={ghostBtn}><AppIcon name="folder" size={15}/>기존 워크플로 가져오기</button>}
+        {onCollect && <button type="button" onClick={onCollect} style={ghostBtn}><AppIcon name="folder" size={15}/>워크플로 옮겨오기</button>}
       </div>}
     </div>
   }

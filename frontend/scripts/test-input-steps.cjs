@@ -20,6 +20,15 @@ function load(file) {
 }
 const fields = load('../src/lib/choiceFields.ts')
 const { inputSteps, completedInputs, answerMatches, pageFailure, submitFirst } = load('../src/work/inputSteps.ts')
+
+test('HTTP 오류 안내는 다음 조치를 말하고 응답 원문을 노출하거나 재실행을 권하지 않는다', () => {
+  const message = httpStatus => pageFailure({ status: 'FAILED', error: 'private',
+    nodes: [{ status: 'FAILED', nodeType: 'http', nodeName: '승인 조회', httpStatus, responseText: 'private' }] })
+  for (const [status, check] of [[404,/주소와 입력값/], [401,/인증/], [403,/권한/], [409,/이미 처리/], [429,/요청 한도/], [504,/처리 여부/]]) {
+    assert.match(message(status), check)
+    assert.doesNotMatch(message(status), /private|다시 실행하세요/)
+  }
+})
 const { insertInput, insertionPoint } = load('../src/work/insertInput.ts')
 const { toRF } = load('../src/canvas/graphAdapter.ts')
 const { stepSize } = load('../src/canvas/arrangeSteps.ts')

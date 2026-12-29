@@ -29,6 +29,7 @@ export function TokenInput({
   placeholder,
   ariaLabel,
   environmentLabel,
+  isUrlVariable,
   trimPaste = false,
   autoFocus = false,
   variant = 'inline',
@@ -40,6 +41,7 @@ export function TokenInput({
   placeholder?: string
   ariaLabel?: string
   environmentLabel?: string
+  isUrlVariable?: (key: string) => boolean
   trimPaste?: boolean // URL 주소·경로에만 사용. 일반 필드의 앞뒤 공백은 값의 일부다.
   autoFocus?: boolean
   variant?: 'inline' | 'large' // large = 자세히 보기 다이얼로그 안의 큰 편집(줄바꿈 표시 허용)
@@ -54,7 +56,8 @@ export function TokenInput({
   const composingRef = useRef(false)
   const readOnlyRef = useRef(readOnly); readOnlyRef.current = readOnly
   const overflowFrameRef = useRef<number | null>(null)
-  const [picking, setPicking] = useState(false)
+  const [picking, setPicking] = useState<{ value: string; base?: string } | null>(null)
+  const urlSelection = useRef<TextSnapshot | null>(null)
   const [empty, setEmpty] = useState(value === '')
   const [overflow, setOverflow] = useState(false) // inline: 내용이 한 줄을 넘는가 → ⤢ 자세히 보기 노출
   const [expanded, setExpanded] = useState(false)
@@ -142,6 +145,7 @@ export function TokenInput({
     history.clear()
     beforeRef.current = null
     savedRangeRef.current = null
+    urlSelection.current = null
     lastValueRef.current = value
     setEmpty(value === '')
     const root = rootRef.current
@@ -184,7 +188,10 @@ export function TokenInput({
     const sel = window.getSelection()
     if (!root || !sel || sel.rangeCount === 0) return
     const r = sel.getRangeAt(0)
-    if (root.contains(r.startContainer)) savedRangeRef.current = r.cloneRange()
+    if (root.contains(r.startContainer)) {
+      savedRangeRef.current = r.cloneRange()
+      if (isUrlVariable) urlSelection.current = tokenSnapshot(root, lastValueRef.current ?? '')
+    }
   }
 
   // 칩이 맨 앞/맨 끝인데 패드(제로폭 공백)가 지워졌으면 복구 — 캐럿 착지 자리를 항상 보장
@@ -265,16 +272,35 @@ export function TokenInput({
     emit('insertFromPaste')
   }
 
+  const openPicker = () => {
+    const sel = urlSelection.current
+    // 선택한 텍스트, 중간 캐럿, 리디렉션 쿼리의 빈 값은 원래 삽입 위치를 우선한다.
+    const base = isUrlVariable && !/[?&][^?#&]*=$/.test(value)
+      ? value.match(/^(?:https?:\/\/(?:[^/?#{}\s]|\{\{[^{}]+\}\})*|\{\{[^{}]+@env\s*\}\})(?=[/?#]|$)/i)?.[0]
+      : undefined
+    const atBoundary = !sel || (sel.anchor === sel.head && (sel.head === 0 || sel.head === value.length || sel.head === base?.length))
+    setPicking({ value, base: atBoundary ? base : undefined })
+  }
+
   // 모달의 포커스 복귀가 끝난 뒤 칩을 넣고 입력을 이어간다.
-  const pendingBinding = useRef<Binding | null>(null)
+  const pendingBinding = useRef<{ binding: Binding; base?: string } | null>(null)
   useEffect(() => {
-    const b = pendingBinding.current
+    const pending = pendingBinding.current
     pendingBinding.current = null
-    if (!b || readOnlyRef.current) return
+    if (!pending || readOnlyRef.current) return
     const root = rootRef.current
     if (!root) return
     root.focus() // 피커(모달)에서 돌아온 포커스를 입력으로 복귀 — 바로 이어서 타이핑 가능
-    const token = bindingToToken(b)
+    const token = bindingToToken(pending.binding)
+    if (pending.base) {
+      const next = token + value.slice(pending.base.length)
+      beforeRef.current = urlSelection.current ?? { value, anchor: value.length, head: value.length }
+      rebuildDom(root, next, removeChip, sources)
+      restoreTokenSelection(root, { value: next, anchor: token.length, head: token.length })
+      saveRange()
+      emit('insertReplacementText')
+      return
+    }
     const chip = makeChip(token, removeChip, sources)
     // 칩 뒤에 제로폭 공백을 둬서 칩이 맨 끝이어도 그 뒤에 캐럿을 놓고 이어서 타이핑할 수 있게 한다
     // (Chromium 은 trailing non-editable 요소 뒤에 캐럿을 못 둔다). 직렬화 시 제거된다.
@@ -321,6 +347,7 @@ export function TokenInput({
         <div
           ref={rootRef}
           className="fl-token-input"
+          data-expanded={isLarge || undefined}
           contentEditable={!readOnly}
           suppressContentEditableWarning
           role="textbox"
@@ -356,11 +383,11 @@ export function TokenInput({
       </div>
       <button
         type="button"
-        onClick={() => setPicking(true)}
+        onClick={openPicker}
         title={insertLabel}
         aria-label={ariaLabel ? `${ariaLabel} · ${insertLabel}` : insertLabel}
         aria-haspopup="dialog"
-        aria-expanded={picking}
+        aria-expanded={!!picking}
         disabled={readOnly}
         style={showVariables ? { ...braceBtn, width: 'auto', gap: 3, fontSize: 12, whiteSpace: 'nowrap' } : braceBtn}
       ><DataInsertIcon />{showVariables && '변수'}</button>
@@ -368,8 +395,11 @@ export function TokenInput({
         <BindingPicker
           sources={sources}
           environmentLabel={environmentLabel}
-          onClose={() => setPicking(false)}
-          onPick={(b) => { pendingBinding.current = b }}
+          isUrlVariable={picking.base ? isUrlVariable : undefined}
+          onClose={() => setPicking(null)}
+          onPick={(binding, replaceBase) => {
+            if (picking.value === value) pendingBinding.current = { binding, base: replaceBase ? picking.base : undefined }
+          }}
         />
       )}
       {expanded && (
@@ -382,6 +412,7 @@ export function TokenInput({
             placeholder={placeholder}
             ariaLabel={`${ariaLabel ?? '값'} 자세히 보기`}
             environmentLabel={environmentLabel}
+            isUrlVariable={isUrlVariable}
             trimPaste={trimPaste}
             autoFocus
             readOnly={readOnly}
@@ -489,6 +520,7 @@ function makeChip(tokenRaw: string, onMutate: (chip: HTMLElement) => void, sourc
   chip.title = tokenRaw
 
   let name: string | null = null
+  let inputLabel: string | undefined
   let icon = '↯'
   let color = 'var(--fl-primary)'
   if (parsed?.sourceId) {
@@ -496,11 +528,17 @@ function makeChip(tokenRaw: string, onMutate: (chip: HTMLElement) => void, sourc
     if (rf) {
       const gn = asGraphNode(rf.data)
       name = gn.name ?? parsed.sourceId
+      if (gn.type === 'input' && parsed.scope !== 'req') {
+        inputLabel = gn.waitFields?.find(field => field.key === parsed.key)?.label?.trim()
+      }
       icon = typeIcon(gn.type)
       color = catColor(gn.cat)
     } else {
       const src = sources.find((x) => x.id === parsed.sourceId)
       name = src?.name ?? parsed.sourceId
+      if (src?.type === 'input' && parsed.scope !== 'req') {
+        inputLabel = src.items?.find(item => item.key === parsed.key && item.group === 'response')?.label
+      }
       if (src?.cat) color = catColor(src.cat)
       if (src?.type === 'mock') icon = '◈'
     }
@@ -515,10 +553,11 @@ function makeChip(tokenRaw: string, onMutate: (chip: HTMLElement) => void, sourc
 
   const label = document.createElement('span')
   label.className = 'fl-token-chip-label'
+  if (inputLabel === parsed?.key || inputLabel === name) inputLabel = undefined
   if (name) {
     const nameEl = document.createElement('span')
     nameEl.className = 'fl-token-chip-name'
-    nameEl.textContent = name + (parsed?.scope === 'req' ? ' (요청)' : '') + ' · '
+    nameEl.textContent = name + (parsed?.scope === 'req' ? ' (요청)' : '') + (inputLabel ? ' · ' + inputLabel : '') + ' · '
     label.appendChild(nameEl)
   }
   const keyEl = document.createElement('strong')
@@ -542,7 +581,7 @@ function makeChip(tokenRaw: string, onMutate: (chip: HTMLElement) => void, sourc
   // Alt/⌘+클릭 → 이 토큰이 가리키는 소스 노드로 바로가기(선택 + 캔버스 센터링)
   if (parsed?.sourceId) {
     const jumpId = parsed.sourceId
-    if (name && name !== jumpId) chip.title = `${tokenRaw}\n(Alt+클릭: ${name} 노드로 이동)`
+    if (name && name !== jumpId) chip.title = `${label.textContent}\n${tokenRaw}\nAlt+클릭으로 ${name} 노드로 이동`
   }
   chip.addEventListener('click', (e) => {
     if (e.target === x) return

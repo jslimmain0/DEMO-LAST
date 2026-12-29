@@ -24,5 +24,5 @@ export function ConditionCaption({ expression, fallback }: { expression?: string
     return parseSimpleCondition(expression, [{ ...output, source: node.name || sourceId, token }])?.summary
   }, [expression, data, sourceId, key])
   const title = label || expression || fallback
-  return <div className="fl-task-subtitle" title={title}>{title}</div>
+  return <div className="fl-task-subtitle">{title}</div>
 }

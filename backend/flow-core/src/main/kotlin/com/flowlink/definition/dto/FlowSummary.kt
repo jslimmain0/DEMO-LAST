@@ -4,6 +4,9 @@ import com.flowlink.core.domain.Flow
 import java.time.Instant
 import java.util.UUID
 
+/** 한 실행에서 거치는 입력 노드 수. 시작 전 입력 화면(inputCount)은 별도로 센다. */
+data class InputStepRange(val min: Int, val max: Int)
+
 /**
  * 대시보드 목록용 요약. nodeCount/nodeTypes 로 카드 미리보기를 목록 한 번에 그려(카드별 graph 재조회 N+1 제거),
  * nodeText 로 노드 내용(이름/URL/조건 등) 가로지르기 검색.
@@ -24,7 +27,8 @@ data class FlowSummary(
     /** 시작에서 이어진 경로의 HTTP/TCP 요청 위치와 입력 단계. 시작 화면의 필드 수와 구분한다. */
     val requestAgents: List<String>? = null,
     val inputStepCount: Int? = null,
-    val hasTask: Boolean? = null
+    val hasTask: Boolean? = null,
+    val inputStepRange: InputStepRange? = null
 ) {
     companion object {
         @JvmStatic

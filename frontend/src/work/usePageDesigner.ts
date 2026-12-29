@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import type { WorkScreen } from '../api/types'
 import { useEditorStore } from '../store/editorStore'
 import { initialPage, preparePage } from './pageDraft'
@@ -18,9 +18,9 @@ export function usePageDesigner(flowId: string, startOnPage: boolean, startFocus
     setError('')
   }
   const draft = pending?.flowId === flowId ? pending : undefined
-  const select = (open: boolean, selection?: PageSelection, focused?: boolean) => setMode(prev => ({
+  const select = useCallback((open: boolean, selection?: PageSelection, focused?: boolean) => setMode(prev => ({
     flowId, open, focused: open && (focused ?? prev.focused), visited: prev.visited || open, selection: selection ?? prev.selection,
-  }))
+  })), [flowId])
   const change = (screen: WorkScreen) => {
     if (!start) return
     setError('')

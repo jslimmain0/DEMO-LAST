@@ -32,6 +32,18 @@ export function catalogPage(total: number, requested: number, size: number) {
   return { page, pages, start, end: Math.min(total, start + pageSize) }
 }
 
+/** 시작 화면에 여러 필드가 있어도 입력은 한 번이다. 경로를 알 수 없을 때는 단계 수를 추측하지 않는다. */
+export function inputSummary(flow: Pick<FlowSummary, 'inputCount' | 'inputStepCount' | 'inputStepRange'>) {
+  const initial = flow.inputCount ? 1 : 0
+  const range = flow.inputStepRange
+  if (!range && flow.inputStepCount !== 0) return initial || flow.inputStepCount ? '입력 포함' : ''
+  const low = initial + (range?.min ?? 0)
+  const high = initial + (range?.max ?? 0)
+  if (!high) return ''
+  if (!low) return high === 1 ? '조건부 입력' : '입력 최대 ' + high + '단계'
+  return '입력 ' + (low === high ? low : low + '~' + high) + '단계'
+}
+
 /** 홈에서는 폴더 안의 워크플로도 바로 연다. 폴더 검색은 자손까지 포함하고, 같은 이름의 형제 트리를 ID로 구분한다. */
 export function workflowResults(flows: FlowSummary[], folders: FolderSummary[],
   paths: ReadonlyMap<string, { ids: Set<string>; label: string }>, selection: string, search: string) {

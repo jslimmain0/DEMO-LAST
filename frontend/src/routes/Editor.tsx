@@ -13,6 +13,7 @@ import { inputIssue, isInputStep } from '../lib/choiceFields'
 import { getReachInfoCached, reachableNodes } from '../lib/reachable'
 import { ScreenBuilder } from '../work/ScreenBuilder'
 import { TaskResults } from '../work/TaskResults'
+import { resultOutputs } from '../work/resultOutputs'
 import { AppIcon } from '../components/AppIcon'
 import { RequestLocations } from '../components/RequestLocations'
 import { ReactFlowProvider, useReactFlow } from '@xyflow/react'
@@ -270,12 +271,13 @@ export function Editor() {
     const target = open && !showingPage && !running && requestedId && getGraph().nodes.find(node => node.id === requestedId && isInputStep(node))
     page.select(open, target ? { id: 'node:' + target.id, run: execution?.id } : undefined)
   }
-  const openPageResults = (source:string) => {
+  const selectPage = page.select
+  const openPageResults = useCallback((source:string) => {
     setPropModal(false)
     setFloatingPaletteOpen(false)
     setShowLog(false)
-    page.select(true,{id:'results',run:execution?.id,source},false)
-  }
+    selectPage(true,{id:'results',run:execution?.id,source},false)
+  }, [selectPage, execution?.id])
   const resultKeys = page.results.filter(item=>item?.node===selectedId && typeof item.key==='string').map(item=>item.key.trim())
   // 속성 패널/캔버스 메뉴 등 usePermissions 를 직접 보는 하위 컴포넌트를 위한 전파
   const setReadOnly = useEditorStore((s) => s.setReadOnly)
@@ -630,7 +632,7 @@ export function Editor() {
         if (next.id !== id || next.flowId !== flowId) throw new Error('다른 실행의 응답은 처리하지 않습니다.')
         return next
       }
-      if (!showingPage && graph.nodes.some(usesApp)) {
+      if (!existingExecutionId && !showingPage && graph.nodes.some(usesApp)) {
         page.select(true, undefined, true)
         setShowLog(false)
       }
@@ -853,7 +855,28 @@ export function Editor() {
   }, [resumeExecutionId, flowQuery.data, canEdit])
 
   const trackingError = runError?.phase === 'tracking'
+  const failureVisit = useRef<string | undefined>(undefined)
+  const failedNode = location.state?.failedNode
+  useEffect(() => {
+    if (typeof failedNode !== 'string' || !canEdit || showingPage || running || execution?.status !== 'FAILED' ||
+        execution.id !== resumeExecutionId || failureVisit.current === execution.id ||
+        !flowQuery.data?.currentVersionId || flowQuery.data.currentVersionId !== execution.flowVersionId) return
+    if (!execution.nodes.some(n => n.nodeId === failedNode && n.status === 'FAILED') ||
+        !getGraph().nodes.some(n => n.id === failedNode)) return
+    failureVisit.current = execution.id
+    focusNode(failedNode)
+    setPropCollapsed(false)
+  }, [failedNode, canEdit, showingPage, running, execution, resumeExecutionId, flowQuery.data, getGraph, focusNode])
   const canLinkPage = canEdit && !canvasLocked && !running && !planOpen && !save.isPending
+  const resultVisit = useRef<string | undefined>(undefined)
+  const requestedResult = location.state?.resultSource
+  useEffect(() => {
+    if (!requestedResult || !canLinkPage || !showingPage || !execution || !flowQuery.data || page.focused ||
+        requestedResult.execution !== execution.id || resumeExecutionId !== execution.id || resultVisit.current === execution.id) return
+    resultVisit.current = execution.id
+    const source = resultOutputs(flowQuery.data, execution, canEdit).find(n => n.id === requestedResult.node)
+    if (source) openPageResults(source.id)
+  }, [requestedResult, canLinkPage, showingPage, execution, flowQuery.data, page.focused, resumeExecutionId, canEdit, openPageResults])
   const previewInput = canLinkPage && !restoring && !trackingError ? (nodeId: string) => {
     setPropModal(false)
     setShowLog(false)

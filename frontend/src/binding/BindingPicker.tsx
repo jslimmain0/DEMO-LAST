@@ -5,6 +5,7 @@ import { catColor, typeIcon, typeLabel } from '../canvas/nodeMeta'
 import { Modal } from '../components/Modal'
 import { getRecentBindings, pushRecentBinding } from './recentBindings'
 import type { BindableItem, BindableSource } from './upstream'
+import { matches } from '../lib/catalog'
 import { AppIcon } from '../components/AppIcon'
 
 // 한 소스가 이보다 많은 항목을 가지면 접어서 보여준다(+N개 더) — 칩 수십 개가 화면을 덮는 것 방지.
@@ -28,12 +29,14 @@ interface Section {
 export function BindingPicker({
   sources,
   environmentLabel,
+  isUrlVariable,
   onPick,
   onClose,
 }: {
   sources: BindableSource[]
   environmentLabel?: string
-  onPick: (binding: Binding) => void
+  isUrlVariable?: (key: string) => boolean
+  onPick: (binding: Binding, replaceBase?: boolean) => void
   onClose: () => void
 }) {
   const [q, setQ] = useState('')
@@ -69,7 +72,7 @@ export function BindingPicker({
       let items = s.items.filter(it => group === 'all' || it.group === group)
       if (query) {
         const candidates = items
-        items = candidates.filter((it) => it.key.toLowerCase().includes(query))
+        items = candidates.filter((it) => it.key.toLowerCase().includes(query) || (it.label && matches(it.label, query)))
         // 키가 안 걸려도 노드 이름이 걸리면 그 노드의 전체 항목을 보여준다(빈 섹션 방지)
         if (items.length === 0 && label.toLowerCase().includes(query)) items = candidates
         if (items.length === 0) continue
@@ -95,10 +98,12 @@ export function BindingPicker({
     return list
   }, [sources, recent, query, openSecs, showAll, group, environmentLabel])
 
-  const pick = (e: Entry) => {
+  const itemName = (item: BindableItem) => item.label ? item.label + ' · ' + item.key : item.key
+  const replacesBase = (e: Entry) => e.src.type === 'env' && !!isUrlVariable?.(e.it.key)
+  const pick = (e: Entry, replaceBase = replacesBase(e)) => {
     const b: Binding = { nodeName: e.src.name, cat: e.src.cat, key: e.it.key, sourceId: e.src.id, scope: e.it.scope }
     pushRecentBinding(b)
-    onPick(b)
+    onPick(b, replaceBase)
     onClose()
   }
 
@@ -143,7 +148,7 @@ export function BindingPicker({
       onKeyDown={e => { if (e.key !== 'Escape') e.stopPropagation() }}>
         <header style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10, padding: '14px 16px', borderBottom: '1px solid var(--fl-border)' }}>
           <strong style={{ fontFamily: 'var(--fl-font-head)', fontSize: 16 }}>데이터 삽입</strong>
-          <input type="search" aria-label="바인딩 키 또는 노드 검색" autoFocus value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={onKey} placeholder="변수·키·노드 검색" style={{ ...search, flexBasis: 160, minWidth: 0 }} />
+          <input type="search" aria-label="표시 이름, 바인딩 키 또는 노드 검색" autoFocus value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={onKey} placeholder="표시 이름·키·노드 검색" style={{ ...search, flexBasis: 160, minWidth: 0 }} />
           {!query && group === 'all' && sources.length > 0 && (
             <button onClick={toggleAll} title={anyCollapsed ? '모든 섹션 펼치기' : '모든 섹션 접기'}
               style={{ flexShrink: 0, padding: '5px 9px', border: '1px solid var(--fl-border)', borderRadius: 'var(--fl-radius-sm)', background: 'var(--fl-surface)', color: 'var(--fl-text-muted)', fontSize: 12, whiteSpace: 'nowrap' }}>
@@ -159,7 +164,7 @@ export function BindingPicker({
           </select>
           <span role="status" style={{ fontSize: 12, color: 'var(--fl-text-muted)' }}>{sections.filter(s => !s.isRecent).reduce((n, s) => n + s.total, 0)}개 항목 · {sections.filter(s => !s.isRecent).length}개 소스
             {flat[active] && <span style={{ position: 'absolute', clipPath: 'inset(50%)', width: 1, height: 1, overflow: 'hidden' }}>
-              {flat[active].src.name} · {flat[active].it.key}
+              {flat[active].src.name} · {itemName(flat[active].it)}
             </span>}
           </span>
         </div>
@@ -197,25 +202,35 @@ export function BindingPicker({
                   const index = gi
                   const isActive = index === active
                   const isResp = e.it.group === 'response'
-                  return (
+                  const replace = replacesBase(e)
+                  const key = `${e.src.id}-${e.it.group}-${e.it.key}-${i}`
+                  const chip = (
                   <button
-                    key={`${e.src.id}-${e.it.group}-${e.it.key}-${i}`}
+                    key={key} type="button"
                     data-bp-active={isActive ? '1' : undefined}
                     onClick={() => pick(e)}
                     onMouseEnter={() => setActive(index)}
                     className="fl-bind-chip"
-                    title={`${e.it.tag ?? (isResp ? '응답' : '요청')} · ${e.it.key}${e.it.type ? ` (${e.it.type})` : ''}${sec.isRecent ? ` — ${e.src.name}` : ''}`}
+                    title={replace ? '기본 주소만 바꾸고 경로와 쿼리는 유지합니다.' : `${e.it.tag ?? (isResp ? '응답' : '요청')} · ${itemName(e.it)}${e.it.type ? ` (${e.it.type})` : ''}${sec.isRecent ? ` — ${e.src.name}` : ''}`}
                     style={{ ...chipBtn(isResp), ...(isActive ? { outline: '2px solid var(--fl-primary)', outlineOffset: 1 } : {}) }}
                   >
                     {/* 색 단독 금지(1.4.1) — 응답/요청 구분은 텍스트 태그로 */}
                     <span style={{ fontSize: 11, fontWeight: 700, flexShrink: 0, color: isResp ? 'var(--fl-ok)' : 'var(--fl-running)' }}>
-                      {e.it.tag ?? (isResp ? '응답' : '요청')}
+                      {replace ? '기본 주소 교체' : e.it.tag ?? (isResp ? '응답' : '요청')}
                     </span>
-                    <span style={{ fontFamily: 'var(--fl-font-mono)', fontSize: 12, minWidth: 0, overflowWrap: 'anywhere', whiteSpace: 'normal', textAlign: 'left' }}>{hi(e.it.key)}</span>
+                    <span style={{ fontFamily: 'var(--fl-font-mono)', fontSize: 12, minWidth: 0, overflowWrap: 'anywhere', whiteSpace: 'normal', textAlign: 'left' }}>
+                      {e.it.label && <span style={{ fontFamily: 'var(--fl-font-ui)', fontWeight: 600 }}>{hi(e.it.label)} · </span>}
+                      {hi(e.it.key)}
+                    </span>
                     {e.it.type && <span style={typeBadge}>{e.it.type}</span>}
                     {sec.isRecent && <span style={{ ...typeBadge, maxWidth: 90, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{e.src.name}</span>}
-                  </button>
-                ) })}
+                  </button>)
+                  return replace ? <span key={key} style={{ display: 'inline-flex', flexWrap: 'wrap', alignItems: 'center', gap: 5, maxWidth: '100%' }}>
+                    {chip}
+                    <button type="button" aria-label={e.it.key + ' 커서에 삽입'} onClick={() => pick(e, false)}
+                      style={{ ...chipBtn(false), fontSize: 12, color: 'var(--fl-text-soft)', borderColor: 'var(--fl-border)' }}>커서에 삽입</button>
+                  </span> : chip
+                })}
                 {sec.hiddenCount > 0 && (
                   <button
                     onClick={() => setShowAll((p) => new Set(p).add(sec.id))}

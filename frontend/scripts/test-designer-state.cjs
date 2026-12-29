@@ -45,7 +45,7 @@ function fixture(saved) {
     }]
   }
   const { usePageDesigner: invokeDesigner } = load('../src/work/usePageDesigner.ts', {
-    react: { useState }, '../store/editorStore': { useEditorStore }, './pageDraft': pageDraft,
+    react: { useState, useCallback: fn => fn }, '../store/editorStore': { useEditorStore }, './pageDraft': pageDraft,
   })
   function render(flowId = state.flowId, startOnPage = false, focused = false) {
     // React retries a render when the hook resets its state on a route change.

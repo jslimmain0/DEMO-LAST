@@ -44,7 +44,7 @@ export function NodeCard({ data, selected }: NodeProps) {
   const isTcp = n.type === 'tcp'
   const mockSlug = n.reqMode === 'client' && isHttp ? undefined : n.agentMock
   const configuredAddress = mockSlug ? (n.path || '/') : n.baseUrlBound ? '상위 노드에서 받은 주소' : `${n.baseUrl ?? ''}${n.path ?? ''}` || '요청 URL 또는 Mock 선택'
-  const requestAddress = configuredAddress.split(/[?#]/)[0].replace(/(https?:\/\/)[^{}/]*@/, '$1')
+  const requestAddress = configuredAddress.split(/[?#]/)[0].replace(/(\/\/)[^/]*@/, '$1')
   // 프로토콜 이름을 보여주려면 목록이 필요 — TCP 노드일 때만 조회(Editor 가 QueryClientProvider 로 감싸고 있다)
   const protos = useQuery({ queryKey: [...resources.key, 'protocols'], queryFn: protocolsApi.list, staleTime: 30_000, enabled: isTcp && resources.available })
   const pname = protos.data?.find((p) => p.id === n.protocolId)?.name
@@ -110,14 +110,14 @@ export function NodeCard({ data, selected }: NodeProps) {
       <div className="fl-task-header">
         <NodeTypeIcon type={n.type} size={36} />
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div className="fl-task-title" title={n.name ?? typeLabel(n.type)}>
+          <div className="fl-task-title">
             {n.name ?? typeLabel(n.type)}
           </div>
           {!collapsed && (n.type === 'assert' && !waiting && !runState && !showUnreachable ?
             <ConditionCaption expression={n.condition} fallback="검증 조건 없음"/> :
             isHttp && mockSlug && !waiting && !running && runState !== 'skipped' && !showUnreachable ?
             <MockCaption node={n} resources={resources} path={requestAddress || '/'}/> :
-            <div className="fl-task-subtitle" title={subtitle} style={{ color: showUnreachable ? 'var(--fl-put)' : undefined, fontWeight: showUnreachable ? 600 : 400 }}>
+            <div className="fl-task-subtitle" style={{ color: showUnreachable ? 'var(--fl-put)' : undefined, fontWeight: showUnreachable ? 600 : 400 }}>
               {subtitle}
             </div>
           )}
@@ -164,7 +164,7 @@ function MockCaption({ node, resources, path }: {
   })
   const label = mockTargetLabel(available && !fleet.isError ? fleet.data : undefined, workspaceId, node)
   if (!path) return <span className="fl-task-mock-tcp" title={label}>{label}</span>
-  return <div className="fl-task-subtitle fl-task-mock" title={label + ' · 요청 경로 ' + path}>
+  return <div className="fl-task-subtitle fl-task-mock">
     <span>{label}</span> → <code>{path}</code>
   </div>
 }

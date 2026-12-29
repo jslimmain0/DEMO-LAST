@@ -1,5 +1,6 @@
 package com.flowlink.definition
 
+import com.fasterxml.jackson.core.JsonProcessingException
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
@@ -8,6 +9,7 @@ import com.flowlink.common.json.JsonService
 import com.flowlink.common.tenant.TenantContext
 import com.flowlink.core.domain.Flow
 import com.flowlink.core.domain.FlowVersion
+import com.flowlink.core.graph.GraphNode
 import com.flowlink.core.graph.GraphValidator
 import com.flowlink.core.repository.FlowRepository
 import com.flowlink.core.repository.FlowVersionRepository
@@ -15,6 +17,7 @@ import com.flowlink.definition.dto.CreateFlowRequest
 import com.flowlink.definition.dto.FlowDetail
 import com.flowlink.definition.dto.FlowSummary
 import com.flowlink.definition.dto.FlowVersionSummary
+import com.flowlink.execution.engine.startInputKeys
 import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken
 import org.springframework.stereotype.Service
@@ -61,6 +64,13 @@ class FlowService(
     private data class GraphDigest(val versionNo: Int, val count: Int, val types: List<String>, val cats: List<String>, val blob: String?, val title: String?, val fields: Int, val route: FlowRoute?)
     private val summaryCache = java.util.concurrent.ConcurrentHashMap<UUID, GraphDigest>()
 
+    // 명시적인 시작 화면이 없고 입력 참조가 있을 법한 노드만 타입 변환한다.
+    private fun mightUseInput(node: JsonNode): Boolean = when {
+        node.isTextual -> node.textValue().contains("@input")
+        node.isObject && node.path("sourceId").asText() == "input" -> true
+        else -> node.any(::mightUseInput)
+    }
+
     // 목록 카드 미리보기 + 내용 검색을 위해 현재 버전 그래프에서 노드 요약을 뽑는다(그래프는 목록 쿼리에서 일괄 전달).
     private fun summaryOf(flow: Flow, graphJson: String? = null): FlowSummary {
         val cached = summaryCache[flow.id]?.takeIf { it.versionNo == flow.currentVersion }
@@ -71,14 +81,14 @@ class FlowService(
             var count = 0
             var screen: JsonNode? = null
             var route: FlowRoute? = null
+            val legacyInputs = mutableSetOf<String>()
             try {
                 val graph = if (graphJson != null) json.readTree(graphJson) else currentGraph(flow)
                 val nodes = graph.get("nodes")
                 if (nodes != null && nodes.isArray) {
-                    route = flowRoute(graph, workspace.localRuntime)
                     for (n in nodes) {
                         val t = n.get("type")?.asText() ?: continue
-                        if (t == "start") screen = n.get("workScreen")
+                        if (t == "start") screen = n.get("workScreen")?.takeUnless { it.isNull }
                         if (t == "note" || t == "group") continue
                         count++
                         if (types.size < 12) {
@@ -92,11 +102,18 @@ class FlowService(
                             }
                         }
                     }
+                    route = flowRoute(graph, workspace.localRuntime) { node ->
+                        if (screen == null && mightUseInput(node)) {
+                            try {
+                                legacyInputs += mapper.treeToValue(node, GraphNode::class.java).startInputKeys()
+                            } catch (_: JsonProcessingException) { /* 손상 노드 하나는 집계에서 제외 */ }
+                        }
+                    }
                 }
             } catch (_: Exception) { /* 손상 그래프는 요약 없이 넘어감 */ }
             val d = GraphDigest(flow.currentVersion, count, types, cats, text.toString().trim().lowercase().take(700).ifBlank { null },
                 screen?.path("title")?.asText("")?.trim()?.take(120)?.ifEmpty { null },
-                screen?.path("fields")?.takeIf { it.isArray }?.size() ?: 0, route)
+                screen?.path("fields")?.takeIf { it.isArray }?.size() ?: legacyInputs.size, route)
             summaryCache[flow.id] = d
             if (summaryCache.size > 5000) summaryCache.clear() // 폭주 방지(재계산 저렴)
             d
@@ -104,7 +121,7 @@ class FlowService(
         return FlowSummary(
             flow.id, flow.name, flow.description, flow.currentVersion, flow.folderId, flow.updatedAt,
             digest.count, digest.types, digest.cats, digest.blob, digest.title, digest.fields,
-            digest.route?.requestAgents, digest.route?.inputStepCount, digest.route?.hasTask
+            digest.route?.requestAgents, digest.route?.inputStepCount, digest.route?.hasTask, digest.route?.inputStepRange
         )
     }
 
@@ -265,21 +282,20 @@ class FlowService(
                 .orElseThrow { NotFoundException.of("Flow", id) }
         )
 
-    private fun currentGraph(flow: Flow): JsonNode {
-        if (flow.currentVersion <= 0) {
-            return json.readTree(emptyGraph(flow.name))
-        }
-        return versionRepo.findByFlowIdAndVersionNo(flow.id, flow.currentVersion)
-            .map { json.readTree(it.graphJson) }
-            .orElseGet { json.readTree(emptyGraph(flow.name)) }
-    }
+    private fun currentSnapshot(flow: Flow): FlowVersion? =
+        if (flow.currentVersion <= 0) null else versionRepo.findByFlowIdAndVersionNo(flow.id, flow.currentVersion).orElse(null)
 
-    private fun toDetail(flow: Flow): FlowDetail =
-        FlowDetail(
+    private fun currentGraph(flow: Flow, snapshot: FlowVersion? = currentSnapshot(flow)): JsonNode =
+        json.readTree(snapshot?.graphJson ?: emptyGraph(flow.name))
+
+    private fun toDetail(flow: Flow): FlowDetail {
+        val snapshot = currentSnapshot(flow)
+        return FlowDetail(
             flow.id, flow.name, flow.description,
-            flow.currentVersion, flow.folderId, flow.createdAt, flow.updatedAt, currentGraph(flow),
-            flow.workspaceId, workspace.roleFor(workspace.currentUsername(), flow.workspaceId)
+            flow.currentVersion, flow.folderId, flow.createdAt, flow.updatedAt, currentGraph(flow, snapshot),
+            flow.workspaceId, workspace.roleFor(workspace.currentUsername(), flow.workspaceId), snapshot?.id
         )
+    }
 
     private fun emptyGraph(name: String): String {
         val g: ObjectNode = mapper.createObjectNode()

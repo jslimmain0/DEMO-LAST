@@ -214,6 +214,7 @@ export interface FlowSummary {
   /** 시작에서 이어진 HTTP/TCP 요청 위치와 입력 단계. 이전 서버는 생략할 수 있다. */
   requestAgents?: RequestAgent[] | null
   inputStepCount?: number | null
+  inputStepRange?: { min: number; max: number } | null
   hasTask?: boolean | null
   id: string
   name: string
@@ -251,6 +252,7 @@ export interface FlowVersionSummary {
 
 export interface FlowDetail {
   id: string
+  currentVersionId?: string | null
   name: string
   description?: string | null
   currentVersion: number

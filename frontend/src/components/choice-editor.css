@@ -6,8 +6,6 @@
 }
 .fl-choice-editor .ce-top, .ce-paste > div { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .ce-top strong { font-weight: 640; }
-.fl-choice-editor .ce-top .ce-required { display: flex; align-items: center; gap: 5px; margin-right: auto; margin-left: 6px; cursor: pointer; color: var(--fl-text); }
-.ce-required input { width: 15px; height: 15px; margin: 0; accent-color: var(--fl-primary); }
 .ce-top strong span, .ce-paste small { font-weight: 450; color: var(--fl-text-muted); font-size: 12px; }
 .fl-choice-editor button {
   display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-height: 28px;

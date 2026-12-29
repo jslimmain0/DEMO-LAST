@@ -408,21 +408,28 @@ function runFromResultPreview() {
     '../store/editorStore': { useEditorStore: select => select({ flowName: '결제' }) },
     './inputSteps': { completedInputs: () => [], pageFailure: () => null },
     './model': { keysFor: () => [], statusNames: { SUCCEEDED: '실행 완료' } },
-    './messageFields': { previewMessage: () => '' }, './previewValues': { previewValues: () => ({}) },
+    './messageFields': { previewMessage: () => '', messageFields: () => [] }, './previewValues': { previewValues: () => ({}) },
     './appScheme': { usesApp: () => false }, './AppSchemeSettings': {}, './AppHandoff': {}, './InputStage': {},
-    '../lib/fieldUndo': {}, '../components/NodeInputForm': { NodeInputForm: 'input-form' }, '../panels/PropertyPanel': {}, '../lib/choiceFields': {},
+    '../lib/fieldUndo': {}, '../components/NodeInputForm': { NodeInputForm: 'input-form' }, '../panels/PropertyPanel': {}, '../lib/choiceFields': { inputIssue: () => undefined },
     './PageFields': {}, './TaskFields': {}, './TaskResults': {}, './taskValues': {},
   })
   const { InputPages } = load('work/InputPages.tsx')
   const amount = { node: { id: 'amount', name: '결제 금액' }, request: { fields: [{ key: 'amount' }] } }
   const actions = []
   const props = {
-    screen: { fields: [], title: '결제' }, pages: { steps: [amount], direct: amount }, nodes: [],
+    screen: { fields: [], title: '결제' }, pages: { steps: [amount], direct: amount }, nodes: [], onInsert: () => undefined,
     designer: { open: true, selection: { id: 'results' }, select: (_, selection) => actions.push(selection.id) },
     onFirstInput: id => actions.push(id), onRun: () => actions.push('run'), onReset: () => actions.push('reset'),
   }
   const render = renderer(() => InputPages(props))
   const result = () => walk(render(), n => n.props?.['aria-label'] === '페이지 실행 결과')[0]
+  const preview = () => walk(render(), n => n.props?.['aria-label'] === '단계 미리보기')[0]
+  assert.match(text(preview()), /결과 미리보기/)
+  props.designer.selection = { id: 'node:amount' }
+  assert.match(text(preview()), /입력 1 \/ 1/, '결과 화면을 추가 입력으로 세지 않는다')
+  button(preview(), '결과 미리보기').props.onClick({ detail: 1 })
+  assert.deepEqual(actions.splice(0), ['results'], '결과 미리보기는 실행하지 않는다')
+  props.designer.selection = { id: 'results' }
   button(result(), '입력 후 실행').props.onClick()
   assert.deepEqual(actions, ['node:amount'], 'first input opens without starting an execution')
   props.screen.fields = [{ key: 'orderId' }]

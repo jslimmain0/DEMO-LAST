@@ -6,6 +6,7 @@ import { requestOutputs, type RequestOutput } from './requestFields'
 
 export interface BindableItem {
   key: string
+  label?: string
   type?: string
   scope: 'req' | null // null=응답(출력), 'req'=요청값
   group: 'response' | 'request'
@@ -69,7 +70,13 @@ function upstreamSources(nodes: Node[], edges: Edge[], targetId: string): Bindab
     for (const tab of ['params', 'headers', 'body'] as const) {
       for (const f of n.fields?.[tab] ?? []) if (f.key) items.push({ key: f.key, scope: 'req', group: 'request' })
     }
-    if (n.waitFields) for (const wf of n.waitFields) if (wf.key) items.push({ key: wf.key, scope: null, group: 'response' })
+    for (const field of n.waitFields ?? []) {
+      if (!field.key) continue
+      const label = n.type === 'input' ? field.label?.trim() : undefined
+      items.push({ key: field.key, scope: null, group: 'response',
+        ...(label && label !== field.key ? { label, tag: '입력' } : {}),
+      })
+    }
     // TCP 출력 키는 응답 전문 선택 시 node.outputs 로 동기화된다(위에서 이미 노출)
     if (items.length > 0) {
       const source: BindableSource = { id: n.id, name: n.name ?? id, cat: n.cat, type: n.type, items }

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type KeyboardEvent } from 'react'
 import type { ChoiceKind, FieldOption } from '../api/types'
 import { choiceList, optionRows, pasteChoices, type Options } from '../lib/choiceFields'
 import { AppIcon } from './AppIcon'
@@ -6,13 +6,11 @@ import './choice-editor.css'
 
 const blank = () => ({ label: '', value: '' })
 
-export function ChoiceEditor({ kind, options, onChange, readOnly, required, onRequired }: {
+export function ChoiceEditor({ kind, options, onChange, readOnly }: {
   kind: ChoiceKind
   options: Options
   onChange: (items: FieldOption[]) => void
   readOnly?: boolean
-  required?: boolean
-  onRequired?: (required: boolean) => void
 }) {
   const [paste, setPaste] = useState<string>()
   const list = useRef<HTMLDivElement>(null)
@@ -37,13 +35,20 @@ export function ChoiceEditor({ kind, options, onChange, readOnly, required, onRe
     replace([...keep, ...items], keep.length)
     setPaste(undefined)
   }
+  // 표시 이름만으로도 한 행이 완성된다. 별도 전송 코드가 필요하면 Tab으로 이동한다.
+  const nextRow = (i: number, e: KeyboardEvent<HTMLInputElement>) => {
+    if (readOnly || e.key !== 'Enter' || e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229 ||
+      e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
+    e.preventDefault()
+    if (e.repeat) return
+    if (!rows[i].label.trim()) field(i)?.focus()
+    else if (i === rows.length - 1) add([blank()])
+    else field(i + 1)?.focus()
+  }
   const pasted = pasteChoices(paste ?? '')
   return <fieldset className="fl-choice-editor" aria-label="선택지 설정" disabled={readOnly}>
     <div className="ce-top">
       <strong>선택지 <span>{rows.length}</span></strong>
-      {onRequired && <label className="ce-required">
-        <input type="checkbox" checked={required !== false} onChange={e => onRequired(e.target.checked)}/>필수
-      </label>}
       {!readOnly && <button type="button" aria-expanded={paste !== undefined}
         onClick={() => setPaste(paste === undefined ? '' : undefined)}>{paste === undefined ? '여러 개 붙여넣기' : '취소'}</button>}
     </div>
@@ -53,7 +58,7 @@ export function ChoiceEditor({ kind, options, onChange, readOnly, required, onRe
         <button type="button" disabled={!pasted.length} onClick={() => add(pasted)}>{pasted.length}개 추가</button></div>
     </div>}
     <div ref={list} className="ce-list">
-      {!!rows.length && <div className="ce-row ce-head" aria-hidden><span>기본</span><span>표시 이름</span><span>전송 값</span></div>}
+      {!!rows.length && <div className="ce-row ce-head" aria-hidden><span>기본</span><span>표시 이름</span><span>전송 값 (선택)</span></div>}
       {rows.map((row, i) => {
         const label = row.label.trim() || `선택지 ${i + 1}`
         return <div className="ce-row" key={i}>
@@ -63,6 +68,7 @@ export function ChoiceEditor({ kind, options, onChange, readOnly, required, onRe
             <span className={multi ? 'ce-box' : 'ce-dot'}>{row.selected && <AppIcon name="check" size={12}/>}</span>
           </button>
           <input data-choice-label aria-label={`선택지 ${i + 1} 표시 이름`} placeholder="신용카드" value={row.label}
+            onKeyDown={e => nextRow(i, e)}
             onPaste={e => {
               const batch = pasteChoices(e.clipboardData.getData('text'))
               if (batch.length < 2 && !batch[0]?.value) return
@@ -71,13 +77,8 @@ export function ChoiceEditor({ kind, options, onChange, readOnly, required, onRe
               next.splice(i, row.label || row.value ? 0 : 1, ...batch)
               replace(next, i + batch.length - 1)
             }} onChange={e => update(i, { label: e.target.value })}/>
-          <input aria-label={`선택지 ${i + 1} 전송 값`} placeholder={row.label.trim() || 'CARD'} value={row.value} spellCheck={false}
-            onKeyDown={e => {
-              if (e.key !== 'Enter' || e.nativeEvent.isComposing || e.keyCode === 229) return
-              e.preventDefault()
-              if (i === rows.length - 1 && row.label.trim()) add([blank()])
-              else field(i + 1)?.focus()
-            }} onChange={e => update(i, { value: e.target.value })}/>
+          <input aria-label={`선택지 ${i + 1} 전송 값`} placeholder={row.label.trim() || '표시 이름 사용'} value={row.value} spellCheck={false}
+            onKeyDown={e => nextRow(i, e)} onChange={e => update(i, { value: e.target.value })}/>
           <div className="ce-buttons">
             <button type="button" aria-label={label + ' 위로'} disabled={!i} onClick={() => move(i, i - 1)}><AppIcon name="chevronDown" size={14}/></button>
             <button type="button" aria-label={label + ' 아래로'} disabled={i === rows.length - 1} onClick={() => move(i, i + 1)}><AppIcon name="chevronDown" size={14}/></button>

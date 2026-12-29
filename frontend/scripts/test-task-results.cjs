@@ -20,6 +20,7 @@ const choices = load('../src/lib/choiceFields.ts')
 const model = load('../src/work/model.ts', { '../lib/choiceFields': choices, '../lib/catalog': load('../src/lib/catalog.ts') })
 const pageDraft = load('../src/work/pageDraft.ts', { '../lib/choiceFields': choices, './model': model, '../lib/reachable': load('../src/lib/reachable.ts') })
 const { TaskResults } = load('../src/work/TaskResults.tsx', { './model': model, './pageDraft': pageDraft })
+const { resultOutputs } = load('../src/work/resultOutputs.ts', { './model': model, './pageDraft': pageDraft })
 
 const steps = [{
   id: 'pay', type: 'http', outputs: [{ key: 'user.token', type: 'secret' }],
@@ -66,4 +67,31 @@ test('결과 항목이 없으면 목록을 생략하고 성공 전에는 이전 
     { ...execution, nodes: [] }]) {
     assert.deepEqual(values(['amount', 'approved'], current), ['—', '—'])
   }
+})
+
+test('응답 값은 일치하는 버전의 편집자에게 선언된 공개 값만 제안한다', () => {
+  const node = {
+    id: 'pay', type: 'http', name: '승인',
+    outputs: ['approval.no', 'order', 'approved', 'amount', 'secret', 'user', 'parent', 'missing'].map(key => ({ key }))
+      .concat([{ key: 'secret', type: 'secret' }, { key: 'user.token', type: 'secret' }]),
+  }
+  const output = { approval:{no:'DEMO-1048'}, order:'PAY-1048', approved:false, amount:0, raw:'unmapped',
+    user:{token:'private'}, secret:'private', parent:{nested:'unknown'} }
+  const row = { nodeId:'pay', status:'SUCCEEDED', output, responseText: 'never shown' }
+  const flow = { id:'a', myRole:'EDITOR', currentVersionId:'v2', graph:{ nodes:[{ id:'s', type:'start' }, node] } }
+  const record = { flowId:'a', flowVersionId:'v2', status:'SUCCEEDED', nodes:[row] }
+  const fields = () => Array.from(resultOutputs(flow,record,true)[0].fields, f => f.key)
+  assert.deepEqual(fields(), ['approval.no','order','approved','amount'])
+  for (const change of [{ myRole:'VIEWER' }, { currentVersionId:undefined }, { currentVersionId:'v1' }, { id:'b' }])
+    assert.equal(resultOutputs({ ...flow, ...change }, record, true).length, 0)
+  assert.equal(resultOutputs(flow, record, false).length, 0)
+  for (const change of [{ status:'FAILED' }, { status:'RUNNING' }, { nodes:[{...row, status:'SKIPPED'}] }])
+    assert.equal(resultOutputs(flow, { ...record, ...change }, true).length, 0)
+  node.agentOutputs = ['approved','raw','secret']
+  assert.deepEqual(fields(), ['approved'])
+  node.agentOutputs = []
+  assert.equal(resultOutputs(flow, record, true).length, 0)
+  delete node.agentOutputs
+  flow.graph.nodes[0].workScreen = { results:[{ node:'pay', key:'amount' }] }
+  assert.equal(resultOutputs(flow, record, true).length, 0)
 })

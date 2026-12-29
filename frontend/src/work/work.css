@@ -90,6 +90,12 @@
 .wk-data>div+div{border-top:1px solid var(--fl-border)}
 .wk-data dt{color:var(--fl-text-muted)}
 .wk-data dd{margin:0;font-weight:630}
+.wk-outputs{margin-top:-10px}
+.wk-outputs>.wk-link{padding-block:7px}
+.wk-outputs .wk-card-top{margin:10px 0;gap:10px;flex-wrap:wrap}
+.wk-outputs .wk-card-top .wk-link{margin-left:auto}
+.wk-outputs .wk-data{margin:0 0 18px}
+.wk-outputs .wk-data :is(dt,dd){min-width:0;overflow-wrap:anywhere;max-height:10rem;overflow:auto;user-select:text}
 .wk-meta{margin-top:20px}
 .wk-meta summary{cursor:pointer}
 .wk-import{padding:20px}

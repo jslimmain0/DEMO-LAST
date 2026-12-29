@@ -271,3 +271,100 @@ assert.equal(localRoot.childNodes[1].dataset.token, '{{ id@body }}')
 local.unmount()
 assert.equal(localRoot.events.beforeinput, undefined)
 console.log('PASS: token undo and redo isolate typing, IME, picker, chip removal and restore backward selections')
+
+// Exercise the real picker and the URL editor together. Only keys travel to the picker.
+modules['../lib/catalog'] = load('lib/catalog.ts')
+modules['./recentBindings'] = { getRecentBindings: () => [], pushRecentBinding() {} }
+modules['../components/AppIcon'] = { AppIcon: 'icon' }
+modules['../canvas/nodeMeta'].typeLabel = type => type
+const { BindingPicker } = load('binding/BindingPicker.tsx')
+const keys = ['API_BASE_URL', 'ORDER_ID']
+const sources = ['env', 'secret'].map(type => ({ type, id: type, name: type, items: keys.map(key => ({ key, group: 'response' })) }))
+const urlToken = '{{ API_BASE_URL@env }}'
+function insertUrl(initial, expected, { cursor, key = 'API_BASE_URL', insert, keyboard, eligible = true } = {}) {
+  let value = initial
+  const editor = renderer(() => TokenInput({
+    value, sources, environmentLabel: '서버 · 개발', ariaLabel: '요청 URL',
+    onChange: next => { value = next }, isUrlVariable: k => k === 'API_BASE_URL',
+  }))
+  const { tree, root, input } = editor.render()
+  if (cursor) {
+    selection = {
+      rangeCount: 1, anchorNode: root.firstChild, focusNode: root.firstChild,
+      anchorOffset: cursor[0], focusOffset: cursor[1],
+      getRangeAt() { return { startContainer: this.anchorNode, cloneRange() { return this } } },
+    }
+    input.props.onMouseUp()
+    selection = null
+  }
+  walk(tree, n => n.props?.['aria-label'] === '요청 URL · 환경 변수 넣기 · 서버 · 개발')[0].props.onClick()
+  const props = walk(editor.render().tree, n => n.type === 'picker')[0].props
+  const dialog = renderer(() => BindingPicker(props))
+  const modal = dialog.render().tree
+  const chips = walk(modal, n => n.props?.className === 'fl-bind-chip')
+  const replacements = chips.filter(chip => chip.props.children[0].props.children === '기본 주소 교체')
+  assert.equal(replacements.length, eligible ? 1 : 0, 'only matching environment URLs may replace the base')
+  if (cursor && !eligible) {
+    assert.equal(props.isUrlVariable, undefined, 'selection and explicit caret use the ordinary range insertion path')
+    dialog.unmount()
+    editor.unmount()
+    return
+  }
+  if (keyboard) walk(modal, n => n.props?.type === 'search')[0].props.onKeyDown({ key: 'Enter', nativeEvent: {}, preventDefault() {} })
+  else if (insert) walk(modal, n => n.props?.['aria-label'] === key + ' 커서에 삽입')[0].props.onClick()
+  else chips[keys.indexOf(key)].props.onClick()
+  editor.render()
+  assert.equal(value, expected)
+  root.events.beforeinput({ inputType: 'historyUndo', preventDefault() {} })
+  assert.equal(value, initial)
+  root.events.beforeinput({ inputType: 'historyRedo', preventDefault() {} })
+  assert.equal(value, expected)
+  dialog.unmount()
+  editor.unmount()
+}
+insertUrl('https://example.test', urlToken)
+insertUrl('https://example.test', urlToken, { cursor: [0, 0] })
+insertUrl('https://example.test', null, { cursor: [8, 15], eligible: false })
+insertUrl('https://example.test/?url=&lang=ko', null, { cursor: [26, 26], eligible: false })
+const pathAndQuery = '/payments/{{ id@order }}?x=A%26B#top'
+insertUrl('https://example.test:8080' + pathAndQuery, urlToken + pathAndQuery, { keyboard: true })
+insertUrl('{{ PREVIOUS@env }}/orders', urlToken + '/orders')
+insertUrl('https://example.test/?next=', 'https://example.test/?next=' + urlToken, { eligible: false })
+insertUrl('https://example.test/redirect/', 'https://example.test/redirect/' + urlToken, { insert: true })
+insertUrl('https://example.test/orders/', 'https://example.test/orders/{{ ORDER_ID@env }}', { key: 'ORDER_ID' })
+insertUrl('', urlToken, { eligible: false })
+console.log('PASS: HTTP URL variables replace only the origin, preserve path and query, allow nested insertion and support local undo/redo')
+
+modules['../lib/reachable'] = load('lib/reachable.ts')
+modules['./requestFields'] = {}
+const { bindableSources } = load('binding/upstream.ts')
+const inputStep = { id: 'order', type: 'input', name: '주문 정보', waitFields: [
+  { key: 'value', label: ' 결제 금액 ', value: 'private' },
+  { key: 'value2', label: '결제 금액' },
+  { key: 'value3', label: '주문 번호' },
+] }
+const upstream = bindableSources([{ id: inputStep.id, data: inputStep }], [{ source: inputStep.id, target: 'next' }], 'next')
+let picked
+const inputPicker = renderer(() => BindingPicker({ sources: upstream, onPick: binding => { picked = binding }, onClose() {} }))
+function searchInputs(value) {
+  walk(inputPicker.render().tree, n => n.props?.type === 'search')[0].props.onChange({ target: { value } })
+  return walk(inputPicker.render().tree, n => n.props?.className === 'fl-bind-chip')
+}
+assert.deepEqual(searchInputs('결제금액').map(n => n.props.title), ['입력 · 결제 금액 · value', '입력 · 결제 금액 · value2'])
+assert.equal(searchInputs('ㄱㅈㄱㅇ').length, 2)
+assert.equal(searchInputs('private').length, 0)
+assert.equal(searchInputs('주문 번호').length, 1)
+const second = searchInputs('value2')
+assert.equal(second.length, 1)
+second[0].props.onClick()
+assert.equal(modules['../lib/tokenGrammar'].bindingToToken(picked), '{{ value2@order }}')
+assert.equal(Object.hasOwn(picked, 'label'), false)
+const inputChip = renderer(() => TokenInput({ value: '{{ value2@order }}', sources: upstream, onChange() { assert.fail('표시 이름은 저장값을 변경하지 않는다') } }))
+const chipInfo = inputChip.render().root.childNodes.find(n => n.dataset?.token)
+assert.equal(chipInfo.dataset.token, '{{ value2@order }}')
+assert.match(chipInfo.textContent, /주문 정보 · 결제 금액 · value2/)
+assert.match(chipInfo.title, /주문 정보 · 결제 금액 · value2/)
+assert.doesNotMatch(chipInfo.title + chipInfo.textContent, /private/)
+inputChip.unmount()
+inputPicker.unmount()
+console.log('PASS: Korean input labels and initials are searchable, duplicate labels keep their keys and tokens')

@@ -101,6 +101,18 @@ export function completedInputs(execution: ExecutionDetail | null, steps: InputS
     n.status === 'SUCCEEDED').sort((a,b) => a.seq - b.seq)
 }
 
+function httpFailureHint(code: number) {
+  if (code === 401) return '인증 정보를 확인하세요.'
+  if (code === 403) return '요청 권한을 확인하세요.'
+  if (code === 404) return '요청한 대상을 찾지 못했습니다. 주소와 입력값을 확인하세요.'
+  if (code === 405) return '요청 주소에서 지원하는 HTTP 메서드를 확인하세요.'
+  if (code === 409) return '요청이 현재 상태와 충돌했습니다. 이미 처리됐는지 확인하세요.'
+  if (code === 429) return '요청 한도를 초과했습니다. 잠시 기다려 주세요.'
+  if (code === 400 || code === 422) return '입력값과 요청 형식을 확인하세요.'
+  if (code === 408 || code === 504) return '응답 시간이 지났습니다. 다시 보내기 전에 처리 여부를 확인하세요.'
+  if (code >= 500 && code <= 599) return '서버 오류가 발생했습니다. 다시 보내기 전에 처리 여부를 확인하세요.'
+}
+
 // 사용자 페이지에는 실패한 단계와 조치만 표시한다. 원문·검증식은 제작실의 실행 로그에서 확인한다.
 export function pageFailure(execution: ExecutionDetail) {
   if (execution.status === 'CANCELLED') return '실행을 중단했습니다.'
@@ -112,6 +124,8 @@ export function pageFailure(execution: ExecutionDetail) {
   }
   if (failed?.nodeType === 'assert') return (node ? node + ' · ' : '') + '검증 조건을 충족하지 못했습니다. 입력값을 확인하세요.'
   if (failed?.nodeType === 'input') return (node ? node + ' · ' : '') + '입력값과 항목 설정을 확인하세요.'
+  const hint = failed?.nodeType === 'http' && failed.httpStatus && httpFailureHint(failed.httpStatus)
+  if (hint) return (node ? node + ' · ' : '') + hint
   return node ? '‘' + node + '’ 단계에서 실행을 마치지 못했습니다.' : '실행을 마치지 못했습니다. 실행 기록을 확인하세요.'
 }
 

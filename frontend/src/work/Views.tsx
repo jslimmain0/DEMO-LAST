@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useParams } from 'react-router-dom'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { usePermissions } from '../auth/AuthContext'
-import type { ExecutionSummary, ResumeRequest, WorkScreen } from '../api/types'
+import type { ExecutionDetail, ExecutionSummary, FlowDetail, ResumeRequest, WorkScreen } from '../api/types'
 import { useWorkspace } from '../app/WorkspaceContext'
 import { AppIcon } from '../components/AppIcon'
 import { AppHandoff } from './AppHandoff'
@@ -17,6 +17,7 @@ import { at, byTaskTitle, keysFor, matches, openStatus, screenOf, statusNames, t
 import { useLaunch } from './Launch'
 import { TaskFields } from './TaskFields'
 import { TaskResults } from './TaskResults'
+import { resultOutputs } from './resultOutputs'
 import { taskValues } from './taskValues'
 import { callClientRequest } from '../routes/Editor'
 
@@ -176,7 +177,8 @@ export function Result() {
     {validId(id) && <button className="wk-btn" onClick={()=>void (check.data?.length?record:check).refetch()}>다시 시도</button>}</>
   if(!x || check.isPending)return <p role="status">실행 결과 확인 중…</p>
   let screen:WorkScreen|undefined
-  if(flow.data)try {screen=screenOf(flow.data.graph)}catch{/* keep the status accessible */}
+  const versionChanged = !!flow.data?.currentVersionId && flow.data.currentVersionId !== x.flowVersionId
+  if(flow.data && !versionChanged)try {screen=screenOf(flow.data.graph)}catch{/* keep the status accessible */}
   const resume=async (request:ResumeRequest | (()=>Promise<ResumeRequest>))=>{
     if(!can || locked.current || paused || problem || record.isError)return
     locked.current=true;setBusy(true);setProblem('')
@@ -202,6 +204,10 @@ export function Result() {
     }
   }
   const passed=x.status==='SUCCEEDED'
+  const outputs = resultOutputs(flow.data, x, can)
+  const failedNode = can && x.status === 'FAILED' && flow.data?.currentVersionId && !versionChanged
+    ? x.nodes.find(row => row.status === 'FAILED' && flow.data?.graph.nodes.some(n => n.id === row.nodeId))?.nodeId
+    : undefined
   if (x.pendingInput && working && can && !paused && !problem && !record.isError) {
     const input = x.pendingInput
     const graph = flow.data?.graph ?? {nodes: [], edges: []}
@@ -218,12 +224,14 @@ export function Result() {
     <article className="wk-card fa-result" data-state={passed?'success':working?'running':'ended'}>
       <div className="wk-card-top"><span className={'wk-status '+x.status}>{statusNames[x.status]}</span><small>{stamp(x.startedAt)}</small></div>
       <h1>{screen?.title || flow.data?.name || check.data?.[0]?.flowName || '실행 결과'}</h1>
+      {versionChanged && !working && <small>이전 버전의 실행 기록</small>}
       {working && <p role="status">{node?.nodeName || '실행 중'} {x.waitDeadline && ' · '+stamp(x.waitDeadline)+'까지'}</p>}
       {pageFailure(x) && <p role="alert">{pageFailure(x)}</p>}
       <AppHandoff nodes={flow.data?.graph.nodes ?? []} execution={x}/>
       {passed && screen?.results?.length ? <TaskResults results={screen.results} steps={flow.data?.graph.nodes ?? []} execution={x}/> :
         <div className="wk-data">{x.nodes.filter(n=>!['start','end'].includes(n.nodeType||'')).map(n=><div key={n.id}>
         <b>{n.nodeName || n.nodeId}</b><span>{n.httpStatus ? 'HTTP '+n.httpStatus+' · ':''}{n.status==='SUCCEEDED'?'성공':n.status==='FAILED'?'실패':n.status==='SKIPPED'?'건너뜀':'대기 중'}</span></div>)}</div>}
+      {!!outputs.length && flow.data && <AvailableResults key={x.id} sources={outputs} flow={flow.data} execution={x}/>}
       {(paused || record.isError || problem) && working && <p role="alert">{problem || '자동 조회가 중단됐습니다.'} <button className="wk-link" disabled={record.isFetching} onClick={async ()=>{
         const fresh = await record.refetch()
         if (!fresh.isSuccess) return
@@ -237,9 +245,10 @@ export function Result() {
         : (run.source === 'server' ? '서버' : '내 PC') + ' · 공통 환경'}</p>}
       <div className="wk-actions">
         <Link className="wk-link" to={at('/activity?flow='+x.flowId,current)}>실행 기록 보기</Link>
-        {state?.from === 'catalog' && can
+        {(state?.from === 'catalog' || failedNode) && can
           ? <Link className="wk-btn" to={at('/flows/'+encodeURIComponent(x.flowId)+'?execution='+encodeURIComponent(x.id),current)}
-            state={state} title="워크플로에서 단계별 실행 로그 확인">실행 로그 보기<AppIcon name="arrowRight" size={15}/></Link>
+            state={failedNode ? { ...state, failedNode } : state} title="워크플로에서 단계별 실행 로그 확인">
+            {failedNode ? '실패 단계와 로그 보기' : '실행 로그 보기'}<AppIcon name="arrowRight" size={15}/></Link>
           : <Link className="wk-btn" {...listing}>제작실<AppIcon name="arrowRight" size={15}/></Link>}
       </div>
       <details className="wk-meta"><summary>상세 정보</summary><p>실행 ID　{id}</p>
@@ -247,5 +256,31 @@ export function Result() {
         {can && <Link className="wk-link" to={at('/executions?executionId='+id,current)}>제작실에서 보기</Link>}
       </details>
     </article>
+  </section>
+}
+
+function AvailableResults({ sources, flow, execution }: {
+  sources: ReturnType<typeof resultOutputs>
+  flow: FlowDetail
+  execution: ExecutionDetail
+}) {
+  const [open, setOpen] = useState(false)
+  const { state } = useLocation()
+  const { current } = useWorkspace()
+  const count = sources.reduce((total, item) => total + item.fields.length, 0)
+  return <section className="wk-outputs" aria-label="응답 값">
+    <button type="button" className="wk-link" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <AppIcon name={open ? 'chevronDown' : 'chevronRight'} size={16}/>응답 값 {count}개 {open ? '접기' : '보기'}
+    </button>
+    {open && sources.map(source => <div key={source.id}>
+      <div className="wk-card-top">{sources.length > 1 && <strong>{source.title}</strong>}
+        <Link className="wk-link" title={source.title + '에서 페이지에 표시할 항목 선택'}
+          to={at('/flows/' + encodeURIComponent(flow.id) + '?view=page&execution=' + encodeURIComponent(execution.id), current)}
+          state={{ ...state, resultSource: { execution: execution.id, node: source.id } }}>
+          페이지 결과 설정<AppIcon name="arrowRight" size={15}/>
+        </Link>
+      </div>
+      <TaskResults steps={flow.graph.nodes} results={source.fields} execution={execution}/>
+    </div>)}
   </section>
 }

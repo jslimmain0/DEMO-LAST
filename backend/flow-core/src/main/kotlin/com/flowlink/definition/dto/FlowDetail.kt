@@ -17,4 +17,6 @@ data class FlowDetail(
     /** 소속 워크스페이스(null=공용) + 이 사용자의 롤 — 에디터가 VIEWER 읽기전용 모드를 켜는 근거. */
     val workspaceId: UUID? = null,
     val myRole: String? = null,
+    /** 편집 중인 정의와 실행 기록의 버전이 일치하는지 비교한다. */
+    val currentVersionId: UUID? = null,
 )

@@ -20,6 +20,7 @@ import { useStepConnections } from './useStepConnections'
 import { atButton, edgeOption, firstStepSource, isTask, wireTitle } from './stepTargets'
 import { sameWire } from './wireEdit'
 import { WireShortcut } from './WireShortcut'
+import { useNodeTextPeek } from './useNodeTextPeek'
 import { hasStepOverlap, stepBounds, stepSize } from './arrangeSteps'
 import { NodeCard } from './NodeCard'
 import { NoteNode } from './NoteNode'
@@ -135,6 +136,7 @@ export function FlowCanvas({ onArrange, onExpandProps, inactive = false, layoutT
   const { screenToFlowPosition, fitBounds, zoomTo, setCenter, getZoom, getViewport, setViewport } = useReactFlow()
   const canvasRef = useRef<HTMLDivElement>(null)
   const connections = useStepConnections(canvasRef)
+  useNodeTextPeek(canvasRef, !inactive && !connections.connecting)
   const selectedEdges = steps.enabled && !connections.connecting && !selectedCount ? edges.filter(e=>e.selected) : []
   const selectedWire = selectedEdges.length === 1 ? selectedEdges[0] : null
   const pendingReveal = useRef<(() => void) | null>(null)

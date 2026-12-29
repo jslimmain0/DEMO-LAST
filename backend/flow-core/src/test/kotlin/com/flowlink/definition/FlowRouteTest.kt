@@ -1,11 +1,49 @@
 package com.flowlink.definition
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.databind.node.ObjectNode
+import com.flowlink.definition.dto.InputStepRange
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 
 class FlowRouteTest {
     private val mapper = ObjectMapper()
+
+    @Test fun `conditional verification with a shared final input counts only the branch taken`() {
+        val graph = mapper.readTree("""{
+          "nodes":[{"id":"s","type":"start"},{"id":"amount","type":"input"},{"id":"f","type":"if"},
+            {"id":"verify","type":"input"},{"id":"receipt","type":"input"}],
+          "edges":[{"from":"s","to":"amount"},{"from":"amount","to":"f"},
+            {"from":"f","fromPort":"true","to":"verify"},{"from":"f","fromPort":"false","to":"receipt"},
+            {"from":"verify","to":"receipt"}]
+        }""")
+        val route = flowRoute(graph, true)
+        assertEquals(3, route.inputStepCount)
+        assertEquals(InputStepRange(2, 3), route.inputStepRange)
+    }
+
+    @Test fun `a missing branch can finish with no input and a switch follows its configured track`() {
+        val graph = mapper.readTree("""{
+          "nodes":[{"id":"s","type":"start"},{"id":"f","type":"if"},{"id":"i","type":"input"}],
+          "edges":[{"from":"s","to":"f"},{"from":"f","fromPort":"true","to":"i"}]
+        }""")
+        assertEquals(InputStepRange(0, 1), flowRoute(graph, true).inputStepRange)
+        val branch = graph.path("nodes").path(1) as ObjectNode
+        branch.put("type", "switch").put("switchActive", "true")
+        assertEquals(InputStepRange(1, 1), flowRoute(graph, true).inputStepRange)
+        branch.put("switchActive", "other")
+        assertEquals(InputStepRange(0, 0), flowRoute(graph, true).inputStepRange)
+    }
+
+    @Test fun `cycles and parallel outputs do not claim a step range`() {
+        for ((from, to) in listOf("a" to "s", "s" to "b")) {
+            val graph = mapper.readTree("""{
+              "nodes":[{"id":"s","type":"start"},{"id":"a","type":"input"},{"id":"b","type":"input"}],
+              "edges":[{"from":"s","to":"a"},{"from":"$from","to":"$to"}]
+            }""")
+            assertEquals(null, flowRoute(graph, true).inputStepRange)
+        }
+    }
 
     @Test fun `workspace default follows runtime and ignores environment source`() {
         val graph = mapper.readTree("""{

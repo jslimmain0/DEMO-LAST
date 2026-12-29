@@ -35,6 +35,31 @@ const paths = foldersById(folders)
 const list = (scope, query = '') => catalog.workflowResults(flows, folders, paths, scope, query)
 const ids = items => Array.from(items, item => item.id)
 
+test('입력 횟수는 조건부 인증과 시작 화면을 반영하고 병렬 흐름은 단정하지 않는다', () => {
+  const summary = (inputCount, inputStepCount, min, max) => catalog.inputSummary({
+    inputCount, inputStepCount, inputStepRange: min === undefined ? undefined : { min, max },
+  })
+  assert.equal(summary(2, 0), '입력 1단계')
+  assert.equal(summary(0, 3, 2, 3), '입력 2~3단계')
+  assert.equal(summary(2, 2, 1, 1), '입력 2단계')
+  assert.equal(summary(0, 1, 0, 1), '조건부 입력')
+  assert.equal(summary(0, 2, 0, 2), '입력 최대 2단계')
+  assert.equal(summary(0, 2, 0, 0), '')
+  assert.equal(summary(0, 2), '입력 포함')
+  assert.equal(summary(0, undefined), '')
+})
+
+test('카드 결제의 기본 입력, 조건부 추가 인증과 입력 없는 예제는 구분된다', async () => {
+  const { createMockApi } = await import('../dev/mock-api.mjs')
+  const api = createMockApi({ origin: 'local' })
+  for (const [suffix, expected] of [['-Steps', '입력 2~3단계'], ['-Approval', '입력 1~2단계'], ['', '입력 1단계'], ['-Response', '']]) {
+    const graph = JSON.parse(fs.readFileSync(path.join(__dirname, '../../demo-payment-app/FlowLink-Payment' + suffix + '.json'), 'utf8'))
+    const { id } = api('POST', '/api/v1/flows/import', graph)
+    const summary = api('GET', '/api/v1/flows').find(item => item.id === id)
+    assert.equal(catalog.inputSummary(summary), expected, graph.name)
+  }
+})
+
 test('홈과 상위 폴더에 하위 워크플로가 한 번씩 보이고 두 탭의 수가 일치한다', () => {
   assert.deepEqual(ids(list('all').visible), ['1', '2', '3', '4'])
   assert.deepEqual(ids(list('all').scopeFolders), ['a', 'b'])

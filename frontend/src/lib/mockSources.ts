@@ -113,13 +113,3 @@ export function expectKeys(route: MockRouteSpec | null | undefined, source: 'bod
   if (source === 'path') return pathParamNames(route.path)
   return (route.expect?.[source] ?? []).map((f) => f.key?.trim() ?? '').filter(Boolean)
 }
-
-/** textarea 캐럿 위치에 텍스트 삽입 — 응답 본문/콜백 본문 같은 여러 줄 필드의 `{ }` 데이터 삽입. */
-export function insertAtCaret(el: HTMLTextAreaElement | null, current: string, text: string): string {
-  if (!el) return current + text
-  const s = el.selectionStart ?? current.length
-  const e = el.selectionEnd ?? s
-  const next = current.slice(0, s) + text + current.slice(e)
-  requestAnimationFrame(() => { try { el.focus(); el.setSelectionRange(s + text.length, s + text.length) } catch { /* */ } })
-  return next
-}

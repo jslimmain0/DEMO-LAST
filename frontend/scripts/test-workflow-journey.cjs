@@ -410,7 +410,7 @@ function runFromResultPreview() {
     './model': { keysFor: () => [], statusNames: { SUCCEEDED: '실행 완료' } },
     './messageFields': { previewMessage: () => '' }, './previewValues': { previewValues: () => ({}) },
     './appScheme': { usesApp: () => false }, './AppSchemeSettings': {}, './AppHandoff': {}, './InputStage': {},
-    '../components/NodeInputForm': {}, '../panels/PropertyPanel': {}, '../lib/choiceFields': {},
+    '../lib/fieldUndo': {}, '../components/NodeInputForm': {}, '../panels/PropertyPanel': {}, '../lib/choiceFields': {},
     './PageFields': {}, './TaskFields': {}, './TaskResults': {}, './taskValues': {},
   })
   const { InputPages } = load('work/InputPages.tsx')

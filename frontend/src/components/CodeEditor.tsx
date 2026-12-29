@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
 import { EditorView, basicSetup } from 'codemirror'
-import { Compartment, EditorState } from '@codemirror/state'
+import { Compartment, EditorState, Transaction } from '@codemirror/state'
 import { keymap, placeholder as cmPlaceholder } from '@codemirror/view'
 import { indentWithTab } from '@codemirror/commands'
 import type { Completion, CompletionContext, CompletionResult, CompletionSource } from '@codemirror/autocomplete'
@@ -15,6 +15,7 @@ import { oneDark } from '@codemirror/theme-one-dark'
 import { html as beautifyHtml, js as beautifyJs } from 'js-beautify'
 import type { BindableSource } from '../binding/upstream'
 import { formatCode, formatWithTokens } from '../lib/codeFormat'
+import { asTextEdit } from '../lib/textHistory'
 
 export type CodeLang = 'html' | 'json' | 'xml'
 export type EditorLang = CodeLang | 'javascript' | 'text' // text = 하이라이트/체크 없이 편집기 기능(Tab 들여쓰기·undo·찾기·자동완성)만
@@ -139,7 +140,10 @@ const CodeEditor = forwardRef<CodeEditorHandle, {
         EditorView.updateListener.of((u) => {
           if (u.docChanged) {
             docValueRef.current = u.state.doc.toString()
-            if (!syncingRef.current) onChangeRef.current(docValueRef.current)
+            if (!syncingRef.current) {
+              const replay = u.transactions.some(tr => tr.isUserEvent('undo') || tr.isUserEvent('redo'))
+              asTextEdit(() => onChangeRef.current(docValueRef.current), replay)
+            }
           }
           // 커서 상태만 바뀌어도 큰 편집 모달 전체가 키마다 다시 그려지지 않게 모은다.
           if ((u.docChanged || u.selectionSet) && onStatusRef.current && !statusFrame) {
@@ -175,7 +179,7 @@ const CodeEditor = forwardRef<CodeEditorHandle, {
     if (v && value !== docValueRef.current) {
       // 상위에서 불러온 본문을 다시 사용자 편집으로 보고하면 새 초안이 즉시 dirty가 된다.
       syncingRef.current = true
-      try { v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: value } }) }
+      try { v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: value }, annotations: Transaction.addToHistory.of(false) }) }
       finally { syncingRef.current = false }
     }
   }, [value])

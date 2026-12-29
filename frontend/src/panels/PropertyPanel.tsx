@@ -1,3 +1,5 @@
+import { insertFieldText } from '../lib/fieldUndo'
+import type { CodeEditorHandle } from '../components/CodeEditor'
 import { publicResultKeys } from '../work/pageDraft'
 import { RestoreLink } from '../canvas/StepButtons'
 import { NodeMockTarget } from '../work/NodeMockTarget'
@@ -158,7 +160,9 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
   const selectNode = useEditorStore((s) => s.selectNode)
   const deleteNodeData = useEditorStore((s) => s.deleteNode)
   const duplicateNodeSelection = useEditorStore((s) => s.duplicateSelection)
-  const [pick, setPick] = useState<string | null>(null) // rawBody | rawParams | rawHeaders (Raw 텍스트영역 전용)
+  const rawCode = useRef<CodeEditorHandle>(null)
+  const rawFields = useRef<Record<string, HTMLTextAreaElement | null>>({})
+  const [pick, setPick] = useState<string | null>(null)
   const [bigEdit, setBigEdit] = useState<'rawBody' | 'callbackRespBody' | null>(null) // 거의 전체화면 본문 편집
   const [respView, setRespView] = useState<'tree' | 'raw'>('tree') // 워크벤치 응답 보기(트리=경로 토큰 클릭)
   const [showSentReq, setShowSentReq] = useState(false) // 실제 전송 요청(토큰 치환·마스킹) 펼침
@@ -749,11 +753,11 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
 
   // Raw 텍스트영역(rawBody/rawParams/rawHeaders)용 삽입 — 한 줄 입력은 TokenInput 이 인라인 칩으로 처리한다.
   const onPick = (b: Binding) => {
-    if (pick === 'rawBody') update(id, { rawBody: `${node.rawBody ?? ''} ${bindingToToken(b)}`.trim() })
-    else if (pick === 'rawParams') update(id, { rawParams: `${node.rawParams ?? ''} ${bindingToToken(b)}`.trim() })
-    else if (pick === 'rawHeaders') update(id, { rawHeaders: `${node.rawHeaders ?? ''} ${bindingToToken(b)}`.trim() })
-    else if (pick === 'waitMsg') update(id, { waitMsg: `${node.waitMsg ?? ''} ${bindingToToken(b)}`.trim() })
-    else if (pick === 'callbackRespBody') update(id, { callbackRespBody: `${node.callbackRespBody ?? ''} ${bindingToToken(b)}`.trim() })
+    if (!pick || !canEdit) return
+    const token = bindingToToken(b)
+    const field = rawFields.current[pick]
+    if (pick === 'rawBody' && rawCode.current) rawCode.current.insert(token)
+    else if (field) insertFieldText(field, token)
     setPick(null)
   }
 
@@ -1241,7 +1245,7 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
               </div>}>
               {node.paramsRaw ? (
                 <div>
-                  <textarea readOnly={!canEdit} style={{ ...mono, minHeight: 90, resize: 'vertical' }} value={node.rawParams ?? ''} onChange={(e) => update(id, { rawParams: e.target.value })} placeholder="a=1&b=2  또는 { } 로 데이터 삽입" />
+                  <textarea ref={el => { rawFields.current.rawParams = el }} readOnly={!canEdit} style={{ ...mono, minHeight: 90, resize: 'vertical' }} value={node.rawParams ?? ''} onChange={(e) => update(id, { rawParams: e.target.value })} placeholder="a=1&b=2  또는 { } 로 데이터 삽입" />
                   <button onClick={() => setPick('rawParams')} style={{ ...braceBtn, width: 'auto', padding: '0 10px', marginTop: 4 }} title="데이터 삽입"><DataInsertIcon /></button>
                 </div>
               ) : (
@@ -1256,7 +1260,7 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
               </div>}>
               {node.headersRaw ? (
                 <div>
-                  <textarea readOnly={!canEdit} style={{ ...mono, minHeight: 90, resize: 'vertical' }} value={node.rawHeaders ?? ''} onChange={(e) => update(id, { rawHeaders: e.target.value })} placeholder={'Authorization: Bearer ...\nContent-Type: application/json'} />
+                  <textarea ref={el => { rawFields.current.rawHeaders = el }} readOnly={!canEdit} style={{ ...mono, minHeight: 90, resize: 'vertical' }} value={node.rawHeaders ?? ''} onChange={(e) => update(id, { rawHeaders: e.target.value })} placeholder={'Authorization: Bearer ...\nContent-Type: application/json'} />
                   <button onClick={() => setPick('rawHeaders')} style={{ ...braceBtn, width: 'auto', padding: '0 10px', marginTop: 4 }} title="데이터 삽입"><DataInsertIcon /></button>
                 </div>
               ) : (
@@ -1284,16 +1288,16 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
                     {modal && (bodyKind === 'json' || bodyKind === 'xml') ? (
                       // 워크벤치: 본문을 인라인 코드 편집기(하이라이트·문법 체크)로 — 넓어진 공간을 실제로 쓴다
                       <div style={{ position: 'relative' }}>
-                        <Suspense fallback={<textarea style={{ ...mono, minHeight: 240 }} value={node.rawBody ?? ''} readOnly={!canEdit} aria-label="요청 본문 코드" onChange={(e) => update(id, { rawBody: e.target.value })} placeholder={rawBodyPlaceholder(bodyKind)} />}>
+                        <Suspense fallback={<textarea ref={el => { rawFields.current.rawBody = el }} style={{ ...mono, minHeight: 240 }} value={node.rawBody ?? ''} readOnly={!canEdit} aria-label="요청 본문 코드" onChange={(e) => update(id, { rawBody: e.target.value })} placeholder={rawBodyPlaceholder(bodyKind)} />}>
                           <div style={{ height: 260, display: 'flex', border: '1px solid var(--fl-border)', borderRadius: 'var(--fl-radius-sm)', overflow: 'hidden' }}>
-                            <CodeEditorLazy value={node.rawBody ?? ''} onChange={(v) => update(id, { rawBody: v })} language={bodyKind === 'xml' ? 'xml' : 'json'} readOnly={!canEdit} ariaLabel="요청 본문 코드" />
+                            <CodeEditorLazy ref={rawCode} value={node.rawBody ?? ''} onChange={(v) => update(id, { rawBody: v })} language={bodyKind === 'xml' ? 'xml' : 'json'} readOnly={!canEdit} ariaLabel="요청 본문 코드" />
                           </div>
                         </Suspense>
                         <ExpandCorner onClick={() => setBigEdit('rawBody')} />
                       </div>
                     ) : (
                       <div style={{ position: 'relative' }}>
-                        <textarea readOnly={!canEdit} style={{ ...mono, minHeight: 130, resize: 'vertical' }} value={node.rawBody ?? ''} onChange={(e) => update(id, { rawBody: e.target.value })} placeholder={rawBodyPlaceholder(bodyKind)} />
+                        <textarea ref={el => { rawFields.current.rawBody = el }} readOnly={!canEdit} style={{ ...mono, minHeight: 130, resize: 'vertical' }} value={node.rawBody ?? ''} onChange={(e) => update(id, { rawBody: e.target.value })} placeholder={rawBodyPlaceholder(bodyKind)} />
                         <ExpandCorner onClick={() => setBigEdit('rawBody')} />
                       </div>
                     )}
@@ -1623,7 +1627,7 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
             {bodyConvNote && <p style={{ ...hintP, color: 'var(--fl-put)', marginTop: 0 }}>⚠ {bodyConvNote}</p>}
             {node.jsonRaw ? (
               <div>
-                <textarea readOnly={!canEdit} style={{ ...mono, minHeight: 100, resize: 'vertical' }} value={node.rawBody ?? ''} onChange={(e) => update(id, { rawBody: e.target.value })} placeholder="field1=value1&field2=value2  또는 { } 로 데이터 삽입" />
+                <textarea ref={el => { rawFields.current.rawBody = el }} readOnly={!canEdit} style={{ ...mono, minHeight: 100, resize: 'vertical' }} value={node.rawBody ?? ''} onChange={(e) => update(id, { rawBody: e.target.value })} placeholder="field1=value1&field2=value2  또는 { } 로 데이터 삽입" />
                 <button onClick={() => setPick('rawBody')} style={{ ...braceBtn, width: 'auto', padding: '0 10px', marginTop: 4 }} title="데이터 삽입"><DataInsertIcon /></button>
               </div>
             ) : (
@@ -1700,7 +1704,7 @@ export function PropertyPanel({ canvasLocked=false, pageResultKeys=[], onPageRes
                   onChange={e=>update(id,{waitTimeoutSec: Math.max(1,Math.min(86400,Math.round(Number(e.target.value))||300))})}/>
               </label>
               <label style={label}>페이지 안내 문구 ({'{ }'} 토큰 가능)</label>
-              <textarea
+              <textarea ref={el => { rawFields.current.waitMsg = el }}
                 style={{ ...field, minHeight: 60, resize: 'vertical' }}
                 readOnly={!canEdit} aria-label="입력 페이지 안내 문구"
                 value={node.waitMsg ?? ''}

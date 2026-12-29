@@ -1,3 +1,4 @@
+import { insertFieldText } from '../lib/fieldUndo'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { ExecutionDetail, GraphEdge, GraphNode, PendingInputRequest, WorkScreen } from '../api/types'
 import { AppSchemeSettings } from './AppSchemeSettings'
@@ -63,12 +64,7 @@ function NodeSettings({ step, disabled, onNode, sources, selected, open, uses, f
   const insertValue = (token: string) => {
     const field = message.current
     if (!field || disabled || !token) return
-    const start = field.selectionStart
-    patch({ waitMsg: field.value.slice(0, start) + token + field.value.slice(field.selectionEnd) })
-    requestAnimationFrame(() => {
-      field.focus()
-      field.setSelectionRange(start + token.length, start + token.length)
-    })
+    insertFieldText(field, token)
   }
   return <div className="ip-edit-node">
     <div className="ip-node-title"><strong>입력 노드</strong>

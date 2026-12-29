@@ -253,7 +253,7 @@ function CentralPlugins() {
             </div>
           ) : (
             <>
-              <header className="fl-plugin-heading" style={hdr}>
+              <header key={selection} className="fl-plugin-heading" style={hdr}>
                 <div className="fl-plugin-heading-info">
                 <input value={visibleDraft.name} onChange={(e) => { const next = { ...draftRef.current!, name: e.target.value }; draftRef.current = next; dirtyRef.current = true; setDraft(next); setDirty(true) }} placeholder={d?.meta?.label || '플러그인 이름'} aria-label="플러그인 이름" disabled={!canEdit || transition.isPending}
                   onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') (e.target as HTMLInputElement).blur() }} style={nameInput} />
@@ -291,7 +291,7 @@ function CentralPlugins() {
                     <PluginDiffView before={d.liveSource} after={visibleDraft.source} />
                   ) : (
                     <Suspense fallback={<textarea value={visibleDraft.source} aria-label="플러그인 소스 코드 불러오는 중" readOnly style={{ flex: 1, fontFamily: 'var(--fl-font-mono)', fontSize: 13, padding: 14, border: 'none' }} />}>
-                      <CodeEditorLazy ref={editorRef} value={visibleDraft.source} language="javascript" completions={completions} diagnostics={diag} wrap={wrap} readOnly={!canEdit || transition.isPending} ariaLabel="플러그인 소스 코드"
+                      <CodeEditorLazy key={selection} ref={editorRef} value={visibleDraft.source} language="javascript" completions={completions} diagnostics={diag} wrap={wrap} readOnly={!canEdit || transition.isPending} ariaLabel="플러그인 소스 코드"
                         onChange={changeSource} />
                     </Suspense>
                   )}

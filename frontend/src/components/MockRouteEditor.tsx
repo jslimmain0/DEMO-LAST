@@ -1,3 +1,4 @@
+import { insertFieldText } from '../lib/fieldUndo'
 import { useApi, useWorkspace } from '../app/WorkspaceContext'
 import type { CSSProperties } from 'react'
 import { useMemo, useRef, useState } from 'react'
@@ -11,7 +12,7 @@ import type { BindableSource } from '../binding/upstream'
 import { METHOD_COLOR } from '../canvas/nodeMeta'
 import { bindingToToken } from '../lib/tokenGrammar'
 import { responseBodyKeys, stepCount } from '../lib/mockCodecOps'
-import { expectKeys, insertAtCaret, mockSources, pathParamNames, sampleValuesFor } from '../lib/mockSources'
+import { expectKeys, mockSources, pathParamNames, sampleValuesFor } from '../lib/mockSources'
 import { newId } from '../lib/ids'
 import { BigTextEditor, ExpandCorner } from './BigTextEditor'
 import { FieldCodecButton } from './FieldCodecButton'
@@ -436,9 +437,8 @@ function RuleCard({ rule, index, total, route, sources, readOnly, codec, onCodec
           sources={sources}
           onClose={() => setPick(null)}
           onPick={(b) => {
-            const token = bindingToToken(b)
-            if (pick === 'body') onChange({ ...rule, body: insertAtCaret(bodyRef.current, rule.body ?? '', token) })
-            else setCb({ body: insertAtCaret(cbRef.current, cb.body ?? '', token) })
+            const field = pick === 'body' ? bodyRef.current : cbRef.current
+            if (field) insertFieldText(field, bindingToToken(b))
             setPick(null)
           }}
         />

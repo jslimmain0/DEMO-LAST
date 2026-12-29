@@ -82,10 +82,10 @@ export function TokenInput({
     }
   }
 
-  const publish = (s: string) => {
+  const publish = (s: string, replay = false) => {
     lastValueRef.current = s
     setEmpty(s === '')
-    asTextEdit(() => onChangeRef.current(s))
+    asTextEdit(() => onChangeRef.current(s), replay)
     updateOverflow()
   }
 
@@ -118,7 +118,7 @@ export function TokenInput({
     rebuildDom(root, next.value, removeChip, sourcesRef.current)
     restoreTokenSelection(root, next)
     saveRange()
-    publish(next.value)
+    publish(next.value, true)
   }
 
   // 모바일/컨텍스트 메뉴의 실행 취소도 이 입력의 히스토리 안에서만 처리한다.

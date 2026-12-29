@@ -450,6 +450,7 @@ async function testEditorHeadersAndReplay() {
   })
   modules['../lib/mockSources'] = load('lib/mockSources.ts')
   modules['../lib/mockCodecOps'] = load('lib/mockCodecOps.ts')
+  modules['../lib/fieldUndo'] = {}
   const { RouteCard } = load('components/MockRouteEditor.tsx')
   await testSaveGuard(ensureSaved => renderer(() => RouteCard({ base: apiFor('server', 'public').mockBaseUrl('same-slug'), mockId: 'same-id', spec: { routes: [] }, secrets: [], route: { id: 'route', method: 'POST', path: '/payments', rules: [] }, ensureSaved, onChange() {} })), tree => walk(tree, node => node.type === 'button' && node.props.title?.includes('예상 요청 예시값으로'))[0], 'route test')
 }

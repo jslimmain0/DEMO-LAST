@@ -22,7 +22,7 @@ class EditorView {
     if (transaction.effects) for (const extension of [transaction.effects.value].flat()) if (extension?.name === 'readOnly') this.state.readOnly = extension.value
     if (transaction.changes) {
       const text = transaction.changes.insert; this.state.doc = doc(text); this.state.selection = selection(text.length)
-      this.listener({ state: this.state, docChanged: true, selectionSet: true })
+      this.listener({ state: this.state, docChanged: true, selectionSet: true, transactions: [] })
     }
   }
   focus() {}
@@ -43,12 +43,13 @@ vm.runInNewContext(code, {
   requestAnimationFrame: callback => { frames.set(++frameId, callback); return frameId }, cancelAnimationFrame: id => frames.delete(id),
   require: name => ({
     react, 'react/jsx-runtime': { jsx: (type, props) => { if (props.ref) props.ref.current = {}; return { type, props } } },
-    codemirror: { EditorView, basicSetup: [] }, '@codemirror/state': { Compartment, EditorState: { readOnly: facet('readOnly'), languageData: facet('languageData') } },
+    codemirror: { EditorView, basicSetup: [] }, '@codemirror/state': { Compartment, Transaction: { addToHistory: facet('history') }, EditorState: { readOnly: facet('readOnly'), languageData: facet('languageData') } },
     '@codemirror/view': { keymap: facet('keymap'), placeholder: value => value }, '@codemirror/commands': { indentWithTab: {} },
     '@codemirror/lang-html': { html: () => [] }, '@codemirror/lang-json': { json: () => [], jsonParseLinter: () => [] }, '@codemirror/lang-javascript': { javascript: () => [] }, '@codemirror/lang-xml': { xml: () => [] },
     '@codemirror/language': { syntaxTree: () => ({ cursor: () => ({ type: { isError: false }, next: () => false }) }) },
     '@codemirror/lint': { linter: source => source, lintGutter: () => [], setDiagnostics: (state, diagnostics) => ({ diagnostics }) },
     '@codemirror/theme-one-dark': { oneDark: 'dark-theme' }, 'js-beautify': {}, '../lib/codeFormat': {},
+    '../lib/textHistory': { asTextEdit: callback => callback() },
   })[name] ?? {},
 })
 function render(value, options = {}) {

@@ -32,6 +32,7 @@ modules['../lib/mockCodecOps'] = load('lib/mockCodecOps.ts')
 modules['../lib/protocolSpec'] = load('lib/protocolSpec.ts')
 const fieldTable = modules['./ProtocolFieldTable'] = load('components/ProtocolFieldTable.tsx')
 const { ProtocolEditor } = load('components/ProtocolEditor.tsx')
+modules['../lib/fieldUndo'] = {}
 const { RouteCard } = load('components/MockRouteEditor.tsx')
 function walk(node, predicate, result = []) {
   if (Array.isArray(node)) node.forEach(child => walk(child, predicate, result))

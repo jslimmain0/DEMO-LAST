@@ -11,15 +11,19 @@ export function undoDirection(event: UndoKey): UndoDirection | undefined {
 
 // Text editors with their own event model (chips, CodeMirror) also update the workflow model.
 let editingText = false
-export function asTextEdit<T>(callback: () => T): T {
+let replaying = false
+export function asTextEdit<T>(callback: () => T, replay = false): T {
   const outer = editingText
+  const outerReplay = replaying
+  replaying = replay || outerReplay
   editingText = true
-  try { return callback() } finally { editingText = outer }
+  try { return callback() } finally { editingText = outer; replaying = outerReplay }
 }
 // React onChange runs while the native event bubbles. Don't classify the next click (or a
 // keyboard command while the input still has focus) as text. Keep no reference to a field.
 let textEvent: WeakRef<Event> | undefined
 export function markTextEvent(event: Event) { textEvent = new WeakRef(event) }
+export function isTextReplay() { return replaying }
 export function isTextEdit() { return editingText || !!textEvent?.deref()?.eventPhase }
 
 type Edit = { before: TextSnapshot; after: TextSnapshot }

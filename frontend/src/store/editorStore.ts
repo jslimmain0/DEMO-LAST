@@ -7,6 +7,8 @@ import { makeNode } from '../canvas/nodeFactory'
 import { placeLinkedEnd } from '../canvas/stepPlacement'
 import { arrangeSteps } from '../canvas/arrangeSteps'
 import { bypassStep, canLink, createCanvasNode, deselectEdges, newLink, prepareStep, selectOnly, stepPorts, type StepTarget } from '../canvas/stepEdit'
+import { isTextEdit, isTextReplay } from '../lib/textHistory'
+import { restoreNodeData } from './restoreNodeData'
 import { newId } from '../lib/ids'
 import type { RunView } from '../lib/runProgress'
 import { executionAgentPatch, type ExecutionAgent } from '../lib/executionAgentSelection'
@@ -122,19 +124,28 @@ export const useEditorStore = create<EditorState>()((set, get) => {
   // Compare only data that would actually be saved. Selection and measured card sizes do not create versions.
   let savedGraph: string | undefined
   const changedAfter = (snapshot: Snapshot) => !savedGraph || JSON.stringify(graphOf({ ...get(), ...snapshot })) !== savedGraph
-  let lastDataEdit: { nodeId: string; at: number } | null = null // 속성 타이핑 병합(연타를 한 항목으로)
   let dragInProgress = false // 드래그는 시작 시 1회만 스냅샷(중간 이동은 흘려보냄 → undo 는 드래그 전 위치로)
+  // Pair each canvas snapshot with the result of that command. Text edits do not push
+  // snapshots or discard redo. Dropping a snapshot also releases its result.
+  const results = new WeakMap<Snapshot, Node[]>()
+  const restore = (entry: Snapshot) => {
+    const after = results.get(entry)
+    if (!after) return entry
+    return { ...entry, nodes: restoreNodeData(entry.nodes, after, get().nodes) }
+  }
   const snapshot = (change: Partial<Snapshot> = {}): Snapshot => {
     const { nodes, edges, layoutDirection, flowName, palette, selectedId } = get()
     // 가져오기처럼 이름·팔레트까지 교체한 작업만 되돌린다. 단계 이력이 이후의 이름 수정을 덮지 않게 한다.
-    return { nodes, edges, layoutDirection, selectedId,
+    const entry = { nodes, edges, layoutDirection, selectedId,
       ...('flowName' in change ? { flowName } : {}),
       ...('palette' in change ? { palette } : {}),
     }
+    // Imports replace the entire graph, even if IDs happen to match.
+    if (!('flowName' in change)) results.set(entry, change.nodes ?? nodes)
+    return entry
   }
   // 노드·연결·선택과 이력을 한 번에 적용해 협업이나 자동 저장에 중간 상태가 노출되지 않게 한다.
   const history = (change?: Partial<Snapshot>) => {
-    lastDataEdit = null
     return { past: [...get().past.slice(-(HISTORY_MAX - 1)), snapshot(change)], future: [] }
   }
   const commit = (patch: Partial<EditorState>) => {
@@ -178,7 +189,6 @@ export const useEditorStore = create<EditorState>()((set, get) => {
 
   loadGraph: (flowId, name, graph, savedVersion) => {
     const { nodes, edges } = toRF(graph)
-    lastDataEdit = null
     dragInProgress = false
     // 빈(새) 플로우면 START 노드를 하나 자동 배치 — 실행은 START 에서 시작하므로 시작점을 미리 준다.
     const seeded = nodes.length === 0
@@ -218,7 +228,6 @@ export const useEditorStore = create<EditorState>()((set, get) => {
     if ((current.layoutDirection === 'TB') === (layoutDirection === 'TB') &&
         JSON.stringify(fromRF(current.nodes, current.edges, '')) === JSON.stringify(fromRF(nodes, edges, ''))) return
     // 이전 전체 스냅샷을 되살리면 협업자의 변경까지 덮어쓰게 된다.
-    lastDataEdit = null
     dragInProgress = false
     const sel = nodes.some(n => n.id === current.selectedId) ? current.selectedId : null
     set({
@@ -267,7 +276,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
     }
     const edges = removed.size ? state.edges.filter(e => !removed.has(e.source) && !removed.has(e.target)) : state.edges
     const newNodeFocusId = selectedId === state.newNodeFocusId ? selectedId : null
-    set({ ...(startDrag || structural ? history() : {}), nodes, edges, dirty, selectedId, newNodeFocusId })
+    set({ ...(startDrag || structural ? history({ nodes }) : {}), nodes, edges, dirty, selectedId, newNodeFocusId })
   },
 
   onEdgesChange: (changes) => {
@@ -362,12 +371,11 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         return
       }
     }
-    // 속성 타이핑은 900ms 안의 같은 노드 연속 수정을 한 히스토리 항목으로 병합(키 입력마다 스택이 넘치지 않게)
-    const now = Date.now()
-    const startEdit = !lastDataEdit || lastDataEdit.nodeId !== id || now - lastDataEdit.at > 900
-    const changes = startEdit ? history() : {}
-    lastDataEdit = { nodeId: id, at: now }
-    set({ ...changes, nodes: updated, dirty: true })
+    if (isTextEdit()) {
+      set({ nodes: updated, dirty: !isTextReplay() || changedAfter({ ...snapshot(), nodes: updated }) })
+      return
+    }
+    commit({ nodes: updated })
   },
 
   setSelectionAgent: (agent, owner) => {
@@ -430,11 +438,10 @@ export const useEditorStore = create<EditorState>()((set, get) => {
   deleteNode: (id) => get().removeElements([id], []),
 
   setName: (name) => {
-    if (!get().readOnly) set({ flowName: name, dirty: true })
+    if (!get().readOnly) set({ flowName: name, dirty: !isTextReplay() || changedAfter({ ...snapshot(), flowName: name }) })
   },
   markSaved: (savedVersion) => {
     savedGraph = JSON.stringify(graphOf(get()))
-    lastDataEdit = null
     set({ dirty: false, savedVersion })
   },
   selectedNode: () => {
@@ -447,7 +454,6 @@ export const useEditorStore = create<EditorState>()((set, get) => {
   setReadOnly: (readOnly) => {
     if (get().readOnly === readOnly) return
     dragInProgress = false
-    lastDataEdit = null
     set({ readOnly, newNodeFocusId: null })
   },
   setWaitingNode: (id) => set({ waitingNodeId: id }),
@@ -627,8 +633,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
   undo: () => {
     const { readOnly, past, future } = get()
     if (readOnly || !past.length) return
-    const previous = past[past.length - 1]
-    lastDataEdit = null
+    const previous = restore(past[past.length - 1])
     dragInProgress = false
     set({
       ...previous,
@@ -642,8 +647,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
   redo: () => {
     const { readOnly, past, future } = get()
     if (readOnly || !future.length) return
-    const next = future[future.length - 1]
-    lastDataEdit = null
+    const next = restore(future[future.length - 1])
     dragInProgress = false
     set({
       ...next,

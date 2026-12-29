@@ -7,7 +7,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
-import { build, jar, root, win } from './build.mjs'
+import { build, jar, javaCache, javaTool, portableJar, root, win } from './build.mjs'
 import { desktop, localRequest, openUrl, readSession, seed, server } from './demo.mjs'
 
 const args = new Set(process.argv.slice(2))
@@ -16,16 +16,17 @@ const data = resolve((win ? process.env.LOCALAPPDATA : process.env.XDG_DATA_HOME
 const agent = join(data, 'desktop', 'agent.json')
 const bundle = join(data, 'demo')
 const fixtures = join(bundle, 'fixtures')
-const bin = name => process.env.JAVA_HOME ? join(process.env.JAVA_HOME, 'bin', name + (win ? '.exe' : '')) : name
 const children = []
 let stopping = false
 
 function checkRuntime() {
   if (Number(process.versions.node.split('.')[0]) < 24) throw new Error('Node.js 24 이상이 필요합니다.')
   for (const name of ['java', 'javac']) {
-    const result = spawnSync(bin(name), ['-version'], { encoding: 'utf8' })
+    const result = spawnSync(javaTool(name), ['-version'], { encoding: 'utf8' })
     if (result.status !== 0 || !/(?:version "|javac )21(?:\.|"|\s)/.test(result.stdout + result.stderr)) {
-      throw new Error('JDK 21을 찾지 못했습니다. JAVA_HOME을 확인하세요.')
+      throw new Error(win
+        ? 'JDK 21을 시작하지 못했습니다. JAVA_HOME이 영문 경로의 JDK 21을 가리키는지 확인하세요.'
+        : 'JDK 21을 찾지 못했습니다. JAVA_HOME을 확인하세요.')
     }
   }
 }
@@ -55,30 +56,43 @@ async function launch(role) {
   const port = new URL(isServer ? server : desktop).port
   mkdirSync(join(dir, 'db'), { recursive: true, mode: 0o700 })
   const params = ['-Dfile.encoding=UTF-8', '-XX:TieredStopAtLevel=1', '-Xmx768m']
-  if (!isServer) params.push('-Dflowlink.bundle.dir=' + bundle)
-  params.push('-jar', jar(role), '--server.address=127.0.0.1', '--server.port=' + port,
-    '--server.servlet.context-path=', '--spring.h2.console.enabled=false', '--flowlink.mcp.enabled=false')
+  // Resolve paths from the process working directory. On Windows the Java 21
+  // launcher may replace non-ANSI characters in command line arguments with '?'.
+  if (!isServer) params.push('-Dflowlink.bundle.dir=../demo')
+  const options = ['--server.address=127.0.0.1', '--server.port=' + port,
+    '--server.servlet.context-path=', '--spring.h2.console.enabled=false', '--flowlink.mcp.enabled=false']
   // Keep shell/CI credentials, profiles, remote storage and external auth out of both lab processes.
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) =>
     /^(PATH|JAVA_HOME|SYSTEMROOT|WINDIR|COMSPEC|USERPROFILE|HOME|LOCALAPPDATA|APPDATA|USER|USERNAME|TEMP|TMP|TMPDIR|LANG|LC_.*|DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|XDG_.*|DBUS_SESSION_BUS_ADDRESS)$/i.test(k)))
   if (isServer) {
-    params.push('--spring.profiles.active=local,agent-lab', '--flowlink.auth.github-enabled=true',
+    options.push('--spring.profiles.active=local,agent-lab', '--flowlink.auth.github-enabled=true',
       '--flowlink.auth.guest-enabled=false', '--flowlink.runtime.public-url=' + server,
-      '--flowlink.plugins.dir=' + join(dir, 'plugins'),
-      '--spring.datasource.url=jdbc:h2:file:' + join(dir, 'db', 'flowlink') + ';MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;AUTO_SERVER=FALSE',
+      '--flowlink.plugins.dir=./plugins',
+      '--spring.datasource.url=jdbc:h2:file:./db/flowlink;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;AUTO_SERVER=FALSE',
       '--spring.web.resources.static-locations=classpath:/static/,' + pathToFileURL(fixtures + '/').href.replaceAll(',', '%2C'))
   } else {
-    params.push('--flowlink.desktop.data-dir=' + dir, '--flowlink.desktop.tray=' + (win && !noOpen),
+    options.push('--flowlink.desktop.data-dir=.', '--flowlink.desktop.tray=' + (win && !noOpen),
       '--flowlink.desktop.open-browser=false', '--flowlink.desktop.mcp-auto-configure=false')
   }
   const file = join(dir, 'startup.log')
   if (existsSync(file) && statSync(file).size > 10 * 1024 * 1024) renameSync(file, join(dir, 'startup.previous.log'))
   const log = openSync(file, 'a', 0o600)
   try {
-    const child = spawn(bin('java'), params, { env, cwd: dir, stdio: ['ignore', log, log] })
-    children.push(child)
-    await once(child, 'spawn')
-    return child
+    const app = win ? portableJar(jar(role), dir) : { path: jar(role) }
+    try {
+      const child = spawn(javaTool('java'), [...params, '-jar', app.path, ...options], {
+        env, cwd: dir, stdio: ['ignore', log, log],
+      })
+      children.push(child)
+      await once(child, 'spawn')
+      if (app.cleanup) child.once('close', () => {
+        try { app.cleanup() } catch { console.warn('임시 실행 파일을 닫지 못했습니다. ' + join(dir, app.path)) }
+      })
+      return child
+    } catch (error) {
+      app.cleanup?.()
+      throw error
+    }
   } finally { closeSync(log) }
 }
 
@@ -112,6 +126,11 @@ async function browse(api) {
 }
 
 async function start() {
+  if (win && args.size === 1 && args.has('--jdk-cache')) {
+    const location = javaCache(process.env.CACHE, process.env.USERPROFILE, root)
+    if (location) console.log(location)
+    return
+  }
   if (args.size === 1 && args.has('--check-runtime')) return checkRuntime()
   for (const arg of args) if (!['--no-open', '--build-only', '--rebuild'].includes(arg)) throw new Error('지원하지 않는 옵션입니다.')
   checkRuntime()

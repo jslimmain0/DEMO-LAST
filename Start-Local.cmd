@@ -28,6 +28,8 @@ set "JAVA_HOME="
 node.exe scripts\local\start.mjs --check-runtime >nul 2>&1
 if not errorlevel 1 goto launch
 :needJava
+rem Prefer a path that the Windows Java launcher can use in any system locale.
+for /f "delims=" %%J in ('node.exe scripts\local\start.mjs --jdk-cache') do set "CACHE=%%J"
 if exist "%CACHE%\%JDK_DIR%\bin\javac.exe" goto useJava
 set "SOURCE=https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%%2B2/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip"
 set "DIGEST=bbebea1469996b276683c9299c227b294f85c847039c82633218186a4ad4fbf2"
@@ -50,7 +52,8 @@ exit /b %errorlevel%
 
 :download
 if /I not "%PROCESSOR_ARCHITECTURE%"=="AMD64" if /I not "%PROCESSOR_ARCHITEW6432%"=="AMD64" exit /b 1
-echo %~2 설치가 필요합니다. 이 PC의 사용자 폴더에서만 사용합니다.
+echo %~2 설치가 필요합니다.
+echo "%CACHE%"
 echo %SOURCE%
 choice /C YN /M "공식 배포 파일을 내려받을까요?"
 if not "%errorlevel%"=="1" exit /b 1

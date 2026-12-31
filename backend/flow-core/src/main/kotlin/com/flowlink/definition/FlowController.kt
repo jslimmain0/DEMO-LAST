@@ -1,6 +1,7 @@
 package com.flowlink.definition
 
 import com.fasterxml.jackson.databind.JsonNode
+import com.flowlink.definition.dto.AuthorFlowRequest
 import com.flowlink.definition.dto.CreateFlowRequest
 import com.flowlink.definition.dto.FlowDetail
 import com.flowlink.definition.dto.FlowSummary
@@ -37,6 +38,13 @@ class FlowController(private val service: FlowService) {
 
     @GetMapping("/{id}")
     fun get(@PathVariable id: UUID): FlowDetail = service.get(id)
+
+    @GetMapping("/{id}/page")
+    fun page(@PathVariable id: UUID, @org.springframework.web.bind.annotation.RequestParam workspaceId: String) =
+        service.page(id, workspaceId)
+
+    @PostMapping("/author")
+    fun author(@Valid @RequestBody req: AuthorFlowRequest) = service.author(req)
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

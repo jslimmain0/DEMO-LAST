@@ -2,7 +2,7 @@
   {
     "name": "flowlink_status",
     "title": "FlowLink 상태",
-    "description": "중앙 서버의 인증·계정 승인과 연결 상태를 확인합니다. target은 워크플로·Mock 저장 위치, envSource는 환경 출처, executionAgent는 HTTP/TCP 요청 출발지입니다. 시크릿·프로토콜·플러그인은 서버 공통(public) 카탈로그입니다.",
+    "description": "중앙 서버의 인증·계정 승인과 연결 상태를 확인합니다. target은 워크플로·Mock 저장 위치, envSource는 환경 출처, executionAgent는 HTTP/TCP 요청 출발지입니다. 시크릿·프로토콜·플러그인은 서버 공통(public) 카탈로그입니다. features에서 workflowPage·inputChoices·appScheme·mockFolders 지원을 확인하세요.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -55,7 +55,7 @@
   {
     "name": "flowlink_guide",
     "title": "규격 가이드",
-    "description": "워크플로(flow/nodes)·프로토콜(protocol)·Mock(mock) JSON 규격과 에이전트 규약(rules)을 읽습니다. 화면 기능에 대응하는 MCP 도구와 입력·미리보기·저장·실행·승인 요청 순서도 안내합니다. 저장 위치와 환경 출처는 local/server를 구분하며 시크릿·프로토콜·플러그인은 서버 공통(public) 하나입니다. 만들기 전에 해당 topic을 읽고 변환·코덱 id는 plugin_list에서 확인하세요. plugin은 JS 플러그인 규격과 fl 헬퍼입니다.",
+    "description": "워크플로(flow/nodes)·프로토콜(protocol)·Mock(mock) JSON 규격과 에이전트 규약(rules)을 읽습니다. 화면 기능에 대응하는 MCP 도구와 입력·미리보기·저장·실행·승인 요청 순서도 안내합니다. 저장 위치와 환경 출처는 local/server를 구분하며 시크릿·프로토콜·플러그인은 서버 공통(public) 하나입니다. 만들기 전에 해당 topic을 읽고 변환·코덱 id는 plugin_list에서 확인하세요. plugin은 JS 플러그인 규격과 fl 헬퍼입니다. page는 결제 예시로 워크플로 페이지, 입력 선택지와 앱 스킴, 실행 재개를 설명합니다.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -78,6 +78,7 @@
           "enum": [
             "flow",
             "nodes",
+            "page",
             "protocol",
             "mock",
             "plugin",
@@ -1896,7 +1897,7 @@
   {
     "name": "mock_list",
     "title": "Mock 목록",
-    "description": "선택한 서버 공간과 내 PC Mock을 함께 조회합니다. target=server(기본)는 선택 workspace의 서버 Mock+PC 개인 Mock, target=local은 PC Mock+서버 public Mock입니다. 반환 mocks의 각 행에 target이 있고 sources에 위치별 target·available과 확인 가능한 workspaceId·httpStatus·안내가 있습니다. PC 오프라인이어도 서버 목록은 반환하며 두 위치가 모두 실패하면 도구 오류입니다. 후속 mock_get/upsert/delete에는 해당 행의 target과 서버 workspace를 전달하세요.",
+    "description": "선택한 서버 공간과 내 PC Mock을 함께 조회합니다. target=server(기본)는 선택 workspace의 서버 Mock+PC 개인 Mock, target=local은 PC Mock+서버 public Mock입니다. 반환 mocks의 각 행에 target이 있고 sources에 위치별 target·available과 확인 가능한 workspaceId·httpStatus·안내가 있습니다. PC 오프라인이어도 서버 목록은 반환하며 두 위치가 모두 실패하면 도구 오류입니다. 후속 mock_get/upsert/delete에는 해당 행의 target과 서버 workspace를 전달하세요. folder로 필터링하면 선택한 target·workspace만 조회합니다. recursive=true로 하위 폴더까지 표시합니다.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -1913,6 +1914,16 @@
         "workspace": {
           "description": "선택 target의 워크스페이스 이름 또는 id. 생략=local 개인 공간 / server 공용",
           "type": "string"
+        },
+        "folder": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "선택한 공간의 폴더 id 또는 상위/하위 경로. /는 루트입니다."
+        },
+        "recursive": {
+          "type": "boolean",
+          "description": "folder를 지정했을 때 하위 폴더도 포함합니다. 기본값은 false입니다."
         }
       }
     }
@@ -1920,7 +1931,7 @@
   {
     "name": "mock_get",
     "title": "Mock 조회",
-    "description": "slug 로 Mock spec JSON 을 가져온다.",
+    "description": "slug 로 Mock spec JSON 을 가져온다. 폴더가 있으면 folderId와 folderPath를 포함합니다.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -1949,8 +1960,8 @@
   },
   {
     "name": "mock_upsert",
-    "title": "Mock 생성/갱신",
-    "description": "선택 target의 slug가 있으면 spec 갱신, 없으면 생성합니다. HTTP 규격은 flowlink_guide(mock), TCP는 spec.tcp의 port·protocolId·rules 등입니다. 저장 위치는 내 PC/local 또는 서버/server입니다. 신규 Mock은 spec.resourceWorkspaceId=public으로 저장하며 spec.envSource(local/server)와 environment는 변수 출처·이름입니다. 신규 spec의 envSource 생략은 target을 따릅니다. PC Mock은 local/server 환경을 선택할 수 있고 서버 Mock은 server 환경만 사용합니다. 기존 metadata 없는 Mock 편집은 원래 자원 스코프를 유지하며 자료를 자동 복사하지 않습니다. PC Mock도 공통 프로토콜·승인 코덱을 사용할 수 있고 중앙 자원 사용 시 서버 연결이 필요합니다. dryRun=true는 공통 컴파일만 하며 저장·버전·활성화하지 않습니다. schemaVersion/requiredCapabilities/compiledSummary/warnings/errors(code,path,repairHint)를 확인하세요.",
+    "title": "Mock 생성·갱신·폴더 이동",
+    "description": "같은 공간에서 설정을 유지하고 이동만 하려면 slug 또는 slugs와 folder만 지정하세요. dryRun=true로 먼저 확인할 수 있습니다. 전체 설정은 name, slug, type, spec을 함께 지정하세요. folder 생략은 기존 위치 유지, \"/\"는 루트 이동입니다. 선택 target의 slug가 있으면 spec 갱신, 없으면 생성합니다. HTTP 규격은 flowlink_guide(mock), TCP는 spec.tcp의 port·protocolId·rules 등입니다. 저장 위치는 내 PC/local 또는 서버/server입니다. 신규 Mock은 spec.resourceWorkspaceId=public으로 저장하며 spec.envSource(local/server)와 environment는 변수 출처·이름입니다. 신규 spec의 envSource 생략은 target을 따릅니다. PC Mock은 local/server 환경을 선택할 수 있고 서버 Mock은 server 환경만 사용합니다. 기존 metadata 없는 Mock 편집은 원래 자원 스코프를 유지하며 자료를 자동 복사하지 않습니다. PC Mock도 공통 프로토콜·승인 코덱을 사용할 수 있고 중앙 자원 사용 시 서버 연결이 필요합니다. dryRun=true는 공통 컴파일만 하며 저장·버전·활성화하지 않습니다. schemaVersion/requiredCapabilities/compiledSummary/warnings/errors(code,path,repairHint)를 확인하세요.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -2130,13 +2141,79 @@
           "type": "boolean",
           "default": false,
           "description": "검증만 수행. 저장·버전·리스너·전송·카운터 변경 없음"
+        },
+        "folder": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "선택한 공간의 폴더 id 또는 상위/하위 경로. /는 루트입니다."
+        },
+        "slugs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9-]{3,40}$"
+          },
+          "minItems": 1,
+          "uniqueItems": true,
+          "description": "폴더만 이동할 Mock의 slug 목록. 단일 slug와 함께 사용하지 않습니다."
         }
       },
-      "required": [
-        "name",
-        "slug",
-        "type",
-        "spec"
+      "oneOf": [
+        {
+          "required": [
+            "name",
+            "slug",
+            "type",
+            "spec"
+          ],
+          "not": {
+            "required": [
+              "slugs"
+            ]
+          }
+        },
+        {
+          "required": [
+            "folder"
+          ],
+          "oneOf": [
+            {
+              "required": [
+                "slug"
+              ]
+            },
+            {
+              "required": [
+                "slugs"
+              ]
+            }
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "spec"
+                ]
+              },
+              {
+                "required": [
+                  "type"
+                ]
+              },
+              {
+                "required": [
+                  "name"
+                ]
+              },
+              {
+                "required": [
+                  "enabled"
+                ]
+              }
+            ]
+          }
+        }
       ]
     }
   },
@@ -2619,16 +2696,22 @@
           "type": "string"
         },
         "folder": {
-          "description": "폴더 이름 또는 \"상위/하위\" 경로(folder_list). 생략 또는 \"/\"=루트",
-          "type": "string"
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "선택한 공간의 폴더 id 또는 상위/하위 경로. /는 루트입니다."
+        },
+        "recursive": {
+          "type": "boolean",
+          "description": "folder를 지정했을 때 하위 폴더도 포함합니다. 기본값은 false입니다."
         }
       }
     }
   },
   {
     "name": "flow_get",
-    "title": "워크플로 조회",
-    "description": "id 로 현재 그래프 JSON(nodes/edges)을 가져온다.",
+    "title": "워크플로·페이지 조회",
+    "description": "id 로 현재 그래프 JSON(nodes/edges)을 가져온다. view=page로 기존 워크플로의 입력 순서와 선택지, 실행 위치, 결과, 앱 스킴을 확인하세요. resultSources에는 선택 가능한 응답 키와 앱 스킴 설정 가능 여부가 표시됩니다.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -2648,6 +2731,14 @@
         },
         "id": {
           "type": "string"
+        },
+        "view": {
+          "type": "string",
+          "enum": [
+            "graph",
+            "page"
+          ],
+          "description": "graph(기본)는 전체 정의, page는 현재 버전과 실행 순서에 따른 입력·결과·앱 스킴 요약"
         }
       },
       "required": [
@@ -2658,7 +2749,7 @@
   {
     "name": "flow_upsert",
     "title": "워크플로 저장",
-    "description": "graph(flowlink_guide(flow): nodes/edges, START·END 필수)를 새 버전으로 저장합니다. 실행 전 입력(@input)은 새로 추가할 수 없습니다. 기존 입력은 유지하고 새 값은 확인된 이전 응답·환경 설정·시크릿에 연결하세요. 임의 입력 창이나 더미 값을 만들지 마세요. target/workspace는 워크플로 저장 위치입니다. 신규 흐름은 graph.resourceWorkspaceId=public으로 서버 공통 자원을 참조합니다. 기존 metadata 없는 흐름 편집은 원래 자원 스코프를 보존하므로 공통 자원으로 전환하려면 참조 id를 확인하고 metadata를 명시하세요. 개인·팀 정의를 자동 복사하지 않습니다. 새 생성은 위→아래 컴팩트 트리이며 START·END의 x를 맞춥니다. 기존 수정은 좌표를 유지하고 layout=compact-tree로 재배치, preserve로 입력 좌표를 유지합니다. id가 없으면 name으로 생성하며 folder를 지정할 수 있습니다. assert는 사용자가 명시한 업무 성공·독립 인수 조건에만 최소 배치하고 모든 HTTP200/비어있음/전송·프레임·ACK 검증을 반복하는 노드는 만들지 않습니다. 기존 명시 assert는 보존합니다.",
+    "description": "graph(flowlink_guide(flow): nodes/edges, START·END 필수)를 새 버전으로 저장합니다. 실행 전 입력(@input)은 새로 추가할 수 없습니다. 기존 입력은 유지하고 새 값은 확인된 이전 응답·환경 설정·시크릿에 연결하세요. 임의 입력 창이나 더미 값을 만들지 마세요. target/workspace는 워크플로 저장 위치입니다. 신규 흐름은 graph.resourceWorkspaceId=public으로 서버 공통 자원을 참조합니다. 기존 metadata 없는 흐름 편집은 원래 자원 스코프를 보존하므로 공통 자원으로 전환하려면 참조 id를 확인하고 metadata를 명시하세요. 개인·팀 정의를 자동 복사하지 않습니다. 새 생성은 위→아래 컴팩트 트리이며 START·END의 x를 맞춥니다. 기존 수정은 좌표를 유지하고 layout=compact-tree로 재배치, preserve로 입력 좌표를 유지합니다. id가 없으면 name으로 생성하며 folder를 지정할 수 있습니다. assert는 사용자가 명시한 업무 성공·독립 인수 조건에만 최소 배치하고 모든 HTTP200/비어있음/전송·프레임·ACK 검증을 반복하는 노드는 만들지 않습니다. 기존 명시 assert는 보존합니다. page로 실행 페이지를 함께 저장합니다. dryRun=true는 미리보기이며 기존 페이지 일부만 바꾸려면 flow_update를 사용하세요.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -2724,6 +2815,214 @@
         "folder": {
           "description": "폴더 이름 또는 \"상위/하위\" 경로(folder_list). 생략 또는 \"/\"=루트",
           "type": "string"
+        },
+        "page": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "description": {
+              "type": "string"
+            },
+            "submit": {
+              "type": "string"
+            },
+            "inputs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "nodeId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "fields": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "key": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "\\S"
+                        },
+                        "label": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "\\S"
+                        },
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "string",
+                            "number",
+                            "boolean",
+                            "date",
+                            "textarea",
+                            "json",
+                            "select",
+                            "radio",
+                            "multiselect"
+                          ]
+                        },
+                        "required": {
+                          "type": "boolean"
+                        },
+                        "min": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "max": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "integer": {
+                          "type": "boolean"
+                        },
+                        "options": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                              "label": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "\\S"
+                              },
+                              "value": {
+                                "type": "string",
+                                "description": "전송 코드. 생략하면 이름을 사용합니다. 01 같은 코드도 문자열입니다."
+                              },
+                              "selected": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "label"
+                            ]
+                          },
+                          "minItems": 1,
+                          "description": "선택지 전체 목록. select·radio는 기본 선택을 한 개만 지정하세요."
+                        }
+                      },
+                      "required": [
+                        "key"
+                      ]
+                    },
+                    "description": "key로 항목을 추가하거나 수정합니다. 생략한 항목은 보존합니다."
+                  }
+                },
+                "required": [
+                  "nodeId"
+                ]
+              },
+              "description": "실제 input 노드의 nodeId를 사용합니다. 실행 순서는 연결선으로 정해집니다."
+            },
+            "results": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "node": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  },
+                  "key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  }
+                },
+                "required": [
+                  "node",
+                  "key",
+                  "label"
+                ]
+              },
+              "description": "완료 화면 결과 전체 목록. 빈 배열로 초기화합니다."
+            },
+            "appSchemes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "nodeId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  },
+                  "enabled": {
+                    "type": "boolean",
+                    "description": "false로 해당 요청의 앱 스킴 해제"
+                  },
+                  "responseKey": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "description": "QR에 쓸 응답 경로. null로 자동 탐색 복원"
+                  },
+                  "userAgent": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "minLength": 1,
+                    "maxLength": 512,
+                    "description": "HTTP User-Agent. 처음에는 Android, null로 기본값 복원"
+                  }
+                },
+                "required": [
+                  "nodeId"
+                ]
+              },
+              "description": "HTTP 노드별 앱 스킴 요청과 QR 설정입니다."
+            },
+            "remove": {
+              "type": "boolean",
+              "description": "true만 단독 지정하면 페이지 설정만 해제하고 노드는 유지합니다."
+            }
+          },
+          "description": "{}로 기존 입력 순서대로 페이지를 만듭니다. 이후 달라지는 항목만 지정하세요. 결제 예시는 flowlink_guide(topic=page)를 참고하세요."
+        },
+        "dryRun": {
+          "type": "boolean",
+          "description": "검증 후 입력 순서·결과·앱 스킴만 미리 봅니다. 저장하거나 실행하지 않습니다."
+        },
+        "expectedVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "조회한 currentVersion. 그 뒤 다른 사람이 저장했으면 덮어쓰지 않습니다."
         }
       },
       "required": [
@@ -2733,8 +3032,8 @@
   },
   {
     "name": "flow_update",
-    "title": "워크플로 이름/설명/폴더 변경",
-    "description": "name·description 변경, folder 로 같은 워크스페이스의 다른 폴더로 이동(\"/\"=루트).",
+    "title": "워크플로 페이지·이름·폴더 변경",
+    "description": "id와 page={}로 기존 입력 노드를 그대로 사용하는 실행 페이지를 만듭니다. page에는 수정할 항목만 전달합니다. dryRun·expectedVersion·note는 페이지 편집 전용입니다. 이름·설명·폴더 수정은 별도 요청으로 처리합니다.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -2764,6 +3063,219 @@
         "folder": {
           "description": "폴더 이름 또는 \"상위/하위\" 경로(folder_list). 생략 또는 \"/\"=루트",
           "type": "string"
+        },
+        "page": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "description": {
+              "type": "string"
+            },
+            "submit": {
+              "type": "string"
+            },
+            "inputs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "nodeId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "fields": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "key": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "\\S"
+                        },
+                        "label": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "\\S"
+                        },
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "string",
+                            "number",
+                            "boolean",
+                            "date",
+                            "textarea",
+                            "json",
+                            "select",
+                            "radio",
+                            "multiselect"
+                          ]
+                        },
+                        "required": {
+                          "type": "boolean"
+                        },
+                        "min": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "max": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "integer": {
+                          "type": "boolean"
+                        },
+                        "options": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                              "label": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "\\S"
+                              },
+                              "value": {
+                                "type": "string",
+                                "description": "전송 코드. 생략하면 이름을 사용합니다. 01 같은 코드도 문자열입니다."
+                              },
+                              "selected": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "label"
+                            ]
+                          },
+                          "minItems": 1,
+                          "description": "선택지 전체 목록. select·radio는 기본 선택을 한 개만 지정하세요."
+                        }
+                      },
+                      "required": [
+                        "key"
+                      ]
+                    },
+                    "description": "key로 항목을 추가하거나 수정합니다. 생략한 항목은 보존합니다."
+                  }
+                },
+                "required": [
+                  "nodeId"
+                ]
+              },
+              "description": "실제 input 노드의 nodeId를 사용합니다. 실행 순서는 연결선으로 정해집니다."
+            },
+            "results": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "node": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  },
+                  "key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  }
+                },
+                "required": [
+                  "node",
+                  "key",
+                  "label"
+                ]
+              },
+              "description": "완료 화면 결과 전체 목록. 빈 배열로 초기화합니다."
+            },
+            "appSchemes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "nodeId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  },
+                  "enabled": {
+                    "type": "boolean",
+                    "description": "false로 해당 요청의 앱 스킴 해제"
+                  },
+                  "responseKey": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "description": "QR에 쓸 응답 경로. null로 자동 탐색 복원"
+                  },
+                  "userAgent": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "minLength": 1,
+                    "maxLength": 512,
+                    "description": "HTTP User-Agent. 처음에는 Android, null로 기본값 복원"
+                  }
+                },
+                "required": [
+                  "nodeId"
+                ]
+              },
+              "description": "HTTP 노드별 앱 스킴 요청과 QR 설정입니다."
+            },
+            "remove": {
+              "type": "boolean",
+              "description": "true만 단독 지정하면 페이지 설정만 해제하고 노드는 유지합니다."
+            }
+          },
+          "description": "{}로 기존 입력 순서대로 페이지를 만듭니다. 이후 달라지는 항목만 지정하세요. 결제 예시는 flowlink_guide(topic=page)를 참고하세요."
+        },
+        "dryRun": {
+          "type": "boolean",
+          "description": "검증 후 입력 순서·결과·앱 스킴만 미리 봅니다. 저장하거나 실행하지 않습니다."
+        },
+        "expectedVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "조회한 currentVersion. 그 뒤 다른 사람이 저장했으면 덮어쓰지 않습니다."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "페이지 변경 버전 메모"
         }
       },
       "required": [
@@ -2876,7 +3388,7 @@
   {
     "name": "flow_run",
     "title": "워크플로 실행",
-    "description": "저장된 워크플로를 시작하고 최대 timeoutSec(기본 120초) 동안 기다려 노드별 결과를 반환합니다. envSource+envName으로 내 PC 또는 서버 환경 하나를 선택합니다. 신규 공통 자원 흐름의 출처 생략은 target이며 기존 metadata 없는 흐름은 이전 workspace 계약을 유지합니다. input은 {{ 키@input }} 값입니다. PC 변수 묶음·서버 계정은 런타임이 고정하며 PC 요청 본문은 시크릿을 가려 표시합니다. UNKNOWN·접수 불명확 상태는 재실행하지 말고 execution_get으로 확인하세요.",
+    "description": "저장된 워크플로를 시작하고 최대 timeoutSec(기본 120초) 동안 기다려 노드별 결과를 반환합니다. envSource+envName으로 내 PC 또는 서버 환경 하나를 선택합니다. 신규 공통 자원 흐름의 출처 생략은 target이며 기존 metadata 없는 흐름은 이전 workspace 계약을 유지합니다. input은 {{ 키@input }} 값입니다. PC 변수 묶음·서버 계정은 런타임이 고정하며 PC 요청 본문은 시크릿을 가려 표시합니다. UNKNOWN·접수 불명확 상태는 재실행하지 말고 execution_get으로 확인하세요. pendingInput이 오면 현재 단계만 사용자에게 확인하고 execution_resume에 nodeId와 values를 보내세요. view=page로 실행 버전의 입력 대기나 완료 결과를 확인하세요.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -2920,6 +3432,14 @@
             "server"
           ],
           "description": "실행 환경 출처. 신규 공통 자원 흐름은 생략 시 target을 따릅니다. 기존 metadata 없는 흐름은 생략 시 기존 workspace 환경을 유지합니다. envName과 함께 하나의 출처를 선택하며 local은 연결된 PC가 필요합니다."
+        },
+        "view": {
+          "type": "string",
+          "enum": [
+            "page",
+            "detail"
+          ],
+          "description": "page는 현재 입력과 실행 버전에 지정된 결과만 표시합니다. detail(기본)은 기존 실행 상세입니다."
         }
       },
       "required": [
@@ -2930,7 +3450,7 @@
   {
     "name": "execution_get",
     "title": "실행 상세",
-    "description": "실행 id의 상태와 노드별 요청·응답·출력을 조회합니다. PC 요청 본문도 표시하되 시크릿은 가립니다. full=true는 축약 전 전문을 반환하며 에이전트 경계의 허용 출력 정책은 유지합니다. UNKNOWN 상태는 자동 재실행하지 않습니다.",
+    "description": "실행 id의 상태와 노드별 요청·응답·출력을 조회합니다. PC 요청 본문도 표시하되 시크릿은 가립니다. full=true는 축약 전 전문을 반환하며 에이전트 경계의 허용 출력 정책은 유지합니다. UNKNOWN 상태는 자동 재실행하지 않습니다. view=page로 실행 버전의 입력 대기나 완료 결과를 확인하세요.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -2953,6 +3473,14 @@
         },
         "full": {
           "type": "boolean"
+        },
+        "view": {
+          "type": "string",
+          "enum": [
+            "page",
+            "detail"
+          ],
+          "description": "page는 현재 입력과 실행 버전에 지정된 결과만 표시합니다. detail(기본)은 기존 실행 상세입니다."
         }
       },
       "required": [
@@ -2998,7 +3526,7 @@
   {
     "name": "execution_resume",
     "title": "대기 중 실행 재개",
-    "description": "대기 중인 실행을 재개합니다. INPUT은 values, abort=true는 중단. client HTTP는 온라인 PC 에이전트가 실제 요청 후 재개합니다. FORM은 앱 화면에서 실제 제출이 필요하며 MCP가 팝업 성공을 가장하지 않습니다. WAIT·pendingAgent는 현재 상태를 반환하며 UNKNOWN은 재실행하지 마세요.",
+    "description": "대기 중인 실행을 재개합니다. INPUT은 values, abort=true는 중단. client HTTP는 온라인 PC 에이전트가 실제 요청 후 재개합니다. FORM은 앱 화면에서 실제 제출이 필요하며 MCP가 팝업 성공을 가장하지 않습니다. WAIT·pendingAgent는 현재 상태를 반환하며 UNKNOWN은 재실행하지 마세요. nodeId로 단계를 확인합니다. 잘못된 선택지와 범위는 재개 전에 거절합니다. view=page로 실행 버전의 입력 대기나 완료 결과를 확인하세요.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -3024,7 +3552,8 @@
           "propertyNames": {
             "type": "string"
           },
-          "additionalProperties": {}
+          "additionalProperties": {},
+          "description": "현재 단계에 대한 답만 전달합니다. 단일 선택은 문자열 코드, 복수 선택은 문자열 코드 배열, 수량은 숫자를 사용합니다."
         },
         "abort": {
           "type": "boolean"
@@ -3033,6 +3562,19 @@
           "type": "integer",
           "minimum": 5,
           "maximum": 600
+        },
+        "nodeId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "pendingInput.nodeId. 다른 단계로 넘어갔으면 입력을 보내지 않습니다."
+        },
+        "view": {
+          "type": "string",
+          "enum": [
+            "page",
+            "detail"
+          ],
+          "description": "page는 현재 입력과 실행 버전에 지정된 결과만 표시합니다. detail(기본)은 기존 실행 상세입니다."
         }
       },
       "required": [

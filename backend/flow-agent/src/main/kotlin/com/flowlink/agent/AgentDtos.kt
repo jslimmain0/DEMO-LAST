@@ -47,7 +47,15 @@ data class AgentTaskView(
     val request: AgentNodeRequest? = null, val claimToken: String? = null,
     val result: NodeResult? = null, val durationMs: Long = 0,
 )
-data class AgentRuntimeCapabilities(val schemaVersions: List<Int> = emptyList(), val features: Map<String, String> = emptyMap())
+data class AgentRuntimeCapabilities(val schemaVersions: List<Int> = emptyList(), val features: Map<String, String> = emptyMap()) {
+    companion object {
+        // 누락된 구형 claim의 기본값은 계속 미확인이다. 현재 실행기가 보낼 때만 명시한다.
+        fun current() = AgentRuntimeCapabilities(
+            com.flowlink.protocol.ProtocolCapabilities.schemaVersions,
+            com.flowlink.protocol.ProtocolCapabilities.features + ("appScheme" to "supported")
+        )
+    }
+}
 data class AgentClaim(val deviceId: String, val runtimeCapabilities: AgentRuntimeCapabilities? = null)
 data class AgentLease(val deviceId: String, val claimToken: String)
 data class AgentCompletion(val deviceId: String, val claimToken: String, val result: NodeResult, val durationMs: Long = 0)

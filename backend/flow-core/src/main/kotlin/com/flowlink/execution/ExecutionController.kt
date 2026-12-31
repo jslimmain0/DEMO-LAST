@@ -73,6 +73,9 @@ class ExecutionController(private val service: ExecutionService, private val moc
     @GetMapping("/executions/{id}")
     fun get(@PathVariable id: UUID): Any = mockTrials?.get(id) ?: service.get(id)
 
+    @GetMapping("/executions/{id}/page")
+    fun page(@PathVariable id: UUID, @RequestParam workspaceId: String) = service.page(id, workspaceId)
+
     /**
      * 실행 이력 조회. 파라미터가 없으면 최근순(기존 동작), status/flowId/from/to/offset 중 하나라도 있으면 필터 조회.
      * from/to 는 epoch millis(쿼리 파라미터 Instant 변환 이슈 회피).

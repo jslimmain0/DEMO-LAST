@@ -17,6 +17,18 @@ object FlowSchemaGuide {
   서버 환경을 선택하면 해당 서버 환경 시크릿을 공통 위에 적용한다. 시크릿 원문·서버 계정·resourceIdentity를 graph에 넣지 않는다.
 - PC가 보낸 요청 본문은 디버깅에 표시되지만 시크릿은 가린다. 실제 전송 값은 유지하고 서버/PC 경계의 허용 출력 정책은 유지한다.
 
+## 워크플로 페이지
+- flow_get(view=page)로 입력 순서와 결과 후보를 읽는다. flow_update(id,page={})로 시작 노드에 workScreen을 만든다.
+- 페이지의 단계는 연결된 input 노드에서 온다. waitFields를 workScreen.fields에 다시 넣지 않는다. 기존 @input만 유지한다.
+- 입력 형식은 string, textarea, date, boolean, json, number, select, radio, multiselect 중 하나다.
+  숫자 예시 {"key":"amount","label":"결제 금액","type":"number","min":1,"integer":true,"required":true}
+  선택 예시 {"key":"method","label":"결제 수단","type":"radio","options":[{"label":"카드","value":"01"},{"label":"계좌","value":"02"}]}
+  단일 선택은 문자열 코드, 복수 선택은 코드 배열로 execution_resume에 전달한다. 코드가 없으면 이름을 쓴다.
+- 앱 스킴은 HTTP 노드에 appScheme={"responseKey":"data.appUrl"}로 지정한다. 처음에는 Android이며 userAgent로 바꿀 수 있다.
+  브라우저 요청은 지원하지 않는다. 앱 승인과 QR 확인은 실행 화면에서 한다. 페이지 크기는 바꾸지 않는다.
+- workScreen.results는 [{"node":"pay","key":"approvalNo","label":"승인 번호"}] 형태다. 시크릿 경로를 결과에 넣지 않는다.
+  결제 예시와 부분 편집은 flowlink_guide(topic=page), 실행 당시의 페이지 결과는 execution_get(view=page)로 확인한다.
+
 Edge: {"id":"e1", "from":"<nodeId>", "to":"<nodeId>", "fromPort":"out"}
 - fromPort default "out" → OMIT for normal nodes. IF node: two edges with "true" and "false".
   SWITCH node: fromPort = a track id from switchPorts[].id.

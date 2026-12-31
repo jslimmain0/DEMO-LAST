@@ -14,6 +14,18 @@ class TokenResolverTest {
     private val json = JsonService(ObjectMapper())
     private val resolver = TokenResolver(json)
 
+    @Test fun inputMessageHidesSecretPathsWithoutChangingRequestBindings() {
+        val node = com.fasterxml.jackson.module.kotlin.jacksonObjectMapper().readValue(
+            """{"id":"pay","type":"http","outputs":[{"key":"auth.token","type":"secret"}]}""",
+            com.flowlink.core.graph.GraphNode::class.java)
+        val ctx = ExecutionContext()
+        ctx.putSeed("secret",mapOf("apiKey" to "test-secret"))
+        ctx.putOutput("pay", mapOf("auth" to mapOf("token" to "private-value"), "amount" to 32000, "echo" to "test-secret"))
+        val template = "{{ amount@pay }}원 {{ apiKey@secret }} {{ auth.token@pay }} {{ auth }} {{ echo@pay }}"
+        assertEquals("32000원 •••••• •••••• •••••• ••••••", resolver.resolveInputMessage(template, ctx, mapOf("pay" to node)))
+        assertEquals("test-secret private-value", resolver.resolveTokens("{{ apiKey@secret }} {{ auth.token@pay }}", ctx))
+    }
+
     @Test
     fun explicitSourceToken() {
         val ctx = ExecutionContext()

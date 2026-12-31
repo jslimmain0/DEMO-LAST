@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
+import com.flowlink.common.error.BadRequestException
 import com.flowlink.common.error.NotFoundException
 import com.flowlink.common.json.JsonService
 import com.flowlink.common.tenant.TenantContext
@@ -13,6 +14,7 @@ import com.flowlink.core.graph.GraphNode
 import com.flowlink.core.graph.GraphValidator
 import com.flowlink.core.repository.FlowRepository
 import com.flowlink.core.repository.FlowVersionRepository
+import com.flowlink.definition.dto.AuthorFlowRequest
 import com.flowlink.definition.dto.CreateFlowRequest
 import com.flowlink.definition.dto.FlowDetail
 import com.flowlink.definition.dto.FlowSummary
@@ -127,6 +129,51 @@ class FlowService(
 
     @Transactional(readOnly = true)
     fun get(id: UUID): FlowDetail = toDetail(loadFlow(id))
+
+    @Transactional(readOnly = true)
+    fun page(id: UUID, workspaceId: String): Map<String, Any?> {
+        val flow = loadFlow(id)
+        if (flow.archived || flow.workspaceId != workspace.resolveId(workspaceId)) throw NotFoundException.of("Flow", id)
+        val plan = FlowPage(json, validator).prepare(currentGraph(flow), flow.name, null, workspace.localRuntime)
+        return mapOf("flowId" to id, "currentVersion" to flow.currentVersion, "page" to plan.preview)
+    }
+
+    /** 미리보기와 저장은 같은 검사를 거친다. 생성·페이지 편집 시 빈 초안이나 중간 버전을 남기지 않는다. */
+    @Transactional
+    fun author(req: AuthorFlowRequest): Map<String, Any?> {
+        val space = workspace.resolveId(req.workspaceId)
+        workspace.requireWrite(workspace.currentUsername(), space)
+        val flow = req.id?.let { id ->
+            val row = if (req.dryRun) loadFlow(id) else flowRepo.locked(id)
+            row?.takeIf { it.tenantId == tenant() && !it.archived && it.workspaceId == space }
+                ?: throw NotFoundException.of("Flow", id)
+        }
+        if (req.expectedVersion != null && req.expectedVersion != flow?.currentVersion)
+            throw org.springframework.dao.OptimisticLockingFailureException("워크플로 버전이 달라졌습니다.")
+        val current = flow?.let { currentGraph(it) }
+        val name = flow?.name ?: req.name?.trim()?.takeIf { it.isNotEmpty() }
+            ?: throw BadRequestException("새 워크플로 이름이 필요합니다.")
+        if (flow == null) requireFolderInWorkspace(req.folderId, space)
+        else if (req.folderId != null || req.name != null) throw BadRequestException("이름과 폴더는 별도로 변경하세요.")
+        val graph = req.graph ?: current ?: throw BadRequestException("새 워크플로는 graph가 필요합니다.")
+        val plan = FlowPage(json, validator).prepare(graph, name, req.page, workspace.localRuntime)
+        val changed = current != plan.graph
+        var saved = flow
+        var version: FlowVersionSummary? = null
+        if (changed && !req.dryRun) {
+            if (flow == null) {
+                saved = createInternal(name, null, json.toJson(plan.graph), req.note, req.folderId, currentUser())
+                saved.workspaceId = space
+                version = FlowVersionSummary.from(requireNotNull(currentSnapshot(saved)))
+            } else {
+                // 메타데이터만 이름을 바꾼 흐름에 이전 그래프 이름을 다시 덮어쓰지 않는다.
+                if (req.graph == null && plan.graph.has("name")) plan.graph.put("name", name)
+                version = saveVersion(flow.id, plan.graph, req.note)
+            }
+        }
+        return mapOf("flowId" to saved?.id, "currentVersion" to saved?.currentVersion, "version" to version,
+            "dryRun" to req.dryRun, "changed" to changed, "saved" to (version != null), "page" to plan.preview)
+    }
 
     @Transactional
     fun create(req: CreateFlowRequest): FlowDetail {
@@ -262,7 +309,7 @@ class FlowService(
 
     private fun createInternal(
         name: String, description: String?, initialGraphJson: String,
-        note: String?, folderId: UUID?
+        note: String?, folderId: UUID?, createdBy: String? = null
     ): Flow {
         var flow = Flow.create(tenant(), name, description)
         // 할당식 UUID 엔티티는 save()가 merge로 동작하므로, save 이후의 변경이 누락되지 않도록
@@ -271,7 +318,7 @@ class FlowService(
         flow.currentVersion = 1
         flow.folderId = folderId
         flow = flowRepo.saveAndFlush(flow)
-        val v1 = FlowVersion.create(flow.id, 1, name, initialGraphJson, note, null)
+        val v1 = FlowVersion.create(flow.id, 1, name, initialGraphJson, note, createdBy)
         versionRepo.save(v1)
         return flow
     }

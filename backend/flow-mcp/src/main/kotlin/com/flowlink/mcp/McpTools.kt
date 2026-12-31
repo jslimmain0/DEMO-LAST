@@ -63,6 +63,9 @@ class McpTools(private val mapper: ObjectMapper, private val rest: McpRestClient
         fun api(method: String, path: String, body: Any? = null, query: Map<String, String?> = emptyMap()): JsonNode = rest.api(c, method, path, body?.let { mapper.valueToTree(it) }, query)
         fun get(path: String) = api("GET", path)
         fun id() = enc(a.path("id").asText())
+        val pageView = a.path("view").asText() == "page"
+        if (pageView && c.target == "local" && name in setOf("flow_get", "execution_get", "flow_run", "execution_resume"))
+            requireCapabilities(c, "local", listOf("workflowPage"))
         fun mock() = named(get("/mock-servers"), a.path("slug").asText(), listOf("slug"), "Mock")
         fun mockPath() = "/mock-servers/${mock().path("id").asText()}"
         fun protocol(): JsonNode = named(get("/protocols"), a.text("id") ?: a.text("name") ?: "", listOf("id", "name"), "프로토콜")
@@ -88,10 +91,11 @@ class McpTools(private val mapper: ObjectMapper, private val rest: McpRestClient
             "flowlink_update_status" -> return mapOf("release" to rest.api(c.copy(target = "server", workspaceId = null), "GET", "/distribution"),
                 "local" to runtimeCapabilities(c, "local"), "안내" to "release는 배포 버전이며 local.installedVersion은 온라인 PC가 직접 보고한 버전입니다. 미연결·unknown을 최신으로 추정하지 않습니다. 설치는 Windows 앱에서 시작하세요.")
             "flowlink_guide" -> {
-                val schemas = rest.api(c.copy(target = "server", workspaceId = null), "GET", "/schemas")
                 val topic = a.path("topic").asText()
+                if (topic == "page") return McpPages.GUIDE
+                val schemas = rest.api(c.copy(target = "server", workspaceId = null), "GET", "/schemas")
                 val selected = if (topic == "all") schemas else schemas.path(if (topic == "nodes") "flow" else topic)
-                val layoutGuide = if (topic in setOf("all", "nodes", "flow")) "\n\n${McpGraphLayout.GUIDE}" else ""
+                val layoutGuide = if (topic in setOf("all", "nodes", "flow")) "\n\n${McpGraphLayout.GUIDE}\n\n${McpPages.GUIDE}" else ""
                 return render(selected) + layoutGuide + "\n\nMCP는 중앙 서버에만 있습니다. ${McpConfiguration.RESOURCE_GUIDE} ${McpConfiguration.TCP_GUIDE} ${McpConfiguration.AUTHORING_GUIDE} pendingAgent UNKNOWN은 재실행하지 말고 결과를 확인하세요. FORM은 실제 사용자 화면 작업이 필요하며 MCP는 팝업 성공을 가장하지 않습니다."
             }
             "workspace_list" -> return get("/workspaces")
@@ -127,9 +131,21 @@ class McpTools(private val mapper: ObjectMapper, private val rest: McpRestClient
                 return api("POST", "/protocols/preview", fields("key", "values", "environment", "direction", "frameDirection", "action", "phase", "transactionKey", "requestFields", "responseFields", "bytesB64").apply { set<JsonNode>("spec", spec); if (!has("values")) set<JsonNode>("values", mapper.createObjectNode()) })
             }
             "protocol_delete" -> { api("DELETE", "/protocols/${protocol().path("id").asText()}"); return "삭제됨" }
-            "mock_list" -> return mockList(c, a.text("workspace"))
-            "mock_get" -> return get(mockPath())
+            "mock_list" -> return mockList(c, a)
+            "mock_get" -> {
+                val detail = get(mockPath())
+                return when {
+                    detail.hasNonNull("folderId") -> folderIndex(c).withPath(detail)
+                    detail.has("folderId") || c.target == "server" -> McpFolderIndex(emptyList()).withPath(detail)
+                    else -> detail
+                }
+            }
             "mock_upsert" -> {
+                if (!a.has("spec")) return moveMocks(c, a)
+                require(!a.has("slugs")) { "여러 Mock을 이동할 때는 slugs와 folder만 지정하세요." }
+                val hasFolder = a.hasNonNull("folder")
+                if (hasFolder && c.target == "local") requireCapabilities(c, "local", listOf("mockFolders"))
+                val destination = if (hasFolder) folder(c, a.text("folder")) else null
                 val matches = get("/mock-servers").filter { it.path("slug").asText() == a.path("slug").asText() }
                 require(matches.size <= 1) { "Mock slug가 겹칩니다. workspace를 지정하세요" }
                 val previous = matches.singleOrNull()?.let { get("/mock-servers/${it.path("id").asText()}").path("spec") }
@@ -141,11 +157,16 @@ class McpTools(private val mapper: ObjectMapper, private val rest: McpRestClient
                 }
                 spec.text("envSource")?.let { require(it in setOf("local", "server") && (c.target == "local" || it == "server")) { "서버 Mock은 서버 환경만 사용할 수 있습니다. PC Mock은 local/server를 선택하세요" } }
                 require(!spec.hasNonNull("resourceIdentity")) { "resourceIdentity는 서버 소유 metadata입니다" }
-                val body = fields("name", "slug", "type", "enabled").apply { set<JsonNode>("spec", spec); put("workspaceId", c.workspaceId) }
+                val body = fields("name", "slug", "type", "enabled").apply {
+                    set<JsonNode>("spec", spec)
+                    put("workspaceId", c.workspaceId)
+                    if (destination != null) put("folderId", destination.text("id"))
+                    else if (hasFolder) put("clearFolder", true)
+                }
                 val checked = api("POST", "/mock-servers/validate", body)
                 if (!checked.path("valid").asBoolean()) throw McpApiException(400, "Mock 검증 실패", checked)
-                if (a.path("dryRun").asBoolean()) return checked
-                return api("POST", "/mock-servers/upsert", body)
+                val result = if (a.path("dryRun").asBoolean()) checked else api("POST", "/mock-servers/upsert", body)
+                return if (hasFolder) (result.deepCopy<JsonNode>() as ObjectNode).put("folderPath", destination?.text("path") ?: "/") else result
             }
             "mock_preview" -> return api("POST", "/mock-servers/preview", fields("slug", "spec", "type", "protocolSpec", "environment", "request").apply { put("workspaceId", c.workspaceId) })
             "mock_send" -> {
@@ -192,23 +213,27 @@ class McpTools(private val mapper: ObjectMapper, private val rest: McpRestClient
             "codec_try" -> return api("POST", "${mockPath()}/codec-try", fields("codec", "side", "message", "headers", "contentType", "environment"))
             "flow_list" -> {
                 val list = get("/flows")
-                val fs = folders(c).associate { it.path("id").asText() to it.path("path").asText() }
-                val selectedFolder = if (a.hasNonNull("folder")) folder(c, a.text("folder"))?.path("id")?.asText() else null
-                return list.filter { !a.hasNonNull("folder") || it.text("folderId") == selectedFolder }.map { row -> (row.deepCopy<JsonNode>() as ObjectNode).apply { put("folderPath", fs[row.path("folderId").asText()] ?: "/") } }
+                val fs = folderIndex(c)
+                val selected = a.text("folder")?.let { fs.selection(it, a.path("recursive").asBoolean()) }
+                return list.filter { selected == null || it.text("folderId") in selected }.map(fs::withPath)
             }
-            "flow_get" -> return get("/flows/${id()}")
+            "flow_get" -> return get("/flows/${id()}" + if (pageView) "/page" else "")
             "flow_upsert" -> {
                 var flowId = a.text("id")
                 val graph = McpGraphLayout.forSave(a.path("graph"), flowId == null, a.text("layout")).deepCopy<JsonNode>() as? ObjectNode ?: error("graph는 JSON 객체여야 합니다")
                 // 새 워크플로 행을 만들기 전에 확인한다. 이전 버전에 있던 입력은 재작성하지 않는다.
-                val inputKeys = McpRunInputs.keys(graph)
-                val previous = if (flowId != null && (inputKeys.isNotEmpty() || !graph.has("resourceWorkspaceId")))
-                    get("/flows/${enc(flowId)}").path("graph") else null
+                val author = a.hasNonNull("page") || a.hasNonNull("expectedVersion") || a.has("dryRun") || McpPages.needsAuthoring(graph)
+                val inputKeys = McpRunInputs.keys(graph) + McpRunInputs.pageKeys(a.path("page"))
+                val detail = if (flowId != null && (author || inputKeys.isNotEmpty() || !graph.has("resourceWorkspaceId")))
+                    get("/flows/${enc(flowId)}") else null
+                val previous = detail?.path("graph")
                 McpRunInputs.checkSave(inputKeys, previous)
+                McpRunInputs.checkPageFields(graph, previous)
                 if (!graph.has("resourceWorkspaceId")) {
                     if (flowId == null) graph.put("resourceWorkspaceId", "public")
                     else previous?.get("resourceWorkspaceId")?.let { graph.set<JsonNode>("resourceWorkspaceId", it) }
                 }
+                if (author) return authorFlow(c, a, graph, detail)
                 if (flowId == null) {
                     require(!a.text("name").isNullOrBlank()) { "name 또는 id가 필요합니다" }
                     flowId = api("POST", "/flows", mapOf("name" to a.text("name"), "folderId" to folder(c, a.text("folder"))?.text("id"), "workspaceId" to c.workspaceId)).path("id").asText()
@@ -218,6 +243,16 @@ class McpTools(private val mapper: ObjectMapper, private val rest: McpRestClient
             }
             "flow_update" -> {
                 val path = "/flows/${id()}"
+                if (a.hasNonNull("page")) {
+                    require(listOf("name", "description", "folder", "graph").none(a::has)) {
+                        "페이지 편집과 워크플로 이름·설명·폴더·그래프 변경은 따로 요청하세요."
+                    }
+                    val incoming = McpRunInputs.pageKeys(a.path("page"))
+                    val detail = if (incoming.isEmpty()) null else get(path)
+                    McpRunInputs.checkSave(incoming, detail?.path("graph"))
+                    return authorFlow(c, a, null, detail)
+                }
+                require(listOf("dryRun", "expectedVersion", "page", "note").none(a::has)) { "페이지 편집은 page에 변경할 항목을 지정하세요." }
                 val detail = get(path)
                 if (a.hasNonNull("name") || a.hasNonNull("description")) api("PATCH", path, fields("name", "description"))
                 if (a.hasNonNull("folder")) api("PUT", "$path/folder", mapOf("folderId" to folder(c.copy(workspaceId = detail.path("workspaceId").asText("public")), a.text("folder"))?.text("id")))
@@ -230,31 +265,43 @@ class McpTools(private val mapper: ObjectMapper, private val rest: McpRestClient
                 val flowId = if (name == "node_run") a.path("flowId").asText() else a.path("id").asText()
                 val body = fields("input", "envName", "upstream", "envSource")
                 if (name == "node_run") body.put("onlyNodeId", a.path("nodeId").asText())
-                val started = startRun(c, flowId, body)
-                return waitDone(c, started, a.path("timeoutSec").asInt(120))
+                val started = startRun(c, flowId, body, pageView)
+                return waitDone(c, started, a.path("timeoutSec").asInt(120), pageView)
             }
-            "execution_get" -> return executionOutput(get("/executions/${id()}"), a.path("full").asBoolean())
+            "execution_get" -> {
+                require(!pageView || !a.path("full").asBoolean()) { "페이지 요약과 전체 로그를 따로 조회하세요." }
+                return if (pageView) executionPage(c, a.path("id").asText())
+                else executionOutput(get("/executions/${id()}"), a.path("full").asBoolean())
+            }
             "execution_list" -> return api("GET", "/executions", query = mapOf("flowId" to a.text("flowId"), "status" to a.text("status"), "limit" to a.path("limit").asInt(20).toString()))
             "execution_resume" -> {
                 val ex = get("/executions/${id()}")
+                fun current(): Any = if (pageView) executionPage(c, a.path("id").asText()) else executionOutput(ex, false)
                 val pending = listOf("pendingAgent", "pendingInput", "pendingForm", "pendingClient", "pendingWait").firstNotNullOfOrNull { ex.get(it)?.takeUnless(JsonNode::isNull) }
-                    ?: return executionOutput(ex, false)
+                    ?: return current()
+                require(!a.hasNonNull("nodeId") || a.text("nodeId") == pending.text("nodeId")) {
+                    "대기 단계가 바뀌었습니다. execution_get에서 현재 nodeId를 확인하세요."
+                }
+                require(!a.hasNonNull("values") || ex.hasNonNull("pendingInput") && !a.path("abort").asBoolean()) {
+                    "values는 사용자 입력 대기 중에만 제출할 수 있습니다."
+                }
                 val body = mapper.createObjectNode().put("nodeId", pending.path("nodeId").asText())
                 when {
                     a.path("abort").asBoolean() -> { body.put("aborted", true); body.put("error", "MCP에서 중단") }
-                    ex.hasNonNull("pendingAgent") || ex.hasNonNull("pendingWait") -> return executionOutput(ex, false)
-                    ex.hasNonNull("pendingInput") -> body.set<JsonNode>("formValues", a.get("values") ?: mapper.createObjectNode())
-                    ex.hasNonNull("pendingForm") -> return mapOf("execution" to executionOutput(ex, false), "안내" to "폼은 Windows 앱 화면에서 실제로 제출하세요. 팝업을 열지 않은 채 성공으로 재개하지 않습니다.")
+                    ex.hasNonNull("pendingAgent") || ex.hasNonNull("pendingWait") -> return current()
+                    ex.hasNonNull("pendingInput") -> body.set<JsonNode>("formValues", McpInputAnswers.checked(pending, a.get("values")))
+                    ex.hasNonNull("pendingForm") -> return current()
                     else -> {
                         val response = httpRequest(c, pending.deepCopy<ObjectNode>().apply { put("executionAgent", "local") })
                         listOf("status", "body", "error").forEach { key -> response.get(key)?.let { body.set<JsonNode>(key, it) } }
                     }
                 }
-                return waitDone(c, api("POST", "/executions/${id()}/resume", body), a.path("timeoutSec").asInt(120))
+                return waitDone(c, api("POST", "/executions/${id()}/resume", body), a.path("timeoutSec").asInt(120), pageView)
             }
             "execution_rerun" -> {
                 val ex = get("/executions/${id()}")
-                val localNeeded = c.target == "server" && needsPc(runGraph(c, ex.path("flowId").asText(), ex.text("flowVersionId")), conservativePublic = true)
+                val graph = runGraph(c, ex.path("flowId").asText(), ex.text("flowVersionId"))
+                val localNeeded = c.target == "server" && needsPc(graph, conservativePublic = true)
                 val started = rest.api(c, "POST", "/executions/${id()}/rerun", viaPc = c.target == "local" || localNeeded, remoteOnPc = localNeeded)
                 return waitDone(c, started, a.path("timeoutSec").asInt(120))
             }
@@ -309,11 +356,34 @@ class McpTools(private val mapper: ObjectMapper, private val rest: McpRestClient
         return rest.api(c.copy(target = location, workspaceId = if (location == c.target) c.workspaceId else null), "POST", "/agent/http-request", body)
     }
 
+    private fun authorFlow(c: McpInvocation, args: ObjectNode, graph: ObjectNode?, detail: JsonNode?): JsonNode {
+        if (c.target == "local") requireCapabilities(c, "local", listOf("workflowPage"))
+        val body = mapper.createObjectNode().put("workspaceId", c.workspaceId)
+            .put("note", args.text("note") ?: "mcp").put("dryRun", args.path("dryRun").asBoolean())
+        if (args.hasNonNull("id")) {
+            body.put("id", args.text("id"))
+            (args.get("expectedVersion") ?: detail?.get("currentVersion"))?.let { body.set<JsonNode>("expectedVersion", it) }
+        } else {
+            require(graph != null && !args.text("name").isNullOrBlank()) { "새 워크플로에는 name과 graph가 필요합니다." }
+            require(!args.hasNonNull("expectedVersion")) { "expectedVersion은 기존 워크플로에만 사용하세요." }
+            body.put("name", args.text("name"))
+            folder(c, args.text("folder"))?.let { body.put("folderId", it.text("id")) }
+        }
+        if (graph != null) body.set<JsonNode>("graph", graph)
+        args.get("page")?.let { body.set<JsonNode>("page", it) }
+        val result = rest.api(c, "POST", "/flows/author", body)
+        return (result.deepCopy<JsonNode>() as ObjectNode).put("target", c.target).put("workspace", c.workspaceId)
+    }
+
     private fun runtimeCapabilities(c: McpInvocation, target: String): JsonNode = try {
-        rest.api(c.copy(target = target, workspaceId = null), "GET", "/runtime/capabilities")
+        val result = rest.api(c.copy(target = target, workspaceId = null), "GET", "/runtime/capabilities").deepCopy<ObjectNode>()
+        val features = result["features"] as? ObjectNode ?: result.putObject("features")
+        for (key in pageFeatures) if (!features.hasNonNull(key)) features.put(key, "unknown")
+        result
     } catch (e: Exception) {
         mapper.valueToTree(mapOf("available" to false, "installedVersion" to null, "schemaVersions" to emptyList<Int>(),
-            "features" to listOf("transactionFraming", "transactionAck", "ackLengthOnly", "ackMessageTemplates", "ackFieldValidation", "binaryIntegers", "mockPreview").associateWith { "unknown" },
+            "features" to (listOf("transactionFraming", "transactionAck", "ackLengthOnly", "ackMessageTemplates",
+                "ackFieldValidation", "binaryIntegers", "mockPreview") + pageFeatures).associateWith { "unknown" },
             "code" to if ((e as? McpApiException)?.status == 503) "LOCAL_AGENT_OFFLINE" else "CAPABILITY_UNKNOWN", "checkedAt" to java.time.Instant.now().toString()))
     }
 
@@ -322,14 +392,14 @@ class McpTools(private val mapper: ObjectMapper, private val rest: McpRestClient
         val reported = runtimeCapabilities(c, target)
         for (feature in required) {
             val state = reported.path("features").path(feature).asText("unknown")
-            require(state == "supported") { "${if (state == "unsupported") "UNSUPPORTED_CAPABILITY" else "CAPABILITY_UNKNOWN"}: $target 실행기의 $feature 지원을 확인하세요. 요청은 전송하지 않았습니다." }
+            require(state == "supported") { "${if (state == "unsupported") "UNSUPPORTED_CAPABILITY" else "CAPABILITY_UNKNOWN"}: $target 실행기의 $feature 지원을 확인하세요. ${if (target == "local") "Windows 앱의 연결과 업데이트를 확인하세요. " else ""}요청은 전송하지 않았습니다." }
         }
     }
 
-    private fun startRun(c: McpInvocation, flowId: String, body: ObjectNode): JsonNode {
-        val graph = runGraph(c, flowId)
-        val tcpNodes = graph.path("nodes").filter { it.path("type").asText().equals("tcp", true) }
-        if (tcpNodes.isNotEmpty() && graph.path("resourceWorkspaceId").asText() == "public") {
+    private fun startRun(c: McpInvocation, flowId: String, body: ObjectNode, pageView: Boolean = false): JsonNode {
+        val graph = runGraph(c, flowId, run = body)
+        val tcpNodes = graph.nodes.filter { it.path("type").asText().equals("tcp", true) }
+        if (tcpNodes.isNotEmpty() && graph.publicResources) {
             val protocols = rest.api(c.copy(target = "server", workspaceId = "public"), "GET", "/protocols")
             for (node in tcpNodes) {
                 val reference = node.path("protocolId").asText()
@@ -337,7 +407,7 @@ class McpTools(private val mapper: ObjectMapper, private val rest: McpRestClient
                 requireCapabilities(c, node.path("executionAgent").asText(c.target), protocol?.path("requiredCapabilities")?.map { it.asText() }.orEmpty())
             }
         }
-        if (body.hasNonNull("envSource") || graph.path("resourceWorkspaceId").asText() == "public") {
+        if (body.hasNonNull("envSource") || graph.publicResources) {
             val source = body.text("envSource") ?: c.target
             require(source in setOf("local", "server")) { "envSource는 local 또는 server여야 합니다" }
             body.put("envSource", source); body.put("resourceWorkspaceId", "public")
@@ -354,41 +424,93 @@ class McpTools(private val mapper: ObjectMapper, private val rest: McpRestClient
             }
             body.set<JsonNode>("env", vars)
         }
-        val pc = c.target == "server" && (body.text("envSource") == "local" || needsPc(graph))
+        val pc = c.target == "server" && (body.text("envSource") == "local" || needsPc(graph, pageView = pageView))
         return rest.api(c, "POST", "/flows/${enc(flowId)}/runs", body, viaPc = c.target == "local" || pc, remoteOnPc = pc)
     }
 
-    private fun runGraph(c: McpInvocation, flowId: String, versionId: String? = null): JsonNode {
-        val detail = rest.api(c, "GET", "/flows/${enc(flowId)}")
+    private data class RunGraph(val nodes: List<JsonNode>, val publicResources: Boolean)
+
+    private fun runGraph(c: McpInvocation, flowId: String, versionId: String? = null, run: ObjectNode? = null): RunGraph {
         val graph = if (versionId != null) {
             val versions = rest.api(c, "GET", "/flows/${enc(flowId)}/versions")
             val version = versions.firstOrNull { it.path("id").asText() == versionId }
                 ?: error("원본 실행 버전을 확인하지 못했습니다. 다시 실행하지 않습니다")
             rest.api(c, "GET", "/flows/${enc(flowId)}/versions/${version.path("versionNo").asInt()}")
-        } else detail.path("graph")
-        return graph
+        } else {
+            val detail = rest.api(c, "GET", "/flows/${enc(flowId)}")
+            // 검증 중에 수정된 워크플로가 다른 요청을 보내지 않도록 같은 버전을 실행한다.
+            detail.get("currentVersion")?.takeIf { it.isIntegralNumber }?.let { run?.put("versionNo", it.asInt()) }
+            detail.path("graph")
+        }
+        val nodes = McpPages.runNodes(graph, run?.text("onlyNodeId"))
+        McpPages.requiredForRun(nodes, c.target).forEach { (host, features) ->
+            requireCapabilities(c, host, features.toList())
+        }
+        return RunGraph(nodes, graph.path("resourceWorkspaceId").asText() == "public")
     }
 
-    private fun needsPc(graph: JsonNode, conservativePublic: Boolean = false): Boolean {
-        if (conservativePublic && graph.path("resourceWorkspaceId").asText() == "public") return true
-        return graph.path("nodes").any {
+    private fun needsPc(graph: RunGraph, conservativePublic: Boolean = false, pageView: Boolean = false): Boolean {
+        if (conservativePublic && graph.publicResources) return true
+        return graph.nodes.any {
             val type = it.path("type").asText().lowercase()
-            type in setOf("form", "input") || type in setOf("http", "tcp") && (it.path("executionAgent").asText() == "local" || type == "http" && it.path("reqMode").asText() == "client")
+            // 페이지 입력은 서버가 대기하고 execution_resume으로 받는다. 브라우저·폼·PC 연결은 계속 PC를 거친다.
+            type == "form" || (type == "input" && !pageView) || type in setOf("http", "tcp") &&
+                (it.path("executionAgent").asText() == "local" || type == "http" && it.path("reqMode").asText() == "client")
         }
     }
 
-    private fun mockList(c: McpInvocation, selectedWorkspace: String?): Any {
+    private fun moveMocks(c: McpInvocation, a: ObjectNode): Any {
+        val ref = requireNotNull(a.text("folder")) { "이동할 폴더를 지정하세요. 루트는 / 입니다." }
+        require(listOf("name", "type", "enabled").none(a::has)) { "Mock 폴더 이동과 설정 변경은 따로 요청하세요." }
+        require(a.hasNonNull("slug") xor a.hasNonNull("slugs")) { "slug 또는 slugs 중 하나를 지정하세요." }
+        val slugs = a.text("slug")?.let(::listOf) ?: a.path("slugs").map { it.asText() }
+        require(slugs.isNotEmpty() && slugs.none { it.isBlank() } && slugs.size == slugs.distinct().size) {
+            "이동할 Mock의 slug를 중복 없이 지정하세요."
+        }
+        if (c.target == "local") requireCapabilities(c, "local", listOf("mockFolders"))
+        val fs = folderIndex(c)
+        val dest = fs.resolve(ref)
+        val id = dest?.text("id")
+        val list = rest.api(c, "GET", "/mock-servers").groupBy { it.text("slug") }
+        val selected = slugs.map { slug ->
+            requireNotNull(list[slug]?.singleOrNull()) { "현재 공간에서 Mock을 확인하세요: $slug" }
+        }
+        val changed = selected.filter { it.text("folderId") != id }
+        val dryRun = a.path("dryRun").asBoolean()
+        if (changed.isNotEmpty() && !dryRun) {
+            val body = mapper.createObjectNode().put("folderId", id)
+            body.set<JsonNode>("ids", mapper.valueToTree(changed.map { requireNotNull(it.text("id")) }))
+            rest.api(c, "PUT", "/folders/mock-servers", body)
+        }
+        return mapOf("target" to c.target, "workspace" to c.workspaceId, "folderId" to id,
+            "folderPath" to (dest?.text("path") ?: "/"), "slugs" to slugs, "dryRun" to dryRun,
+            "changed" to changed.map { it.text("slug") }, "moved" to if (dryRun) 0 else changed.size)
+    }
+
+    private fun mockList(c: McpInvocation, a: ObjectNode): Any {
+        val folder = a.text("folder")
+        val selectedWorkspace = a.text("workspace")
+        require(folder != null || !a.path("recursive").asBoolean()) { "하위 폴더까지 조회하려면 folder를 지정하세요." }
         val mocks = mutableListOf<JsonNode>()
         val sources = mutableListOf<Map<String, Any?>>()
-        for (target in listOf("server", "local")) {
+        for (target in if (folder != null) listOf(c.target) else listOf("server", "local")) {
             try {
                 val context = c.copy(target = target, workspaceId = null)
                 val reference = if (target == c.target) selectedWorkspace else null
                 val id = if (target == "server" && reference.isNullOrBlank()) "public" else workspace(context, reference).path("id").asText()
-                val fleet = rest.api(context.copy(workspaceId = id), "GET", "/mock-servers/fleet")
-                mocks += fleet.path("servers").filter { it.path("workspaceId").asText("public") == id }.map { (it.deepCopy<JsonNode>() as ObjectNode).put("target", target) }
+                val scoped = context.copy(workspaceId = id)
+                if (folder != null && target == "local") requireCapabilities(scoped, "local", listOf("mockFolders"))
+                val fleet = rest.api(scoped, "GET", "/mock-servers/fleet")
+                val rows = fleet.path("servers").filter { it.path("workspaceId").asText("public") == id }
+                val fs = if (folder != null || rows.any { it.hasNonNull("folderId") }) folderIndex(scoped) else McpFolderIndex(emptyList())
+                val selected = folder?.let { fs.selection(it, a.path("recursive").asBoolean()) }
+                mocks += rows.filter { selected == null || it.text("folderId") in selected }.map { row ->
+                    val result = if (target == "local" && folder == null && !row.has("folderId")) row.deepCopy<ObjectNode>() else fs.withPath(row)
+                    result.put("target", target)
+                }
                 sources += mapOf("target" to target, "workspaceId" to id, "available" to true)
             } catch (error: Exception) {
+                if (folder != null) throw error
                 sources += mapOf("target" to target, "available" to false, "httpStatus" to (error as? McpApiException)?.status,
                     "안내" to if (target == "local") "온라인 Windows 앱의 연결·개인 공간을 확인하세요" else "서버 목록을 읽지 못했습니다")
             }
@@ -397,7 +519,24 @@ class McpTools(private val mapper: ObjectMapper, private val rest: McpRestClient
         return mapOf("mocks" to mocks, "sources" to sources)
     }
 
-    private fun waitDone(c: McpInvocation, started: JsonNode, seconds: Int): Any {
+    private fun executionPage(c: McpInvocation, id: String): Any {
+        val page = rest.api(c, "GET", "/executions/${enc(id)}/page")
+        val hint = when (page.path("waitingFor").asText()) {
+            "UNKNOWN" -> "실행 결과가 불명확합니다. 자동 재실행하지 마세요."
+            "INPUT" -> "현재 단계의 값만 확인하고 execution_resume에 nodeId, values, view=page를 보내세요."
+            "FORM", "CLIENT" -> "실행 화면에서 실제로 처리하세요."
+            "WAIT", "AGENT" -> "처리 중입니다. execution_get(view=page)로 다시 확인하세요."
+            else -> when (page.path("status").asText()) {
+                "SUCCEEDED" -> "페이지에 지정한 결과는 results에서 확인하세요."
+                "FAILED", "CANCELLED" -> "실행이 종료됐습니다. 필요하면 execution_get에서 상세 기록을 확인하세요."
+                else -> "진행 상태는 execution_get(view=page)로 확인하세요."
+            }
+        }
+        return mapOf("execution" to page, "안내" to if (page.path("appSchemeNodes").size() > 0 && page.hasNonNull("pendingInput"))
+            "앱 연결 QR과 승인 여부를 실행 화면에서 확인하세요. $hint" else hint)
+    }
+
+    private fun waitDone(c: McpInvocation, started: JsonNode, seconds: Int, pageView: Boolean = false): Any {
         var ex = started
         val id = ex.path("id").asText()
         val deadline = System.nanoTime() + Duration.ofSeconds(seconds.toLong()).toNanos()
@@ -406,7 +545,12 @@ class McpTools(private val mapper: ObjectMapper, private val rest: McpRestClient
             ex = try { rest.api(c, "GET", "/executions/${enc(id)}") }
             catch (error: Exception) { return mapOf("executionId" to id, "안내" to "실행은 계속될 수 있습니다. 재실행하지 말고 execution_get으로 확인하세요", "조회 오류" to error.message) }
         }
-        return executionOutput(ex, false)
+        if (!pageView) return executionOutput(ex, false)
+        // 실행은 이미 접수됐다. 요약 조회 실패가 재실행이나 원문 로그 노출로 이어지지 않게 한다.
+        return try { executionPage(c, id) } catch (e: Exception) {
+            mapOf("executionId" to id, "status" to ex.path("status").asText(),
+                "안내" to "페이지 요약을 읽지 못했습니다. 재실행하지 말고 execution_get(view=page)로 확인하세요.")
+        }
     }
 
     private fun executionOutput(ex: JsonNode, full: Boolean): Any = mapOf("execution" to (if (full) ex else ex.deepCopy<JsonNode>().apply {
@@ -419,7 +563,7 @@ class McpTools(private val mapper: ObjectMapper, private val rest: McpRestClient
     }), "안내" to when {
         ex.path("pendingAgent").path("status").asText() == "UNKNOWN" -> "결과가 불명확합니다. 자동 재실행하지 마세요."
         ex.hasNonNull("pendingForm") -> "Windows 앱 화면에서 실제 폼 제출이 필요합니다."
-        ex.hasNonNull("pendingInput") -> "execution_resume의 values로 사용자 입력을 전달할 수 있습니다."
+        ex.hasNonNull("pendingInput") -> "현재 입력 단계의 답을 확인한 뒤 execution_resume에 nodeId와 values를 전달하세요. 선택은 문자열 코드, 복수 선택은 코드 배열입니다. 다음 단계의 값은 미리 보내지 마세요."
         ex.hasNonNull("pendingClient") -> "PC 브라우저 호출 대기입니다. execution_resume은 온라인 PC 에이전트에 호출을 위임합니다."
         isPending(ex) -> "진행 중입니다. execution_get으로 확인하세요."
         else -> "상태와 노드별 요청/응답을 확인하세요."
@@ -433,24 +577,12 @@ class McpTools(private val mapper: ObjectMapper, private val rest: McpRestClient
         return named(list, ref, listOf("name"), "워크스페이스", ignoreCase = true)
     }
 
-    private fun folders(c: McpInvocation): List<JsonNode> {
-        val list = rest.api(c, "GET", "/folders").toList()
-        val byId = list.associateBy { it.path("id").asText() }
-        fun path(row: JsonNode, visited: Set<String>): String {
-            val id = row.path("id").asText(); require(id !in visited) { "폴더 경로가 순환합니다" }
-            val parent = byId[row.path("parentId").asText()]
-            return (parent?.let { path(it, visited + id) + "/" } ?: "") + row.path("name").asText()
-        }
-        return list.map { (it.deepCopy<JsonNode>() as ObjectNode).put("path", path(it, emptySet())) }
-    }
+    private fun folderIndex(c: McpInvocation) = McpFolderIndex(rest.api(c, "GET", "/folders"))
+    private fun folders(c: McpInvocation): List<JsonNode> = folderIndex(c).rows
 
     private fun folder(c: McpInvocation, ref: String?): JsonNode? {
-        if (ref.isNullOrBlank() || ref == "/") return null
-        val fs = folders(c)
-        val exact = fs.filter { it.path("id").asText() == ref || it.path("path").asText() == ref }
-        val matches = exact.ifEmpty { fs.filter { it.path("name").asText() == ref } }
-        require(matches.size == 1) { if (matches.isEmpty()) "폴더 없음: $ref" else "폴더 이름이 겹칩니다. 경로 또는 id를 지정하세요: ${matches.joinToString { it.path("path").asText() }}" }
-        return matches.single()
+        if (ref == null || ref == "/") return null
+        return folderIndex(c).resolve(ref)
     }
 
     private fun named(list: JsonNode, ref: String, keys: List<String>, label: String, ignoreCase: Boolean = false): JsonNode {
@@ -464,6 +596,8 @@ class McpTools(private val mapper: ObjectMapper, private val rest: McpRestClient
     private fun enc(value: String) = McpRestClient.segment(value)
 
     companion object {
+        private val pageFeatures = listOf("workflowPage", "inputChoices", "appScheme", "mockFolders")
+
         fun isPending(ex: JsonNode): Boolean = ex.path("status").asText() in setOf("RUNNING", "PENDING") || ex.path("status").asText() == "WAITING" && ex.hasNonNull("pendingAgent") && ex.path("pendingAgent").path("status").asText() != "UNKNOWN"
     }
 }

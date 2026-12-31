@@ -12,6 +12,70 @@ v2 프로토콜은 `transactions`와 독립 `ackMessages`를 보존한다. 거�
 
 v2 `mock_send`는 실제 1회 요청이며 거래·단계·전송 결과·executionId를 반환한다. 이미 받은 응답은 마지막 ACK 실패 때도 보존한다. 시험 이력은 메모리 최근 1000건·JSON 합계 32MB로 앱 재시작 후 조회할 수 없으며 DB 워크플로 이력과 별도다. UNKNOWN은 해당 executionId로 `execution_get`을 조회하고 자동 재전송하지 않는다. 실제 앱/통신사 업무 전체 호환성을 시험 성공으로 추정하지 않는다.
 
+## 기존 워크플로를 결제 페이지로 만들기
+
+이 도구들은 중앙 서버 JAR에 포함된다. `Start-Local.cmd`의 테스트 환경은 MCP와 IDE 자동 설정을 끈다. IDE에서 사용하려면 해당 기능이 적용된 중앙 서버에 연결한다. 개인 공간의 페이지 편집과 PC에서 앱 스킴을 요청하는 경우에는 새 데스크톱 실행기도 필요하다.
+
+1. `flow_get`에 `{"id":"워크플로 ID","view":"page"}`를 전달한다. `currentVersion`, 연결 순서의 `inputs`, 공개 가능한 `resultSources`와 HTTP 노드의 `supportsAppScheme`을 확인한다.
+2. 기존 입력을 그대로 쓰려면 `flow_update`에 `{"id":"워크플로 ID","page":{}}`를 전달한다. 새 워크플로는 `flow_upsert`에 `name`, `graph`, `page`를 함께 전달한다. 새 실행 전 입력 `@input`은 만들지 않는다.
+3. 선택지와 결과를 바꿀 때는 아래처럼 필요한 항목만 지정한다. `id`, `nodeId`, `node`, `expectedVersion`은 조회값으로 바꾼다. `dryRun`을 생략하면 한 번에 저장한다. 미리보기 뒤 다른 버전이 저장되면 409가 반환된다. 변경 내용을 다시 확인한다.
+
+```json
+{
+  "id": "워크플로 ID",
+  "expectedVersion": 3,
+  "dryRun": true,
+  "page": {
+    "title": "결제 승인",
+    "submit": "승인 요청",
+    "inputs": [{
+      "nodeId": "order",
+      "fields": [
+        {"key": "amount", "label": "결제 금액", "type": "number", "integer": true, "min": 1, "required": true},
+        {"key": "method", "label": "결제 수단", "type": "radio", "options": [{"label": "카드", "value": "01"}, {"label": "계좌", "value": "02"}]},
+        {"key": "benefits", "label": "혜택", "type": "multiselect", "required": false, "options": [{"label": "쿠폰", "value": "C"}, {"label": "적립", "value": "P"}]}
+      ]
+    }],
+    "appSchemes": [{"nodeId": "pay", "responseKey": "appScheme"}],
+    "results": [{"node": "pay", "key": "orderId", "label": "주문 번호"}]
+  }
+}
+```
+
+- 페이지 입력 순서는 연결된 노드에서 결정한다. 분기별 단계 수는 계산할 수 있을 때 `inputStepRange`로 표시한다. 입력은 `nodeId`와 `key` 단위로 병합한다. `options`와 `results`는 지정한 목록으로 교체한다. 새 입력 키를 API에 보내려면 HTTP 요청에서 해당 입력 노드의 값에 연결한다.
+- 앱 스킴은 지정한 HTTP 노드의 요청에만 적용한다. 최초 User-Agent는 Android다. `userAgent`에 직접 지정하고 `null`로 초기화한다. `{"nodeId":"pay","enabled":false}`로 해제한다. QR 확인과 앱 승인은 실행 화면에서 진행한다. 브라우저 요청은 지원하지 않는다.
+- `page: {"remove":true}`는 시작 노드의 페이지 설정만 지운다. 입력 노드와 HTTP 노드의 앱 스킴은 유지한다. 워크플로 이름이나 폴더는 페이지 편집과 별도로 변경한다.
+
+### 실행과 결과
+
+`flow_run`에서 `{"id":"워크플로 ID","envSource":"server","envName":"dev","view":"page"}`처럼 환경을 한 번 선택한다. 개인 공간의 흐름은 `target:"local"`을 지정한다. 팀 공간은 `workspace`에 해당 공간 이름이나 ID를 넣는다. 후속 호출에도 같은 위치와 공간을 사용한다.
+
+`pendingInput`이 오면 현재 단계의 답을 확인하고 `execution_resume`으로 전달한다. 다음 값은 전송 형식 예시다.
+
+```json
+{"id":"실행 ID","nodeId":"order","view":"page","values":{"amount":32000,"method":"01","benefits":["C","P"]}}
+```
+
+선택 코드는 문자열, 복수 선택은 문자열 배열이다. 생략 가능한 항목은 키를 빼면 된다. 유일하게 일치하는 이름은 코드로 변환되며 코드가 우선한다. 다음 단계로 넘어가면 이전 `nodeId`의 제출을 거절한다.
+
+서버 공간에서 서버 환경과 서버 요청만 사용하면 `view:"page"` 실행은 입력 노드에서 대기하고 서버가 직접 답을 받는다. PC 환경이나 PC 요청을 쓰는 경우, 브라우저 호출 또는 폼 제출이 있는 경우에는 해당 PC가 온라인이어야 한다.
+
+`execution_get`에 `{"id":"실행 ID","view":"page"}`를 보내면 실행한 버전의 페이지와 현재 단계, 완료 시 `results`를 확인할 수 있다. 상세 기록은 `view`를 생략한다. `UNKNOWN` 또는 조회 실패 시 실행 ID로 확인하고 재전송하지 않는다.
+
+### Mock 폴더
+
+| 작업 | 도구와 인수 |
+|---|---|
+| 하위 폴더까지 조회 | `mock_list {"folder":"결제","recursive":true}` |
+| 두 개를 옮기기 전 확인 | `mock_upsert {"slugs":["pay-app","pay-auth"],"folder":"결제/승인","dryRun":true}` |
+| 하나를 루트로 이동 | `mock_upsert {"slug":"pay-app","folder":"/"}` |
+
+폴더는 `folder_list`에서 찾은 ID나 경로로 지정한다. 폴더 필터는 선택한 저장 위치와 공간에만 적용한다. 이동은 같은 워크스페이스 안에서 한 번에 처리하며 명세 버전과 리스너를 유지한다. 생성·갱신은 `name`, `slug`, `type`, `spec`과 함께 `folder`를 지정한다. 생략하면 기존 위치를 유지한다.
+
+`flowlink_status`에서 `workflowPage`, `inputChoices`, `appScheme`, `mockFolders`를 확인한다. 표시 버전이 같아도 지원 기능이 다를 수 있다. PC 기능이 미확인일 때는 연결 상태와 앱 업데이트를 확인한다.
+
+## 도구 대응표
+
 | 화면 기능 | MCP 작업 |
 |---|---|
 | TCP Mock · 연결 설정 | `protocol_upsert`로 전문 규격을, `mock_upsert`로 리스너·프로토콜 참조를 저장 |

@@ -5,6 +5,7 @@ import com.flowlink.common.text.NowTokens
 import com.flowlink.core.graph.Binding
 import com.flowlink.core.graph.GraphNode
 import com.flowlink.core.graph.NodeField
+import com.flowlink.core.graph.isSecretOutput
 import org.springframework.stereotype.Component
 import java.util.regex.Matcher
 import java.util.regex.Pattern
@@ -63,6 +64,21 @@ class TokenResolver(private val json: JsonService) {
             return resolveTokenObject(m.group(1), m.group(2) != null, m.group(3), ctx)
         }
         return resolveTokens(value, ctx)
+    }
+
+    /** 사용자 질문에는 비밀 토큰을 치환하지 않는다. 실제 요청의 값 해석은 기존 경로를 유지한다. */
+    fun resolveInputMessage(template: String, ctx: ExecutionContext, nodes: Map<String, GraphNode>): String {
+        if ("{{" !in template) return template
+        val safe = TOKEN.matcher(template).replaceAll { match ->
+            val key = match.group(1)
+            val source = match.group(3) ?: ctx.keysReversed().firstOrNull {
+                !it.startsWith("req:") && pickVal(ctx.raw(it), key) != null
+            }
+            if (source == "secret" || nodes[source]?.isSecretOutput(key) == true) "••••••"
+            else Matcher.quoteReplacement(match.group())
+        }
+        val values = (ctx.raw("secret") as? Map<*, *>)?.values?.filterIsInstance<String>().orEmpty()
+        return SecretMasker.mask(resolveTokens(safe, ctx), SecretMasker.variants(values)).orEmpty()
     }
 
     /** 문자열 내 {{토큰}}을 모두 치환. 해석 실패 토큰은 빈 문자열로. */

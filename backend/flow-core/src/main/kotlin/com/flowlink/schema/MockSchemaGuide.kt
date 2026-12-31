@@ -2,6 +2,13 @@ package com.flowlink.schema
 
 object MockSchemaGuide {
     val TEXT: String = """
+## Mock 폴더
+- 폴더는 spec 밖에서 지정한다. folder_list에서 경로 또는 id를 확인한다. folder="/"는 루트다.
+- mock_list(folder="결제", recursive=true)는 선택한 위치와 공간에서 하위 폴더까지 찾는다.
+- mock_upsert({"slugs":["pay-app","pay-auth"],"folder":"결제/승인","dryRun":true})로 이동 대상을 확인한다.
+  이동할 때는 dryRun을 뺀다. 하나만 옮길 때는 slug를 쓴다. 설정 저장에는 name, slug, type, spec을 모두 지정한다.
+  기존 설정을 갱신할 때 folder를 생략하면 위치를 유지한다. 다른 공간으로 옮기려면 가져오기와 내보내기를 사용한다.
+
 ## MockSpec SHAPE
 {"resourceWorkspaceId":"public", "envSource":"local" or "server", "routes": [Route...], "tcp": null, "codec": Codec or null, "environment": "dev" or null}
 - HTTP는 routes, TCP는 tcp를 사용하며 아래 공통 TCP v2 규약을 따른다. 프로토콜 id는 실제 조회값을 쓰고 모르면 등록·선택을 요청한다.

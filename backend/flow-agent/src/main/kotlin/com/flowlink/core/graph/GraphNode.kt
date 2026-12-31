@@ -113,3 +113,18 @@ data class GraphNode(
     fun fieldsOrEmpty(): NodeFields =
         fields ?: NodeFields(emptyList(), emptyList(), emptyList())
 }
+
+/** 앱 주소·결과·입력 안내에서 시크릿 자체와 상위·하위 경로를 모두 제외한다. */
+fun GraphNode.isSecretOutput(key: String): Boolean {
+    fun parts(path: String) = path.trim().split('.', '[', ']').filter { it.isNotEmpty() }
+    val candidate = parts(key)
+    fun overlaps(other: String): Boolean {
+        val secret = parts(other)
+        // 배열 맨 앞의 인덱스를 생략하는 응답 매핑도 같은 경로로 취급한다.
+        val a = if (key.startsWith('[') && !other.startsWith('[')) candidate.drop(1) else candidate
+        val b = if (other.startsWith('[') && !key.startsWith('[')) secret.drop(1) else secret
+        return a.zip(b).all { (left, right) -> left == right }
+    }
+    return outputs.orEmpty().any { it.type == "secret" && it.key?.let(::overlaps) == true } ||
+        vars.orEmpty().any { it.secret && it.key?.let(::overlaps) == true }
+}

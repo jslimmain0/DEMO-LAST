@@ -50,10 +50,19 @@ class MockServerService(
     private val trials: MockTrialStore? = null,
 ) {
 
+    private fun checkFolder(id: UUID?, workspaceId: UUID?) {
+        if (id == null) return
+        val folder = folders.findByIdAndTenantId(id, tenant()).orElse(null)
+        if (folder == null || folder.workspaceId != workspaceId)
+            throw BadRequestException("같은 공간 안의 폴더를 선택하세요.")
+    }
+
     /** 검증과 미리보기는 정의·리스너·상태 저장소에 쓰지 않는다. */
     fun validate(req: MockDtos.PlanRequest): ProtocolDtos.CompilationReport = try {
         val wsId = workspace.resolveId(req.workspaceId)
         workspace.requireRead(workspace.currentUsername(), wsId)
+        if (req.clearFolder && req.folderId != null) throw BadRequestException("폴더와 루트를 동시에 지정할 수 없습니다.")
+        checkFolder(req.folderId, wsId)
         val raw = req.spec ?: throw BadRequestException("검증할 전체 spec이 필요합니다.")
         if (raw.hasNonNull("resourceIdentity")) throw BadRequestException("resourceIdentity는 서버 소유 metadata입니다.")
         val spec = parseSpec(normalizeResourceSpec(raw).toString())
@@ -92,9 +101,12 @@ class MockServerService(
         if (!report.valid) throw ProtocolCompiler.CompileException(report.errors.map { ProtocolCompiler.ValidationError(it.code, it.path ?: "spec", it.message, it.repairHint ?: "규격을 확인하세요.") })
         val wsId = workspace.resolveId(req.workspaceId)
         val slug = req.slug ?: throw BadRequestException("slug가 필요합니다.")
+        workspace.requireWrite(workspace.currentUsername(), wsId)
         val previous = repository.findByTenantIdAndWorkspaceKeyAndSlug(tenant(), resourceWorkspace.key(wsId), slug).orElse(null)
-        val current = previous?.let { toDetail(it) } ?: create(CreateMockServerRequest(req.name ?: slug, slug, req.type, req.workspaceId))
+        val current = previous?.let { toDetail(it) } ?: create(CreateMockServerRequest(
+            req.name ?: slug, slug, req.type, req.workspaceId, req.folderId, req.enabled))
         if (req.type != null && req.type != current.kind) throw BadRequestException("저장된 Mock 종류와 type이 다릅니다.")
+        if (previous != null && (req.folderId != null || req.clearFolder)) previous.folderId = req.folderId
         if (req.enabled == false) repository.findById(current.id).orElseThrow().isEnabled = false
         updateSpec(current.id, req.spec, "mcp")
         if (req.name != null || req.enabled != null) updateMeta(current.id, UpdateMockServerRequest(req.name, req.enabled))
@@ -397,11 +409,8 @@ class MockServerService(
         entity.workspaceId = wsId
         req.enabled?.let { entity.isEnabled = it }
         // 생성과 폴더 지정을 한 트랜잭션에서 검증해 미분류에 일부만 남는 경우를 막는다.
-        req.folderId?.let { id ->
-            val folder = folders.findByIdAndTenantId(id, tenant()).orElse(null)
-            if (folder == null || folder.workspaceId != wsId) throw BadRequestException("같은 공간 안의 폴더를 선택하세요.")
-            entity.folderId = id
-        }
+        checkFolder(req.folderId, wsId)
+        entity.folderId = req.folderId
         val saved = repository.saveAndFlush(entity)
         snapshot(saved, "생성", pinned = false) // v1 = 초기 정의
         tcpRegistry.sync(saved) // TCP 면 pickFreePort 로 고른 빈 포트에 바인딩(충돌 없음)
@@ -786,7 +795,7 @@ class MockServerService(
             m.id, m.name, m.slug, m.kind.name, m.isEnabled, m.updatedAt, m.workspaceId,
             d.routeCount, d.methods, d.paths, d.tcpPort, d.tcpEnabled, d.routeLabels, d.tcpRuleCount,
             d.protocolId?.let { protocolNames[it] }, d.upstream, d.hasCodec, d.environment,
-            last, recent, count, unmatched, m.currentVersionOrZero(), basePath(m), listener(m),
+            last, recent, count, unmatched, m.currentVersionOrZero(), basePath(m), listener(m), m.folderId,
         )
     }
 
@@ -799,7 +808,7 @@ class MockServerService(
         }
         return MockServerDetail(
             m.id, m.name, m.slug, m.kind.name,
-            m.isEnabled, spec, m.createdAt, m.updatedAt, m.workspaceId, m.currentVersionOrZero(), basePath(m), listener(m)
+            m.isEnabled, spec, m.createdAt, m.updatedAt, m.workspaceId, m.currentVersionOrZero(), basePath(m), listener(m), m.folderId
         )
     }
 

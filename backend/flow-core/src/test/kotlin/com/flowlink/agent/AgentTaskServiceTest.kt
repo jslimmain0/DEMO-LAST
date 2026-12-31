@@ -281,6 +281,29 @@ class AgentTaskServiceTest {
         Mockito.verify(executor, Mockito.never()).execute(request)
     }
 
+    @Test fun `앱 스킴을 모르는 PC에는 HTTP 작업을 전달하지 않고 지원 PC만 받는다`() {
+        val unsupported = AgentRuntimeCapabilities(features = mapOf("appScheme" to "unsupported"))
+        for (reported in listOf(null, AgentRuntimeCapabilities(), unsupported, AgentRuntimeCapabilities.current())) {
+            val base = request("local")
+            val req = base.copy(node = base.node.copy(appScheme = com.flowlink.core.graph.AppScheme()))
+            create(req)
+            val claim = tasks.claim(req.taskId, AgentClaim("device-1", reported))
+            if (reported == AgentRuntimeCapabilities.current()) {
+                assertThat(claim.status).isEqualTo("CLAIMED")
+                assertThat(claim.request?.node?.appScheme).isNotNull()
+                assertThat(claim.claimToken).isNotBlank()
+            } else {
+                assertThat(claim.status).isEqualTo("FAILED")
+                assertThat(claim.error).startsWith(if (reported == unsupported) "UNSUPPORTED_CAPABILITY" else "CAPABILITY_UNKNOWN")
+                assertThat(claim.request).isNull()
+                assertThat(claim.claimToken).isNull()
+                val retry = tasks.claim(req.taskId, AgentClaim("device-1", AgentRuntimeCapabilities.current()))
+                assertThat(retry.status).isEqualTo("FAILED")
+                assertThat(retry.request).isNull()
+            }
+        }
+    }
+
     @Test fun `v2 구형 PC 미확인 또는 명시 미지원은 패킷 전송 없이 종료하고 반복 claim도 재시도하지 않는다`() {
         val spec = mapper.readValue(com.flowlink.schema.TcpV2Guide.PROTOCOL_EXAMPLE, com.flowlink.protocol.ProtocolSpec::class.java)
         Mockito.`when`(protocols.snapshot("v2", null, null)).thenReturn(com.flowlink.protocol.ResolvedProtocol(spec, com.flowlink.protocol.ProtocolCodec.NO_PLUGINS, "fixed"))

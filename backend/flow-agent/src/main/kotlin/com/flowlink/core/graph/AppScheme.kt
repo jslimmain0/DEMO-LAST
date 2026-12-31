@@ -31,18 +31,7 @@ data class AppScheme(
         return requestUserAgent()
     }
 
-    fun isSecret(node: GraphNode, key: String): Boolean {
-        val candidate = parts(key)
-        fun overlaps(other: String): Boolean {
-            val secret = parts(other)
-            // 배열 맨 앞의 인덱스를 생략하는 응답 매핑도 같은 경로로 취급한다.
-            val a = if (key.startsWith('[') && !other.startsWith('[')) candidate.drop(1) else candidate
-            val b = if (other.startsWith('[') && !key.startsWith('[')) secret.drop(1) else secret
-            return a.zip(b).all { (left, right) -> left == right }
-        }
-        return node.outputs.orEmpty().any { it.type == "secret" && it.key?.let(::overlaps) == true } ||
-            node.vars.orEmpty().any { it.secret && it.key?.let(::overlaps) == true }
-    }
+    fun isSecret(node: GraphNode, key: String): Boolean = node.isSecretOutput(key)
 
     companion object {
         private val path = Regex("""(?:[\p{L}\p{N}_-]+|\[\d+])(?:\.[\p{L}\p{N}_-]+|\[\d+])*""")

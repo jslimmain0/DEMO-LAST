@@ -16,6 +16,54 @@ class McpContractTest {
         return JsonSchemaValidator.getDefault().validate(schema, args).valid()
     }
 
+    @Test fun ideCatalogKeepsAllExistingNamesAndExposesPageAndFolderArguments() {
+        val rest = org.mockito.Mockito.mock(McpRestClient::class.java)
+        val tools = McpTools(mapper, rest).specifications().associate { it.tool().name() to it.tool().inputSchema().properties() }
+        assertEquals(catalog.keys, tools.keys)
+        assertEquals(60, tools.size)
+        assertTrue(tools.getValue("flow_update").keys.containsAll(listOf("page", "dryRun", "expectedVersion")))
+        assertTrue(tools.getValue("mock_upsert").keys.containsAll(listOf("folder", "slugs", "spec")))
+        assertTrue(tools.getValue("execution_resume").keys.containsAll(listOf("nodeId", "view", "values")))
+        org.mockito.Mockito.verifyNoInteractions(rest)
+    }
+
+    @Test fun pageChangesAndTypedStepsHaveOneConsistentSchema() {
+        val page = mapOf("inputs" to listOf(mapOf("nodeId" to "order", "fields" to listOf(
+            mapOf("key" to "benefits", "type" to "multiselect", "options" to listOf(mapOf("label" to "쿠폰", "value" to "01")))
+        ))), "appSchemes" to listOf(mapOf("nodeId" to "pay", "userAgent" to null)))
+        val id = mapOf<String, Any>("id" to "flow")
+        assertTrue(valid("flowlink_guide", mapOf("topic" to "page")))
+        assertTrue(valid("flow_get", id + ("view" to "page")))
+        assertTrue(valid("flow_update", id + ("page" to emptyMap<String, Any>())))
+        assertTrue(valid("flow_update", id + mapOf("page" to page, "expectedVersion" to 1, "dryRun" to true)))
+        assertTrue(valid("flow_upsert", mapOf("name" to "결제", "graph" to "{}", "page" to page)))
+        assertFalse(valid("flow_update", id + mapOf("page" to page, "expectedVersion" to 0)))
+        assertFalse(valid("flow_update", id + ("page" to mapOf("fields" to emptyList<String>()))))
+        assertFalse(valid("flow_update", id + ("page" to mapOf("appSchemes" to listOf(mapOf("enabled" to true))))))
+        assertEquals(catalog.getValue("flow_upsert").at("/inputSchema/properties/page"),
+            catalog.getValue("flow_update").at("/inputSchema/properties/page"))
+        for (name in listOf("execution_get", "execution_resume", "flow_run")) {
+            assertTrue(valid(name, id + ("view" to "page")))
+            assertFalse(valid(name, id + ("view" to "mobile")))
+        }
+    }
+
+    @Test fun mockFolderOnlyMovesAndSpecReplacementsAreMutuallyExclusive() {
+        val folder = mapOf<String, Any>("folder" to "결제/승인")
+        val bulk = folder + ("slugs" to listOf("pay-app", "pay-auth"))
+        val single = folder + ("slug" to "pay-app")
+        assertTrue(valid("mock_upsert", single))
+        assertTrue(valid("mock_upsert", bulk + ("dryRun" to true)))
+        assertTrue(valid("mock_upsert", single + mapOf("name" to "결제", "type" to "HTTP", "spec" to "{}")))
+        assertFalse(valid("mock_upsert", single + ("enabled" to false)))
+        assertFalse(valid("mock_upsert", single + ("spec" to "{}")))
+        assertFalse(valid("mock_upsert", mapOf("slug" to "pay-app")))
+        assertFalse(valid("mock_upsert", bulk + single))
+        assertFalse(valid("mock_upsert", folder + ("slugs" to listOf("pay-app", "pay-app"))))
+        assertFalse(valid("mock_upsert", single + ("folder" to " ")))
+        assertTrue(valid("mock_list", folder + ("recursive" to true)))
+    }
+
     @Test fun `legacy catalogue remains complete and scopes are distinct`() {
         assertEquals(60, catalog.size)
         assertEquals(setOf(

@@ -712,6 +712,16 @@ class ExecutionService(
         return detail(e, null, null, null, null)
     }
 
+    /** 현재 편집본으로 과거 결제 결과를 해석하지 않는다. */
+    fun page(executionId: UUID, workspaceId: String): Map<String, Any?> {
+        val detail = get(executionId)
+        val flow = flowRepo.findById(detail.flowId).orElseThrow { NotFoundException.of("Flow", detail.flowId) }
+        if (flow.workspaceId != workspace.resolveId(workspaceId)) throw NotFoundException.of("Execution", executionId)
+        val version = versionRepo.findById(detail.flowVersionId).orElse(null)
+            ?.takeIf { it.flowId == detail.flowId } ?: throw NotFoundException.of("FlowVersion", detail.flowVersionId)
+        return executionPage(detail, version, json)
+    }
+
     /** suspension DB 행의 pending 명세 — 인메모리 캐시 미스(재시작 직후) 폴링 대응. */
     private fun dbOutcome(executionId: UUID, tenant: String): FlowExecutor.Outcome? {
         val row = suspensionRepo.findById(executionId).orElse(null) ?: return null

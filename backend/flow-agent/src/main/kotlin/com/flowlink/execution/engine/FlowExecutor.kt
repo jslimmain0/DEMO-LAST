@@ -15,7 +15,6 @@ import com.flowlink.transform.TransformRegistry
 import org.springframework.stereotype.Component
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
-import java.util.ArrayDeque
 
 /**
  * 워크플로 그래프를 위상정렬 순서로 실행하는 동기 오케스트레이터.
@@ -157,7 +156,7 @@ class FlowExecutor(
         val edges = graph.edgesOrEmpty()
         val byId = HashMap<String, GraphNode>()
         nodes.forEach { n -> byId[n.id!!] = n }
-        val order = topoOrder(nodes, edges)
+        val order = flowNodeOrder(nodes, edges)
         val active = initialActive(nodes, edges)
         return RunState(edges, byId, order, active, ctx, relayBase, relayRunId)
     }
@@ -317,8 +316,8 @@ class FlowExecutor(
 
             // input 노드는 사용자가 이 단계의 입력을 완료할 때까지 기다린다.
             if (et == NodeType.INPUT) {
-                val msg = tokens.resolveTokens(
-                    if (node.waitMsg == null || node.waitMsg.isBlank()) "값을 입력하세요" else node.waitMsg, st.ctx)
+                val msg = tokens.resolveInputMessage(
+                    if (node.waitMsg == null || node.waitMsg.isBlank()) "값을 입력하세요" else node.waitMsg, st.ctx, st.byId)
                 val fs = ArrayList<PendingInput.Field>()
                 for (f in node.waitFields ?: emptyList<WaitField>()) {
                     if (f.key != null && !f.key.isBlank()) {
@@ -693,52 +692,6 @@ class FlowExecutor(
         "boolean" -> when (v.trim().lowercase()) { "true" -> true; "false" -> false; else -> v }
         "json", "array", "object" -> try { json.mapper().readTree(v) } catch (e: Exception) { v }
         else -> v
-    }
-
-    // --- 위상정렬 (Kahn) ---
-    private fun topoOrder(nodes: List<GraphNode>, edges: List<GraphEdge>): List<String> {
-        val indeg = HashMap<String, Int>()
-        val adj = HashMap<String, MutableList<String>>()
-        nodes.forEach { n ->
-            indeg[n.id!!] = 0
-            adj[n.id!!] = ArrayList()
-        }
-        for (e in edges) {
-            val from = e.from
-            val to = e.to
-            if (from != null && to != null && adj.containsKey(from) && indeg.containsKey(to)) {
-                adj[from]!!.add(to)
-                indeg.merge(to, 1) { a, b -> a + b }
-            }
-        }
-        val queue = ArrayDeque<String>()
-        nodes.forEach { n ->
-            if (indeg[n.id!!] == 0) {
-                queue.add(n.id!!)
-            }
-        }
-        val order = ArrayList<String>()
-        val seen = HashSet<String>()
-        while (queue.isNotEmpty()) {
-            val id = queue.poll()
-            if (!seen.add(id)) {
-                continue
-            }
-            order.add(id)
-            for (t in adj[id]!!) {
-                indeg.merge(t, -1) { a, b -> a + b }
-                if (indeg[t]!! <= 0) {
-                    queue.add(t)
-                }
-            }
-        }
-        // 사이클 등으로 남은 노드는 뒤에 덧붙임(프로토타입과 동일)
-        nodes.forEach { n ->
-            if (!seen.contains(n.id!!)) {
-                order.add(n.id!!)
-            }
-        }
-        return order
     }
 
     /**

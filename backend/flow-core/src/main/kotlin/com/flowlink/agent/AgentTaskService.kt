@@ -106,13 +106,11 @@ class AgentTaskService(
         if (!hasActiveCheckpoint(task)) return@execute view(task, lease = true)
         if (task.agent == "local") {
             val request = decodeRequest(task)
-            if (request.node.type.equals("tcp", true)) {
-                val failure = capabilityFailure(request, body.runtimeCapabilities)
-                if (failure != null) {
-                    task.status = "CLAIMED"; task.error = failure
-                    finish(task, AgentNodeResult(NodeResult.fail(400, null, failure), 0))
-                    return@execute view(task)
-                }
+            val failure = capabilityFailure(request, body.runtimeCapabilities)
+            if (failure != null) {
+                task.status = "CLAIMED"; task.error = failure
+                finish(task, AgentNodeResult(NodeResult.fail(400, null, failure), 0))
+                return@execute view(task)
             }
         }
         if (task.claimToken == null) task.claimToken = UUID.randomUUID().toString()
@@ -121,6 +119,15 @@ class AgentTaskService(
     }!!
 
     private fun capabilityFailure(request: AgentNodeRequest, reported: AgentRuntimeCapabilities?): String? {
+        if (request.node.type.equals("http", true) && request.node.appScheme != null) {
+            val code = when (reported?.features?.get("appScheme")) {
+                "supported" -> return null
+                "unsupported" -> "UNSUPPORTED_CAPABILITY"
+                else -> "CAPABILITY_UNKNOWN"
+            }
+            return "$code: 이 PC의 앱 스킴 지원을 확인할 수 없습니다. Windows 앱을 업데이트하세요. 요청은 전송하지 않았습니다."
+        }
+        if (!request.node.type.equals("tcp", true)) return null
         val plan = try {
             val reference = request.node.protocolId?.takeIf { it.isNotBlank() } ?: return null
             val scope = if (request.resourceWorkspaceId == "public") null else workspace.resolveId(request.workspaceId)

@@ -11,6 +11,20 @@ internal object McpRunInputs {
     private val annotations = setOf("start", "end", "note", "group")
     private val displayFields = setOf("name", "noteText", "outputs", "workScreen", "waitFields", "switchPorts")
 
+    fun pageKeys(page: JsonNode): Set<String> = page.path("inputs").flatMap { step ->
+        token.findAll(step.path("message").asText("")).map { it.groupValues[1] }
+    }.toSet()
+
+    private fun screenKeys(graph: JsonNode) = graph.path("nodes")
+        .filter { it.path("type").asText() == "start" }
+        .flatMap { it.path("workScreen").path("fields") }
+        .mapNotNull { it.path("key").textValue()?.trim() }.toSet()
+
+    fun checkPageFields(graph: JsonNode, previous: JsonNode?) {
+        val added = screenKeys(graph) - (previous?.let(::screenKeys) ?: emptySet())
+        checkSave(added, previous)
+    }
+
     fun keys(graph: JsonNode): Set<String> {
         val keys = linkedSetOf<String>()
         fun read(value: JsonNode) {

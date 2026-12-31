@@ -45,6 +45,7 @@ object MockDtos {
         val currentVersion: Int = 0,
         val basePath: String = "",
         val listener: ListenerView? = null,
+        val folderId: UUID? = null,
     )
 
     // ---------- 서버 현황(fleet) — 모든 워크스페이스의 Mock 을 "실제 서버처럼" 한 화면에 ----------
@@ -131,6 +132,7 @@ object MockDtos {
         val currentVersion: Int = 0,
         val basePath: String = "",
         val listener: ListenerView? = null,
+        val folderId: UUID? = null,
     )
 
     /** 정의 스냅샷 요약(버전 기록 목록). */
@@ -220,7 +222,9 @@ object MockDtos {
 
     data class PlanRequest(val slug: String? = null, val name: String? = null, val type: String? = null, val spec: JsonNode? = null,
         val enabled: Boolean? = null, val workspaceId: String? = null, val protocolSpec: JsonNode? = null,
-        val environment: String? = null, val request: JsonNode? = null)
+        val environment: String? = null, val request: JsonNode? = null,
+        // 둘 다 생략하면 기존 위치 유지. 루트 이동만 명시적으로 구분한다.
+        val folderId: UUID? = null, val clearFolder: Boolean = false)
 
     data class TcpSessionExtendRequest(val extendMs: Int = 60_000)
 
